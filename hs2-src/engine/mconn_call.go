@@ -90,6 +90,7 @@ type callState struct {
 
 	callLikeAt   time.Time // the last call-like send window (HS2_LB_CALL_RESCUE)
 	l487Reg      bool      // l487 HS2_L487_CALLDETECT: in l487Conns (mconn_l487_calldetect.go)
+	l496Mk       bool      // l496b HS2_L496_UPDCALL: its subs are marked for smux's time UPD (mconn_l496.go)
 	callRescueAt time.Time // no fresh call-rescue sub before (lb_call_rescue.go)
 
 	// HS2_LB_CALL_STUCK (lb_call_stuck.go)
@@ -229,6 +230,7 @@ func (m *mConn) callRollLocked(now time.Time, w time.Duration, sent int, dupOff 
 		m.l487RegLocked() // l487 HS2_L487_CALLDETECT
 	}
 	m.l487DbgRollLocked(now, w, sent, got, like) // l487 lab trace
+	m.l496MarkLocked(now)                        // l496b HS2_L496_UPDCALL
 	was := m.callOn
 	if !like && m.dc254CopyHoldLocked(now, w, sent, was) {
 		like = true // dc254: a stall does not drop a copying call to one copy
@@ -289,7 +291,7 @@ func callLog(now time.Time) {
 		return
 	}
 	log.Printf("mconn call (HS2_MCONN_CALL), 60s: %d upgrades · %d KB call bytes copied once more (%d KB sent) · %d upgrades refused in all (budget) · %d call subs placed away from other copies · cs225 offpath %d samepath %d%s",
-		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart())
+		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart()+l497LogPart())
 }
 
 // ---- paired copies over more subs (HS2_MCONN_CALL_SUBS=3..6) ------------
@@ -619,8 +621,9 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 	if move && p == planeLight {
 		pool := m.exitInfo.Load()
 		m.mu.Lock()
-		ml := m.pickCallRescueLocked(avoid, pool, func(ml *managedLink) bool { return mlPath(ml) == movePath })
+		ml := m.pickCallRescueFreshLocked(avoid, pool, func(ml *managedLink) bool { return mlPath(ml) == movePath }) // l497 (mconn_l497.go)
 		if ml != nil {
+			l497Note(ml)
 			m.placeLocked(ml)
 			m.mu.Unlock()
 			return ml.link, m.releaseFor(ml), true
@@ -634,8 +637,9 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 	if stuck && p == planeLight {
 		pool := m.exitInfo.Load()
 		m.mu.Lock()
-		ml := m.pickCallRescueLocked(avoid, pool, func(ml *managedLink) bool { return mlPath(ml) != stuckPath })
+		ml := m.pickCallRescueFreshLocked(avoid, pool, func(ml *managedLink) bool { return mlPath(ml) != stuckPath }) // l497 (mconn_l497.go)
 		if ml != nil {
+			l497Note(ml)
 			m.placeLocked(ml)
 			m.mu.Unlock()
 			return ml.link, m.releaseFor(ml), true
@@ -646,8 +650,9 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 	if cresc && p == planeLight {
 		pool := m.exitInfo.Load()
 		m.mu.Lock()
-		if ml := m.pickCallRescueLocked(avoid, pool, nil); ml != nil {
-			ml = m.cs286ApartLocked(planeLight, avoid, pool, ml) // cs286 (mconn_cs286.go)
+		if ml := m.pickCallRescueFreshLocked(avoid, pool, nil); ml != nil { // l497 (mconn_l497.go)
+			ml = m.l497ApartLocked(planeLight, avoid, pool, ml) // cs286 (mconn_cs286.go) via l497
+			l497Note(ml)
 			m.placeLocked(ml)
 			m.mu.Unlock()
 			return ml.link, m.releaseFor(ml), true

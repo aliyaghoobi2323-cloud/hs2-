@@ -100,7 +100,8 @@ func (m *mConn) b449TwStartLocked(s *msub, cs []*mchunk, now time.Time) {
 	if m.iran && m.open != nil && !m.lightOpening {
 		m.lightOpening = true // a new link: a target by joining (the grace's open)
 		avoid := append([]any(nil), m.deadAvoidLocked()...)
-		go m.openLight(avoid)
+		avoid = l498Avoid(avoid) // l498 DARKLIVE (mconn_l498.go): the dead sub's group may hold more dead links
+		go m.l498OpenLight(avoid)
 	}
 }
 

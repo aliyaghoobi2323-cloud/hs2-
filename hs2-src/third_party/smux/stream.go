@@ -90,6 +90,8 @@ type Stream struct {
 	updSeq  uint32
 	updSem  chan struct{}
 	updSent uint32
+	updAt   int64       // l496 (updtime.go): unix ns of the last UPD computed on a read
+	updCall atomic.Bool // l496b: the engine marked it a call (SetUpdCall)
 
 	// hs2 mem67 (stall.go): unix ns of the last read (or creation); set when
 	// the stall guard dropped this stream
@@ -206,12 +208,7 @@ func (s *Stream) tryReadv2(b []byte) (n int, err error) {
 	// s.numRead == n also notify window at the first read
 	s.numRead += uint32(n)
 	s.incr += uint32(n)
-	if s.aw != nil {
-		notifyConsumed, notifyWin, notifySeq = s.awConsumed(uint32(n))
-	} else if s.incr >= uint32(s.sess.config.MaxStreamBuffer/2) || s.numRead == uint32(n) {
-		notifyConsumed = s.numRead
-		s.incr = 0
-	}
+	notifyConsumed, notifyWin, notifySeq = s.consumedLocked(uint32(n))
 	s.bufferLock.Unlock()
 
 	if n > 0 {
@@ -279,12 +276,7 @@ func (s *Stream) writeTov2(w io.Writer) (n int64, err error) {
 		}
 		s.numRead += uint32(len(buf))
 		s.incr += uint32(len(buf))
-		if s.aw != nil {
-			notifyConsumed, notifyWin, notifySeq = s.awConsumed(uint32(len(buf)))
-		} else if s.incr >= uint32(s.sess.config.MaxStreamBuffer/2) || s.numRead == uint32(len(buf)) {
-			notifyConsumed = s.numRead
-			s.incr = 0
-		}
+		notifyConsumed, notifyWin, notifySeq = s.consumedLocked(uint32(len(buf)))
 		s.bufferLock.Unlock()
 
 		if buf != nil {
@@ -309,6 +301,42 @@ func (s *Stream) writeTov2(w io.Writer) (n int64, err error) {
 			return n, ew
 		}
 	}
+}
+
+// consumedLocked (bufferLock held, numRead/incr advanced by n): the read
+// side's UPD rule; consumed 0: no UPD now. l496: with SetUpdTime a UPD also
+// goes when the interval passed since the last one (updtime.go).
+func (s *Stream) consumedLocked(n uint32) (consumed, window, seq uint32) {
+	if s.aw != nil {
+		consumed, window, seq = s.awConsumed(n)
+	} else if s.incr >= uint32(s.sess.config.MaxStreamBuffer/2) || s.numRead == n {
+		consumed = s.numRead
+		s.incr = 0
+	}
+	var now int64
+	if consumed == 0 && n > 0 && s.updTimeDue(&now) {
+		if s.aw != nil {
+			// the AutoWindow rule with its window (pendingUPD forces it)
+			s.aw.pendingUPD = true
+			if s.aw.off && s.aw.offWin == 0 && s.aw.offDiv <= 2 {
+				s.incr = 0
+				consumed, seq = s.numRead, s.nextUPDSeqLocked()
+			} else {
+				consumed, window, seq = s.awConsumed(n)
+			}
+		} else {
+			s.incr = 0
+			consumed = s.numRead
+		}
+		if consumed > 0 {
+			s.updTimeMark(now, true)
+		}
+		return
+	}
+	if consumed > 0 {
+		s.updTimeMark(0, false)
+	}
+	return
 }
 
 // sendWindowUpdateSeq sends a UPD numbered seq (nextUPDSeqLocked; 0: no
@@ -847,3 +875,6 @@ func StaleUPDs() uint64 { return staleUPDs.Load() }
 func (s *Stream) AckMarks() (written, consumed uint32) {
 	return atomic.LoadUint32(&s.numWritten), atomic.LoadUint32(&s.peerConsumed)
 }
+
+// PeerWindow (hs2 l493d): the peer's last announced receive window.
+func (s *Stream) PeerWindow() uint32 { return atomic.LoadUint32(&s.peerWindow) }

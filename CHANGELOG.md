@@ -19,6 +19,33 @@ fixed in a follow-up commit before the phase shipped.
 The published binary is static (`CGO_ENABLED=0`) and carries a build stamp
 visible in `hs2 version`; see `hs2-src/BUILD.md`.
 
+## rel69r-rc15p5 — GitHub release 2026-12-03: rel69r-rc15p4 + faster recovery of light connections and calls when links or an Iran IP go dark (l495 ACKSKIP, l496 UPDCALL, l499 WAITMS + FIRSTRESCUE, l498 DARKLIVE + l500 PINGSIL, l493 SAFEMOVE) + no repeated request to the destination from a late creating sub (l502 TOMB) + `=0` really turns WAITMS / UPDCALL off
+
+Source = branch rel69r-rc15p5 `eccb5c9c` (= rel69r-rc15p4 `3e468670` + merges of l499 (l495 / l496 / l499 / l499b),
+l500 (l497 / l498 / l500) and l493, defaults commit, `envIntDefZero` fix `f1b5c344` and the TOMB part of l502; the
+later commits add only lab notes). No wire change: no new record type, header or capability bit, so mixed versions
+with rel69r-rc15p4 / rc15p3 are safe either way. envdef unchanged; the new keys are read by the engine.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l495 **ACKSKIP**: the cs223 give-up resend leaves out chunks acked on any sub | `HS2_L495_ACKSKIP` (on) | both | `=0` |
+| l496 **UPDCALL**: smux sends a time window update every 250 ms of consumed bytes on the subs of a call, so the peer's per-sub ack stays fresh for ACKSKIP | `HS2_L496_UPDCALL` (250 ms) | both | `=0` |
+| l499 **WAITMS**: no light / call sub on a link whose oldest control ping has waited >= 1 s while another link exists | `HS2_L499_WAITMS` (1000) | Iran (edge) | `=0`, never alone |
+| l499 **FIRSTRESCUE**: b449's dark open of a connection that has received nothing yet goes with the hedge role (first-or-join), so the exit creates the connection from it | `HS2_L499_FIRSTRESCUE` (on) | Iran (edge) | `=0` |
+| l498 **DARKLIVE**: b449 dark / no-sub / target-wait opens carry the LIVEPICK + NEWPICK marks | `HS2_L498_DARKLIVE` (on) | Iran (edge) | `=0` together with PINGSIL |
+| l500 **PINGSIL**: a path whose answered links all have a control ping unanswered >= 1.5 s (`HS2_L500_PINGSIL_MS`) with no read since, while >= 2 other paths answer, is cut at once | `HS2_L500_PINGSIL` (on) | Iran (edge) | `=0` together with DARKLIVE |
+| l493 **SAFEMOVE**: a hard b449 move without a kept copy is held up to 30 s (`HS2_L493_SAFEMOVE_MS`) so it does not cause a one-copy reset; log-only bp / net split in the b449 line | `HS2_L493_SAFEMOVE` (on) | both | `=0` |
+| l502 **TOMB**: the exit keeps the id of a connection it ended as a tombstone for 30-60 s; a late creating sub for that id gets an RST instead of dialing the destination again and repeating the request (bug since rel69r-rc15p4) | `HS2_L502_TOMB` (on) | Kharej (exit) | `=0` (independent) |
+| `envIntDefZero`: `HS2_L499_WAITMS=0` and `HS2_L496_UPDCALL=0` now really turn the key off (before, `<= 0` fell back to the default) | - | both | - |
+| experiments kept in the tree, off: `HS2_L496_UPDTIME`, `HS2_L497_FRESHPICK`, `HS2_L493_DUPHOLD` / `JOINFRESH` / `JOINTGT` / `SLOWPRI` / `RXSTALL` / `XS` / `XS_DARK` / `HARD_MS`, `HS2_L502_TOMBCOUNT`; multi-port trace `HS2_MCONN_TRACE_PORT` | (off) | - | - |
+
+Still on from rel69r-rc15p4: `HS2_L491_KEEP`, `HS2_L491_HEDGE`, `HS2_L495_B274LOOP`; `HS2_L491_CALL` stays off.
+
+Installer: unchanged (`install.sh` = the rel69r-rc15p4 installer, sha256 `14a1175b…`; root file ==
+`hs2-src/install/install.sh`).
+
+Binary sha256 `ac76a976279381030a444f57b6c6f8ccb7e0e53dc51a9c3d6c2530d1dc443086` (`[build rel69r-rc15p5]`, the exact production bytes). Lab results and rollback: `RELEASE-rel69r15p5.md`.
+
 ## rel69r-rc15p4 — GitHub release 2026-12-02: rel69r-rc15p3 + kept chunks held on a silent link and hedge sub on another Iran IP (l491 KEEP + HEDGE) + no b274 loop in a call's open backoff (l495 B274LOOP) + LB screen across a ZDU drain (l494, new installer)
 
 Source = branch rel69r-rc15p4 `3e468670` (= rel69r-rc15p3 `5a481ff2` + l491 `37c0b675` + l494 `480ff107` + the

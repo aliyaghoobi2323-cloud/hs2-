@@ -1013,6 +1013,9 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			st.judge.forceCut(k, why, now)
 		}
 	}
+	if c, ls := m.l500PingSilLocked(alive); len(c) > 0 { // HS2_L500_PINGSIL (lb_l500_pingsil.go)
+		st.judge.l500Cut(c, ls, now)
+	}
 	st.judge.stepEdge()
 	// One source of truth: new connections follow the shares the dialing side
 	// reports (lbReportFresh); without a fresh report the usual spread.

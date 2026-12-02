@@ -8,7 +8,7 @@ import (
 
 // l495 (lab3, targeted class-b call stall; l490 VERDICT §3):
 //
-// HS2_L495_ACKSKIP (default off): the cs223 give-up resend re-sent a range
+// HS2_L495_ACKSKIP (default on since rc15p5, =0 off): the cs223 give-up resend re-sent a range
 // far larger than what was lost (l490 d1C: the receiver held up to offset
 // 60960, the resend began at 10880; median 80 KB, max 249 KB per give-up =
 // 10..30 s of an 8 KB/s call), so the truly missing bytes queued behind
@@ -32,7 +32,8 @@ var (
 )
 
 func init() {
-	l495AckSkip.Store(envBoolDefault("HS2_L495_ACKSKIP", false))
+	// rc15p5: ACKSKIP default on (lab3 l495/l496/l499, =0 off).
+	l495AckSkip.Store(envBoolDefault("HS2_L495_ACKSKIP", true))
 	// rc15p4: B274LOOP default on (lab3 l495: b274 loop 5050 -> 34 *, no
 	// light/call metric worse). ACKSKIP stays off (still under test on lab3):
 	// to ship it, flip the "false" above to true and add it to TestRC15p1Defaults.

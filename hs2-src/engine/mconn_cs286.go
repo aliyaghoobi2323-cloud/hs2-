@@ -86,9 +86,10 @@ func (m *LinkManager) cs286ApartLocked(p mPlane, avoid []any, pool *peerInfo, ml
 }
 
 func (m *LinkManager) cs286PickLocked(p mPlane, avoid []any, pool *peerInfo, pathOK func(string) bool) *managedLink {
+	nowc := l497Now()
 	base := func(c *managedLink) bool {
 		path := mlPath(c)
-		return path != "" && pathOK(path) && !c.draining && !c.retiring && !c.suspect
+		return path != "" && pathOK(path) && !c.draining && !c.retiring && !c.suspect && m.l497PickOK(c, nowc) // l497 (mconn_l497.go)
 	}
 	low := func(c *managedLink) bool { return rescueLowKey(c.link) || m.pathCooledLocked(c) }
 	tiers := []func(*managedLink) bool{

@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // rc15p1Snap holds the rc15.1 keys as the package init left them (this file
@@ -19,6 +20,13 @@ func init() {
 		"B274LOOP": l495B274Loop.Load(), "ACKSKIP": l495AckSkip.Load(),
 		"CALLPEND": l480dCallPendOn.Load(), "CALLLIVE": l480dCallLiveOn.Load(),
 		"JOINRES": l476JoinRes.Load(), "JOINPRIM": l476JoinPrim.Load(),
+		"UPDCALL": l496Call, "WAITMS1000": l499WaitNs.Load() == int64(time.Second),
+		"FIRSTRESCUE": l499FirstRescueOn.Load(), "DARKLIVE": l498DarkLive.Load(),
+		"PINGSIL": l500PingSil.Load(), "SAFEMOVE": l493SafeMove,
+		"FRESHPICK": l497On.Load(), "DUPHOLD": l493DupHold, "JOINFRESH": l493JoinFresh,
+		"JOINTGT": l493JoinTgt, "SLOWPRI": l493SlowPri, "RXSTALL": l493On.Load(),
+		"XS": l493Xs != 0, "XSDARK": l493XsDark, "HARD": l493Hard != 0,
+		"TOMB": l502TombOn.Load(), "TOMBCOUNT": l502TombCount.Load(),
 	}
 }
 
@@ -26,19 +34,30 @@ func init() {
 // defaults hold (HS2_L480 family and HS2_L485_CALLOPEN on, CALLPEND/CALLLIVE
 // and l476 off; rc15.3: HS2_L488_FRESHBACK on; rc15p4: HS2_L491_KEEP,
 // HS2_L491_HEDGE and HS2_L495_B274LOOP on, HS2_L491_CALL and HS2_L495_ACKSKIP off), including HS2_L480 turning on FASTOPEN/TAILRES whose own
-// init (earlier files) stores off.
+// init (earlier files) stores off. rc15p5: HS2_L495_ACKSKIP, HS2_L496_UPDCALL
+// (250 ms), HS2_L499_WAITMS (1000), HS2_L499_FIRSTRESCUE, HS2_L498_DARKLIVE +
+// HS2_L500_PINGSIL (a pair) and HS2_L493_SAFEMOVE on; HS2_L497_FRESHPICK and
+// the other l493 keys (DUPHOLD, JOINFRESH, JOINTGT, SLOWPRI, RXSTALL, XS,
+// XS_DARK, HARD_MS) off; HS2_L502_TOMB on (exit), HS2_L502_TOMBCOUNT off.
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
 		"HS2_L480D_CALLLIVE", "HS2_L485_CALLOPEN", "HS2_L488_FRESHBACK", "HS2_L476_JOINRES", "HS2_L476_JOINPRIM",
-		"HS2_L491", "HS2_L491_KEEP", "HS2_L491_HEDGE", "HS2_L491_CALL", "HS2_L495_B274LOOP", "HS2_L495_ACKSKIP"} {
+		"HS2_L491", "HS2_L491_KEEP", "HS2_L491_HEDGE", "HS2_L491_CALL", "HS2_L495_B274LOOP", "HS2_L495_ACKSKIP",
+		"HS2_L496_UPDCALL", "HS2_L496_UPDTIME", "HS2_L499_WAITMS", "HS2_L499_FIRSTRESCUE", "HS2_L498_DARKLIVE",
+		"HS2_L500_PINGSIL", "HS2_L493_SAFEMOVE", "HS2_L497_FRESHPICK", "HS2_L493_DUPHOLD", "HS2_L493_JOINFRESH",
+		"HS2_L493_JOINTGT", "HS2_L493_SLOWPRI", "HS2_L493_RXSTALL", "HS2_L493_XS", "HS2_L493_XS_DARK", "HS2_L493_HARD_MS",
+		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
 	}
 	want := map[string]bool{"STICK": true, "LIVEPICK": true, "NEWPICK": true, "FASTOPEN": true,
 		"TAILRES": true, "PAIRSK": true, "CALLOPEN": true, "FRESHBACK": true,
-		"L491KEEP": true, "L491HEDGE": true, "L491CALL": false, "B274LOOP": true, "ACKSKIP": false,
+		"L491KEEP": true, "L491HEDGE": true, "L491CALL": false, "B274LOOP": true, "ACKSKIP": true,
+		"UPDCALL": true, "WAITMS1000": true, "FIRSTRESCUE": true, "DARKLIVE": true, "PINGSIL": true, "SAFEMOVE": true,
+		"FRESHPICK": false, "DUPHOLD": false, "JOINFRESH": false, "JOINTGT": false, "SLOWPRI": false, "RXSTALL": false,
+		"XS": false, "XSDARK": false, "HARD": false, "TOMB": true, "TOMBCOUNT": false,
 		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {

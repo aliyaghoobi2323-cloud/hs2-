@@ -408,6 +408,7 @@ type msub struct {
 
 	bulk     atomic.Bool  // this is the connection's bulk sub
 	lastRecv atomic.Int64 // UnixNano of the last record read from it
+	l493Full atomic.Bool  // l493: its last DATA record was a full chunk (mconn_l493_rxstall.go)
 
 	// under m.mu
 	q          []*mchunk
@@ -477,6 +478,7 @@ type msub struct {
 	u268Idx  atomic.Bool // in ul268's link index (mconn_ul268_scale.go)
 
 	b449N    uint32 // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
+	b449B    uint64 // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
 	b449Kill bool   // b449: ended as a stuck primary (under m.mu)
 }
 
@@ -700,18 +702,32 @@ type mConn struct {
 	prefPrimary *msub
 	pStuckSince time.Time
 	// b449 (mconn_b449_pstuck.go), under mu: the lite stuck-primary watch
-	b449Arm     bool
-	b449NoTgt   bool
-	b449P       *msub
-	b449Cnt     uint32
-	b449At      time.Time
+	b449Arm   bool
+	b449NoTgt bool
+	b449Bp    bool // l493d: the no-target case is backpressure (l493Backpressure)
+	b449P     *msub
+	b449Cnt   uint32
+	b449At    time.Time
+	// l493e SLOWPRI (mconn_l493_slowpri.go), under mu
+	l493SlowP   *msub
+	l493SafeP   *msub // l493 HS2_L493_SAFEMOVE: the primary whose unsafe move is held (mconn_l493_safemove.go)
+	l493SlowAt  time.Time
+	l493SlowB0  uint64
+	l493SlowW   uint32 // writer waits on a full primary (b449ArmLocked calls)
+	l493SlowW0  uint32
+	l493SlowT0  int64 // monoNano: the watch of l493SlowP began
 	l478N       int   // l478: dark opens in the current silence (b449DarkOpenLocked)
 	l480Old     *msub // l480 STICK: the dark primary l478 moved off (mconn_l480_stick.go)
 	l480New     *msub // ... and the live sub that took its place
 	l480Rd      int64 // ... the old link's lastRd at the move
 	l480TrN     int   // l480 trace: sends still to trace after a move
 	l480ReAt    int64 // l480 STICK: when the old link read again (ctrlNow; 0: not yet)
-	b449DarkRx  int64 // Iran: the receive time whose silence had its dark open (b449DarkOpenLocked)
+	l493Rx      int64 // l493: the receive time whose silence had its open (mconn_l493_rxstall.go)
+	l493Held    int64 // l493: the receive time whose open was held (stat once)
+	l493XsFrom  *msub // l493b: the silent sub of the last open (XS pending; nil: none)
+	l493XsAt    time.Time
+	l493XsOld   []*msub // l493b: the subs at that open (the fresh one is not among them)
+	b449DarkRx  int64   // Iran: the receive time whose silence had its dark open (b449DarkOpenLocked)
 	lastPSwitch time.Time
 	dc          dcConn    // HS2_MCONN_DARKCALL (mconn_darkcall.go), under mu
 	missLost    bool      // cs221: a chunk went out by the bulk or stripe rule (subs' missEnd not kept)
@@ -988,6 +1004,9 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.subs = append(m.subs, s)
 	s.dcMtr = dcSubMeter(s)
 	m.dcWrBump() // b296: a new sub ends the darkcall idle proof
+	if l496Call && m.l496Mk && !bulk {
+		setUpdCallOf(rw, true) // l496b: a sub joining a call (a switch, a rescue) gets the time UPD from its first read
+	}
 	if m.iran && ul268On.Load() && !bulk && m.mode != planeBulk {
 		ul268IdxAdd(s) // ul268: dark-link visits find it (mconn_ul268_scale.go); a bulk conn is no rescue candidate
 	}
@@ -1445,6 +1464,9 @@ func (m *mConn) noteWriteLocked(n int) {
 		// than two windows is a quiet connection: duplicate again)
 		was := m.dupOff
 		m.dupOff = m.dupBytes > mDupMaxRate && w < 2*mHeavyWindow
+		if was && !m.dupOff && m.l493DupHoldLocked() { // l493d HS2_L493_DUPHOLD (mconn_l493_rxstall.go)
+			m.dupOff = true
+		}
 		m.dupOff = m.callRollLocked(now, w, m.dupBytes, m.dupOff) // HS2_MCONN_CALL
 		if was != m.dupOff && m.tr != nil {
 			m.tr.ev("dup %v -> %v (window %v, %d bytes)", !was, !m.dupOff, w.Round(time.Millisecond), m.dupBytes)
@@ -1624,6 +1646,7 @@ func (s *msub) writeLoop() {
 		s.qBytes -= c.qsize()
 		s.cur = c
 		s.b449N++ // b449
+		s.b449B += uint64(c.n)
 		wire := c.wire()
 		s.curMore = spare[:0] // empty: as before, nothing batched yet
 		if mconnBatch.Load() && m.lite && len(s.q) > 0 {
@@ -1791,6 +1814,7 @@ loop:
 				break loop
 			}
 			s.noteRx(off + uint64(n))
+			s.l493NoteRx(n)
 			m.deliver(s, off, c, n)
 		case mRecFin:
 			if _, err = io.ReadFull(s.rw, s.hdr[1:mFinLen]); err != nil {
@@ -2624,6 +2648,12 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		m.rescueCensusLocked(live) // diagnostics (lb_rescue_cut.go)
 
 		if d := m.b449DarkOpenLocked(live, now); d > 0 { // b449 (mconn_b449_pstuck.go)
+			at(d)
+		}
+		if d := m.l493RxStallLocked(live, now); d > 0 { // l493 (mconn_l493_rxstall.go)
+			at(d)
+		}
+		if d := m.l493XsLocked(live, now); d > 0 { // l493b XS on the fresh sub
 			at(d)
 		}
 		switch {

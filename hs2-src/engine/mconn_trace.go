@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,8 +23,25 @@ import (
 // When off, an mConn carries a nil *mtrace and every hook is one nil check.
 
 var (
-	mtraceOn   = os.Getenv("HS2_MCONN_TRACE") == "1"
-	mtracePort = func() int { n, _ := strconv.Atoi(os.Getenv("HS2_MCONN_TRACE_PORT")); return n }()
+	mtraceOn = os.Getenv("HS2_MCONN_TRACE") == "1"
+	// l493t: HS2_MCONN_TRACE_PORT may list several ports ("2091,2092"); mtracePort is the first.
+	mtracePorts = func() map[int]bool {
+		m := map[int]bool{}
+		for _, f := range strings.Split(os.Getenv("HS2_MCONN_TRACE_PORT"), ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(f)); err == nil && n != 0 {
+				m[n] = true
+			}
+		}
+		return m
+	}()
+	mtracePort = func() int {
+		for _, f := range strings.Split(os.Getenv("HS2_MCONN_TRACE_PORT"), ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(f)); err == nil && n != 0 {
+				return n
+			}
+		}
+		return 0
+	}()
 	mtraceGame = os.Getenv("HS2_MCONN_TRACE_GAME") == "1"
 )
 
@@ -69,7 +87,7 @@ func (t *mtrace) setPort(port int) {
 	t.mu.Lock()
 	t.port = port
 	if mtracePort != 0 {
-		if port == mtracePort {
+		if mtracePorts[port] {
 			t.enableLocked("port")
 		} else {
 			t.state = -1

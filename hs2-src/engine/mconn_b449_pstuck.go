@@ -61,6 +61,7 @@ func init() { b449On.Store(envBoolDefault("HS2_B449_PSTUCK", true)) }
 // b449ArmLocked (under m.mu): a one-copy Write waits on a full primary; the
 // manage loop starts watching it.
 func (m *mConn) b449ArmLocked() {
+	m.l493SlowW++ // l493e SLOWPRI
 	if m.lite && !m.b449Arm && b449On.Load() {
 		m.b449Arm = true
 		m.kickMgr()
@@ -77,22 +78,37 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 	p := m.primary.Load()
 	if !b449On.Load() || !m.lite || !m.dupOff || m.mode != planeLight || m.ended || m.handshaking ||
 		m.rawR.Load() || m.rawW.Load() || p == nil || p.dead || p.retired || p.gated || p.closeHS || p.queueLocked() == 0 {
-		m.b449Arm, m.b449P = false, nil
+		m.b449Arm, m.b449P, m.l493SlowP = false, nil, nil
 		return 0, nil, nil
 	}
 	if p.b449Kill {
 		return b449Poll, nil, nil // ending (subGone runs): the next primary is watched then
 	}
+	if l493SlowPri && !m.iran { // l493e (mconn_l493_slowpri.go)
+		if alt := m.l493SlowPriLocked(p, now); alt != nil {
+			return m.b449MoveLocked(p, alt, now.Sub(m.b449At), true)
+		}
+	}
 	if p != m.b449P || p.b449N != m.b449Cnt {
 		m.b449P, m.b449Cnt, m.b449At = p, p.b449N, now
+		m.l493SafeP = nil // a new stuck episode (SAFEMOVE counts holds per episode)
 		return b449Poll, nil, nil
 	}
 	keep := m.stN > 0 || m.callKeepLocked() || (m.subKeepLocked() && p.subGapT.IsZero())
 	lim := b449StuckFor
+	stuck := now.Sub(m.b449At)
+	var hardTgt *msub
 	if !keep {
 		lim = b449HardFor
+		// l493 HS2_L493_HARD_MS (mconn_l493_rxstall.go): a fresh target
+		// on another link ends the wait of a conn without kept chunks sooner
+		if l493Hard > 0 && stuck >= l493Hard && stuck < lim {
+			if hardTgt = m.subResendTargetLocked(p); hardTgt != nil {
+				lim = l493Hard
+				l493Stat.hard.Add(1)
+			}
+		}
 	}
-	stuck := now.Sub(m.b449At)
 	if stuck < lim {
 		return b449Poll, nil, nil
 	}
@@ -107,11 +123,20 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 		}
 	}
 	alt := anyAlt
+	if hardTgt != nil {
+		alt = hardTgt
+	}
 	if keep && m.stN == 0 && !m.callKeepLocked() {
 		// the sub resend moves the bytes only to a fresh sub on another
 		// link (subResendTargetLocked); without one it would reset the
 		// connection: wait for one (Iran opens it), the hard rule after
 		alt = m.subResendTargetLocked(p)
+		if alt == nil {
+			alt = m.l493JoinTargetLocked(p) // l493c HS2_L493_JOINTGT (mconn_l493_rxstall.go)
+		}
+		if alt == nil {
+			alt = m.l493JoinFreshTargetLocked(p, now) // l493d HS2_L493_JOINFRESH
+		}
 		if alt == nil && stuck >= b449HardFor {
 			alt, keep = anyAlt, false
 		}
@@ -124,13 +149,30 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 			avoid := make([]any, 0, 1+len(m.deadKeys))
 			avoid = append(avoid, avoidKey(p.key))
 			avoid = append(avoid, m.deadAvoidLocked()...)
-			go m.openLight(avoid)
+			avoid = l498Avoid(avoid) // l498 DARKLIVE (mconn_l498.go)
+			go m.l498OpenLight(avoid)
 		} else if !m.b449NoTgt {
 			m.b449NoTgt = true
 			b449Stat.noTarget.Add(1)
+			if m.b449Bp = l493Backpressure(p); m.b449Bp { // l493d (log only)
+				l493NtStat.bp.Add(1)
+			} else {
+				l493NtStat.net.Add(1)
+			}
+			if m.tr != nil { // l493 trace: the no-target state and the subs then
+				m.tr.ev("b449: primary sub %d stuck %v with %d queued (keep=%v live=%d): no target subq=[%s]", p.idx, stuck.Round(time.Millisecond), p.queueLocked(), keep, live, m.traceSubsLocked())
+			}
 		}
 		return b449Poll, nil, nil
 	}
+	if m.l493SafeHoldLocked(p, stuck, keep) { // l493 HS2_L493_SAFEMOVE (mconn_l493_safemove.go)
+		return b449Poll, nil, nil
+	}
+	return m.b449MoveLocked(p, alt, stuck, keep)
+}
+
+// b449MoveLocked (under m.mu): end the stuck primary p; alt takes over.
+func (m *mConn) b449MoveLocked(p, alt *msub, stuck time.Duration, keep bool) (time.Duration, *msub, *msub) {
 	p.b449Kill = true
 	if m.b449NoTgt {
 		ms := uint64(stuck / time.Millisecond)
@@ -141,8 +183,19 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 		}
 		for o := b449Stat.ntMax.Load(); ms > o && !b449Stat.ntMax.CompareAndSwap(o, ms); o = b449Stat.ntMax.Load() {
 		}
+		if !m.b449Bp {
+			l493NtStat.netN.Add(1)
+			if ms > 2000 {
+				l493NtStat.net2.Add(1)
+			}
+			if ms > 5000 {
+				l493NtStat.net5.Add(1)
+			}
+			for o := l493NtStat.netMax.Load(); ms > o && !l493NtStat.netMax.CompareAndSwap(o, ms); o = l493NtStat.netMax.Load() {
+			}
+		}
 	}
-	m.b449P, m.b449NoTgt = nil, false
+	m.b449P, m.b449NoTgt, m.b449Bp, m.l493SlowP = nil, false, false, nil
 	b449Stat.moves.Add(1)
 	if !keep {
 		b449Stat.hard.Add(1)
@@ -205,7 +258,7 @@ func b449Log() {
 	log.Printf("mconn b449 lite stuck primary: %d moved (%d without kept chunks) · %d replacement opens · %d no other sub · %d dark opens · no-other-sub recovered %d avg %d ms max %d ms >2s %d · %d closeLate · keep floor %dK: %d age trims held %d over-cap keeps · %s",
 		b449Stat.moves.Load(), b449Stat.hard.Load(), b449Stat.opens.Load(), b449Stat.noTarget.Load(), b449Stat.darkOpens.Load(),
 		n, b449Stat.ntMs.Load()/max(n, 1), b449Stat.ntMax.Load(), b449Stat.ntOver2.Load(),
-		b449Stat.closeLate.Load(), b449KeepFloor.Load()>>10, b449FloorStat.ageHeld.Load(), b449FloorStat.capHeld.Load(), b449TwLogPart())
+		b449Stat.closeLate.Load(), b449KeepFloor.Load()>>10, b449FloorStat.ageHeld.Load(), b449FloorStat.capHeld.Load(), b449TwLogPart()+l493LogPart()+l493NtLogPart()+l493SlowLogPart()+l493SafeLogPart())
 }
 
 // b449 dark open (Iran, HS2_B449_DARKOPEN, default on with HS2_B449_PSTUCK):
@@ -304,6 +357,15 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 		return b449DarkFast
 	}
 	m.b449DarkRx = last
+	if l493XsDark && l493Xs > 0 && m.l493XsFrom == nil { // l493d: the XS record after a dark open too
+		for _, s := range live {
+			if !s.dead && s.lastRecv.Load() == last {
+				m.l493XsFrom, m.l493XsAt = s, now
+				m.l493XsOld = append(m.l493XsOld[:0], m.subs...)
+				break
+			}
+		}
+	}
 	if fast {
 		m.l478N++
 		l478Stat.opens.Add(1)
@@ -319,11 +381,13 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 		avoid = append(avoid, avoidKey(s.key))
 	}
 	avoid = append(avoid, m.deadAvoidLocked()...)
+	avoid = m.l499FirstRescueLocked(avoid) // HS2_L499_FIRSTRESCUE (l499_firstrescue.go)
+	avoid = l498Avoid(avoid)               // l498 DARKLIVE (mconn_l498.go)
 	if fast {
 		avoid = l480WithLive(avoid) // l480 LIVEPICK (mconn_l480_stick.go)
-		go func() { m.openLight(avoid); l478OpenDone() }()
+		go func() { m.l498OpenLight(avoid); l478OpenDone() }()
 	} else {
-		go m.openLight(avoid)
+		go m.l498OpenLight(avoid)
 	}
 	b449Log()
 	return b449DarkFast

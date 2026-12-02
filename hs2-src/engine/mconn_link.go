@@ -342,6 +342,18 @@ func (m *LinkManager) pickPlaneTiers(p mPlane, avoid []any, pool *peerInfo, ok f
 // pickPlaneTiersFP is pickPlaneTiers, also returning the chosen link's
 // fast-path placements as read while ranking it (lm_fastpick.go).
 func (m *LinkManager) pickPlaneTiersFP(p mPlane, avoid []any, pool *peerInfo, ok func(*managedLink) bool) (*managedLink, int32) {
+	if ok2 := l499PlaneOK(p, ok); ok2 != nil && m.l499AnyWaitingLocked() { // HS2_L499_WAITMS (l499_waitskip.go)
+		if ml, fp := m.pickPlaneTiersFP0(p, avoid, pool, ok2); ml != nil {
+			l499Stat.planeMoved.Add(1)
+			return ml, fp
+		}
+		l499Stat.planeSame.Add(1)
+	}
+	return m.pickPlaneTiersFP0(p, avoid, pool, ok)
+}
+
+// pickPlaneTiersFP0 is pickPlaneTiersFP without the l499 wait skip.
+func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, ok func(*managedLink) bool) (*managedLink, int32) {
 	// HS2_LB_STEER: the path this sub should take (light: the best paths).
 	if p == planeLight && hasSkipCutMark(avoid) { // HS2_B340_SKIPCUT (lb_b340_skipcut.go)
 		ok0 := ok
@@ -613,6 +625,7 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 		return nil, nil, false, false
 	}
 	l, rel = e.l480FirstPick(l, rel) // l480b NEWPICK (mconn_l480_stick.go)
+	l, rel = e.l499FirstPick(l, rel) // HS2_L499_WAITMS (l499_waitskip.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
 		rel()
@@ -831,9 +844,10 @@ const (
 )
 
 type mconnShard struct {
-	mu sync.Mutex
-	m  map[uint64]*mconnSlot
-	_  [40]byte // keep neighbouring shards' locks off one cache line
+	mu   sync.Mutex
+	m    map[uint64]*mconnSlot
+	tomb l502Tombs // HS2_L502_TOMB (l502_tomb.go)
+	_    [40]byte  // keep neighbouring shards' locks off one cache line
 }
 
 // shard: id's shard (ids are random or sequential: a Fibonacci mix spreads
@@ -976,6 +990,10 @@ func (t *mconnTable) remove(id uint64, mc *mConn) {
 	sh.mu.Lock()
 	if s := sh.m[id]; s != nil && s.mc == mc {
 		delete(sh.m, id)
+		if s.pub && l502TombKeep() { // HS2_L502_TOMB (l502_tomb.go)
+			sh.tomb.add(id, time.Now())
+			l502TombStat.kept.Add(1)
+		}
 		if !s.pub {
 			close(s.ready) // never published: its waiting joins get nil
 			s.pub, s.mc = false, nil
@@ -1089,6 +1107,9 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 	case mconnRoleFirst, mconnRoleFirstRaw, mconnRoleFirstRawRescue, mconnRoleRescueJoin, mconnRoleHedge:
 		if role == mconnRoleFirstRawRescue && !rescueOn.Load() {
 			st.Close() // never sent to a server not announcing it
+			return
+		}
+		if l502TombRefuse(tbl, id, role, st) { // HS2_L502_TOMB (l502_tomb.go): a late sub of an ended conn
 			return
 		}
 		target, ok := cfg.routeTable().Target(port)

@@ -113,8 +113,10 @@ const (
 )
 
 type LinkManager struct {
-	cen  *censorEdge // censor351: the reverse edge's read-only path view (nil unless the detector is on)
-	b327 b327State   // HS2_B327_PICKLIST candidate list (lm_b327_picklist.go)
+	// l497Want: l497ApartLocked runs (m.mu write lock): cs286PickLocked takes fresh links only (mconn_l497.go).
+	l497Want bool
+	cen      *censorEdge // censor351: the reverse edge's read-only path view (nil unless the detector is on)
+	b327     b327State   // HS2_B327_PICKLIST candidate list (lm_b327_picklist.go)
 	// rjEp: b313's rescue-join memo epoch (under mu's write lock).
 	rjEp uint64
 

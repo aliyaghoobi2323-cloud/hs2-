@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p4 && chmod 755 /usr/local/bin/hs2-rel69r15p4
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p4 0df46f8e
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p5 && chmod 755 /usr/local/bin/hs2-rel69r15p5
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p5 ac76a976
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,14 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p5** (acked chunks left out of give-up resends, call-only time window updates, no light/call
+  sub on a link with a long-waiting ping, dark open of a new connection as first-or-join, fast cut of a silent
+  Iran IP, held hard moves, exit tombstones): `Environment=HS2_L495_ACKSKIP=0`, `HS2_L496_UPDCALL=0`,
+  `HS2_L499_WAITMS=0`, `HS2_L499_FIRSTRESCUE=0`, `HS2_L493_SAFEMOVE=0`, `HS2_L498_DARKLIVE=0` and
+  `HS2_L500_PINGSIL=0` **all together** (both sides; never `HS2_L499_WAITMS=0` alone, and DARKLIVE / PINGSIL
+  always together), plus `HS2_L502_TOMB=0` on Kharej (independent). Simpler: run the rel69r-rc15p4 binary. No
+  wire change (see CHANGELOG rel69r-rc15p5). Before rel69r-rc15p5, `=0` did not turn `HS2_L499_WAITMS` /
+  `HS2_L496_UPDCALL` off;
 - **before rel69r-rc15p4** (sub kept chunks held while a link is silent with unacked bytes, hedge sub on another
   Iran IP, no b274 loop in a call's open backoff): `Environment=HS2_L491_KEEP=0`, `HS2_L491_HEDGE=0` (or
   `HS2_L491=0` for both) and `HS2_L495_B274LOOP=0` (both sides; no wire change, either side alone is fine; see
@@ -1460,7 +1468,15 @@ older behaviour.
 | `HS2_L491_KEEP`, `HS2_L491_HEDGE` (l491, rel69r-rc15p4) | on (`=0` off; `HS2_L491=0` turns both off) | Iran (edge) | KEEP (KEEPPROOF): the 1 s sweeper's TCP look no longer drops a sub's kept chunks while its link still has unacked bytes and read nothing for the keep age (a message written just before its Iran IP went dark stays resendable); HEDGE (APART): a light connection's hedge sub is placed on an Iran IP none of its other live subs ride (none usable = pick unchanged); no wire change (lab, one Iran IP blackholed at a time: crowd broken connections 9.0 -> 0 a run, missing bytes 8.8 -> 0 a run, both proven) |
 | `HS2_L491_CALL` (l491, lab) | off (= `HS2_L491`, default off) | Iran (edge) | APART for call subs too; kept off until its own A/B (lab: call p99 trend worse, n.s.) |
 | `HS2_L495_B274LOOP` (l495, rel69r-rc15p4) | on (`=0` off) | both | a one-sub call in its open backoff no longer asks b274 for its second sub and passes the call budget on every manager wake; no wire change (lab: b274 / upgrade log lines 5050 -> 34 a run, proven; no light or call metric worse) |
-| `HS2_L495_ACKSKIP` (l495, lab) | off | both | the cs223 give-up resend leaves out chunks acked on any sub (give-up resends -35 %); still under test, not a release setting |
+| `HS2_L495_ACKSKIP` (l495, rel69r-rc15p5) | on (`=0` off) | both | the cs223 give-up resend leaves out chunks acked on any sub (give-up resends -35 %, proven); with UPDCALL the per-sub ack is fresh enough on calls |
+| `HS2_L496_UPDCALL` (l496, rel69r-rc15p5) | 250 ms (`=0` off) | both | smux sends a time window update (every 250 ms of consumed bytes) only on the subs of a connection this side sees as a call, so ACKSKIP leaves out what the peer already read; wins over `HS2_L496_UPDTIME` |
+| `HS2_L496_UPDTIME` (l496, lab) | 0 (off) | both | the same time update on every stream; not a release setting (+12 % CPU in the lab) |
+| `HS2_L499_WAITMS` (l499, rel69r-rc15p5) | 1000 (`=0` off) | Iran (edge) | a light or call sub is not placed on a link whose oldest control ping has waited >= 1 s while another link exists (first sub, hedge / join / call picks); no wire change (lab: light p99.9 -41 ms, proven). **Never turn it off alone**: the other rel69r-rc15p5 keys lean on it (lab: calls stuck ~20 s in 3 of 8 runs without it); roll back all rel69r-rc15p5 keys together or run the older binary |
+| `HS2_L499_FIRSTRESCUE` (l499, rel69r-rc15p5) | on (`=0` off) | Iran (edge) | b449's dark open of a connection that has received nothing yet goes with the hedge role (first-or-join), so the exit creates the connection from it instead of waiting for a blackholed first sub; no wire change (lab: light probe failures and samples > 2 s 1.5 / 1.7 -> 0 a run, p99.9 incl. failures 5000 -> 1099 ms, proven) |
+| `HS2_L498_DARKLIVE` + `HS2_L500_PINGSIL`, `HS2_L500_PINGSIL_MS` (l498 / l500, rel69r-rc15p5) | on + on (`=0` off) / 1500 | Iran (edge) | DARKLIVE: b449 dark / no-sub / target-wait opens carry the LIVEPICK + NEWPICK marks, so a call's new sub avoids the dead group's links; PINGSIL: a path all of whose answered links have a control ping unanswered >= 1.5 s with no read since, while >= 2 other paths answer, is cut at once (one Iran IP blackholed: path cut 20.8 -> 9.2 s, proven). **Always together**: PINGSIL without DARKLIVE hurt light (probe p99.9 +59 ms, proven). `PINGSIL_MS=0` keeps the default; turn it off with `HS2_L500_PINGSIL=0` |
+| `HS2_L493_SAFEMOVE`, `HS2_L493_SAFEMOVE_MS` (l493, rel69r-rc15p5) | on (`=0` off) / 30000 | both (the writing side of a light connection) | a hard b449 move without a kept copy is held up to 30 s so it does not cause a one-copy reset (lab: resets after a move 46 -> 2, light unchanged); the b449 log line also carries a log-only bp / net split of the no-target cases. `SAFEMOVE_MS=0` keeps the default |
+| `HS2_L502_TOMB`, `HS2_L502_TOMBCOUNT` (l502, rel69r-rc15p5) | on (`=0` off; independent of the other keys) / off | Kharej (exit) | the exit keeps the id of a connection it ended as a tombstone for 30-60 s; a late creating sub (first / hedge / rescue join) for that id gets an RST instead of dialing the destination again and repeating the request (bug since rel69r-rc15p4: ~3 % of lab light probes reached the destination twice; lab: duplicates 210 -> 0 in 6 pairs, light / calls n.s.). TOMBCOUNT (lab) keeps the tombstones but only counts the late subs (no RST). Log: `l502 tomb (HS2_L502_TOMB=true): kept=.. late-creating-subs=.. refused=..` |
+| `HS2_L493_DUPHOLD`, `HS2_L493_JOINFRESH`, `HS2_L493_JOINTGT`, `HS2_L493_SLOWPRI`, `HS2_L493_RXSTALL`, `HS2_L493_XS`, `HS2_L493_XS_DARK`, `HS2_L493_HARD_MS`, `HS2_L497_FRESHPICK` (l493 / l497, lab) | off / 0 | both | experiments kept in the tree, not release settings (DUPHOLD + SAFEMOVE: burst p90 +652 ms; FRESHPICK rejected) |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |
 | `HS2_B336_CALLMOVE` lab hook `HS2_B338_CM_HOLD_MS` (lab) | unset | Iran (edge) | a move is not released before it is this old (lab only; not in the table) |
