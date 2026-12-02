@@ -237,6 +237,8 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			switch {
 			case ok && la.rtoLoss:
 				continue // dark or lossy: what is unacked may be lost
+			case ok && l491KeepSilent(x, la, age):
+				continue // l491 KEEPPROOF: unacked on a link silent for age (mconn_l491.go)
 			case ok:
 				// no RTO loss for a chunk this old: TCP delivered it
 			case now.Sub(monoTime(x.lastRecv.Load())) > subResendFresh:

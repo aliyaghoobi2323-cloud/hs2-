@@ -2682,7 +2682,7 @@ uninstall(){
   rm -f /etc/sysctl.d/99-hs2.conf /etc/modules-load.d/hs2.conf
   # What the daemons left in /run/hs2: warm-start records and status files of
   # tunnels that are gone, and the (now empty) ping-guard marker folder.
-  rm -f /run/hs2/*.warm /run/hs2/*.status.json 2>/dev/null || true
+  rm -f /run/hs2/*.warm /run/hs2/*.status.json /run/hs2/*.status.draining.json /run/hs2/*.lbcarry.json 2>/dev/null || true
   rmdir /run/hs2/icmp-echo-ignore 2>/dev/null || true
   rmdir /run/hs2 2>/dev/null || true
   ok "All hs2 tunnels removed (services stopped, tun interfaces deleted). Backhaul untouched."
@@ -4560,6 +4560,11 @@ except Exception:
     print("  (the status file is unreadable right now)")
     sys.exit(0)
 paths, tot = st.get("lb_paths") or [], st.get("lb_total")
+# l494: during a ZDU drain the rows include the draining old process; TOTAL adds the
+# bytes carried from the processes since the last cold start (lb_since)
+drain, since = st.get("lb_drain"), st.get("lb_since")
+if st.get("lb_paths") and st.get("lb_paths_all") and st.get("lb_total_all"):
+    paths, tot = st["lb_paths_all"], st["lb_total_all"]
 side = st.get("lb_side", "")
 iran_side = st.get("role") == "Iran side"
 rep = st.get("lb_report") or {}
@@ -4728,7 +4733,7 @@ def agg(keyf, skip=()):
         ulw, uls = 0.0, 0.0
         red, yel = [], []
         for p, i, k in ps:
-            r["links"] += p.get("links", 0); r["users"] += p.get("users", 0); r["tgt"] += p.get("target", 0)
+            r["links"] += p.get("links", 0); r["oldl"] = r.get("oldl", 0) + p.get("old_links", 0); r["users"] += p.get("users", 0); r["tgt"] += p.get("target", 0)
             m = pmtu(p)
             if m:
                 med, lo, ml, _ = m
@@ -4755,7 +4760,7 @@ def agg(keyf, skip=()):
             elif stt == "cooling": red.append("cooling %ds" % p.get("cooled_s", 0))
             elif stt == "no-peer": red.append("no lb on peer")
             elif stt == "probing": yel.append("probing")
-            elif stt == "draining": yel.append("removed")
+            elif stt == "draining": yel.append("old process" if p.get("old_only") else "removed")  # l494
             elif (p.get("auto_reason") or "") == "recovering": yel.append("recovering")
             elif p.get("auto_factor") and p["auto_factor"] < 0.9: yel.append("lowered")
             if p.get("degraded") or p.get("suspect"):
@@ -4859,6 +4864,12 @@ def health():
     if oloss is not None:
         s += "   loss %.1f%%" % oloss
     print(s)
+    if drain:  # l494: a ZDU's draining old process is counted in the rows and totals
+        d = drain
+        t = "incl. draining old process (pid %d): %d links, %d users, ↓ %s  ↑ %s Mbit/s" % (d.get("pid", 0), d.get("links", 0), d.get("users", 0), mbit(d.get("down_mbit", 0)), mbit(d.get("up_mbit", 0)))
+        if d.get("until"):
+            t += ", until " + time.strftime("%H:%M", time.localtime(d["until"]))
+        print("  " + Y + t + Z)
 
 # ---- the main table --------------------------------------------------------
 # columns in five groups — identity | share, links | traffic | quality: loss,
@@ -4898,7 +4909,8 @@ def cell(r, key, w, top):
     if key == "share": return bar(r["share"], top) + ("%4.0f%%" % r["share"])
     if key == "links":
         c = ("%d/%d" % (r["links"], r["tgt"])).rjust(w)
-        off = r["tgt"] > 0 and abs(r["links"] - r["tgt"]) > max(1, round(0.1 * r["tgt"]))
+        nl = r["links"] - r.get("oldl", 0)  # l494: the target is the new process's alone
+        off = r["tgt"] > 0 and abs(nl - r["tgt"]) > max(1, round(0.1 * r["tgt"]))
         return (Y + c + Z) if off else c
     if key == "users": return str(r["users"]).rjust(w)
     if key == "dn": return mbit(r["dn"]).rjust(w)
@@ -5048,6 +5060,8 @@ def pstate(p):
         s.append("cooled, other server lacks lb"); col = R
     elif stt == "probing":
         s.append("probing"); col = Y
+    elif stt == "draining" and p.get("old_only"):
+        s.append("old process only, draining"); col = Y
     elif stt == "draining":
         s.append("removed, draining"); col = Y
     why = p.get("auto_reason", "")
@@ -5101,11 +5115,11 @@ def paths_view():
     def pad(cells):
         return [c.ljust(W[i]) if i < 2 or i == 12 else c.rjust(W[i]) for i, c in enumerate(cells)]
     print("  " + B + J(pad(["THIS SERVER", "OTHER SERVER", "SHARE", "LINKS", "NOW", "AUTO", "NEW", "STREAMS", "DOWN", "UP", "LOSS D/U" if up else "LOSS D", "RTT ms", "MTU D/U", "CUTS", "TOTAL D/U"])) + "  STATE" + Z)
-    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", "bytes"])) + Z)
+    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", (time.strftime("%m-%d %H:%M", time.localtime(since)) if since else "bytes")])) + Z)
     for p in paths:
         c, lbad = cells_of(p, False)
         c = pad(c)
-        links, target, share = p.get("links", 0), p.get("target", 0), p.get("share_pct", 0)
+        links, target, share = p.get("links", 0) - p.get("old_links", 0), p.get("target", 0), p.get("share_pct", 0)
         if (target > 0 and abs(links - target) > max(1, round(0.1 * target))) or (target == 0 and links > 0 and share > 0):
             c[3], c[4] = Y + c[3], c[4] + Z
         f = p.get("auto_factor")
@@ -5132,7 +5146,7 @@ def paths_view():
               (" (~ = this server's estimate)" if any(p.get("loss_down_src") == "receiver" for p in paths) else ""))
     l3 = ["MTU = path MTU median down/up (min = lowest link, red under 1280)"] if 12 not in drop else []
     if 13 not in drop: l3.append("CUTS = auto cuts in 24 h")
-    l3.append("TOTAL = since start")
+    l3.append("TOTAL = " + (("since " + time.strftime("%Y-%m-%d %H:%M", time.localtime(since)) + " (last cold start; kept across zero-downtime upgrades)") if since else "since start"))
     print("  " + D + " · ".join(l1) + Z)
     print("  " + D + " · ".join(l2) + Z)
     print("  " + D + " · ".join(l3) + Z)

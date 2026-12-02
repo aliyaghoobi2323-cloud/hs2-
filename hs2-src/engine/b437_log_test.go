@@ -1,10 +1,8 @@
 package engine
 
 import (
-	"bytes"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +11,7 @@ import (
 // b437 F1: a busy second (>= b327PileBusy placements) logs its line only
 // when one link took b327PileSpike or more; every busy second still counts.
 func TestB437PileLogsOnlySpikes(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	buf := captureLog(t) // l491r: race-safe (logbuf_test.go)
 	g := &b327Pile
 	links := make([]*managedLink, 50)
 	for i := range links {
@@ -79,9 +75,7 @@ func TestB437DrainingPrefix(t *testing.T) {
 	f, p := log.Flags(), log.Prefix()
 	d := zduDraining.Load()
 	t.Cleanup(func() { log.SetFlags(f); log.SetPrefix(p); zduDraining.Store(d) })
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	buf := captureLog(t) // l491r: race-safe (logbuf_test.go)
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	if !ZDUEnterDrain() {
 		t.Fatal("drain not entered")

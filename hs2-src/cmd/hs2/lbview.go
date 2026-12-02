@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
 )
@@ -13,6 +14,17 @@ import (
 func lbPathLines(ls liveStatus) []string {
 	if len(ls.LBPaths) == 0 {
 		return nil
+	}
+	if len(ls.LBPathsAll) > 0 && ls.LBTotalAll != nil { // l494: with a draining old process / carried bytes
+		out := make([]string, 0, len(ls.LBPathsAll)+2)
+		for _, p := range ls.LBPathsAll {
+			out = append(out, lbPathLine(p.Local+" > "+p.Remote, p.LBPathView))
+		}
+		out = append(out, lbPathLine("total", ls.LBTotalAll.LBPathView))
+		if n := lbDrainText(ls); n != "" {
+			out = append(out, n)
+		}
+		return out
 	}
 	out := make([]string, 0, len(ls.LBPaths)+1)
 	for _, p := range ls.LBPaths {
@@ -147,4 +159,20 @@ func lbPmtuFindings(st []namedStatus) []finding {
 		out = append(out, finding{Sev: "OK", Area: "path MTU", What: fmt.Sprintf(tr("path MTU fine on all paths (%d path directions read)", "MTU همهٔ مسیرها سالم است (%d جهت مسیر)"), n)})
 	}
 	return out
+}
+
+// lbDrainText (l494): the draining old process's part and the totals' start.
+func lbDrainText(ls liveStatus) string {
+	var s []string
+	if d := ls.LBDrain; d != nil {
+		t := fmt.Sprintf("incl. draining old process (pid %d): %d links, %d users, ↓%.1f ↑%.1f Mbit/s", d.PID, d.Links, d.Users, d.DownMbit, d.UpMbit)
+		if d.Until > 0 {
+			t += " until " + time.Unix(d.Until, 0).Format("15:04")
+		}
+		s = append(s, t)
+	}
+	if ls.LBSince > 0 {
+		s = append(s, "bytes since "+time.Unix(ls.LBSince, 0).Format("2006-01-02 15:04")+" (last cold start)")
+	}
+	return strings.Join(s, " · ")
 }

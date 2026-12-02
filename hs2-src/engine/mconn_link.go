@@ -613,6 +613,11 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 		return nil, nil, false, false
 	}
 	l, rel = e.l480FirstPick(l, rel) // l480b NEWPICK (mconn_l480_stick.go)
+	// l491 APART: a hedge racing the first sub (mconn_l491.go)
+	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
+		rel()
+		l, rel = l2, rel2
+	}
 	if zduOn.Load() {
 		// ZDU (zdu_pin.go): pickWait knows no pin; a link of another
 		// instance gives way to the pinned placement

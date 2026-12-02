@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p3 && chmod 755 /usr/local/bin/hs2-rel69r15p3
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p3 e67e050a
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p4 && chmod 755 /usr/local/bin/hs2-rel69r15p4
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p4 0df46f8e
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,10 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p4** (sub kept chunks held while a link is silent with unacked bytes, hedge sub on another
+  Iran IP, no b274 loop in a call's open backoff): `Environment=HS2_L491_KEEP=0`, `HS2_L491_HEDGE=0` (or
+  `HS2_L491=0` for both) and `HS2_L495_B274LOOP=0` (both sides; no wire change, either side alone is fine; see
+  CHANGELOG rel69r-rc15p4). The LB screen's ZDU drain view is menu/status only and needs no switch;
 - **before rel69r-rc15p3** (darkcall visits every call-like connection, recovering links left out of new light
   picks): `Environment=HS2_L487_CALLDETECT=0` and `HS2_L488_FRESHBACK=0` (both sides; no wire change, either side
   alone is fine; see CHANGELOG rel69r-rc15p3);
@@ -1453,6 +1457,10 @@ older behaviour.
 | `HS2_L487_CALLDETECT` (l487, rel69r-rc15p3) | on (`=0` off) | both | a call-like connection that is not rescue-capable (its first sub opened hedged, non-raw) is registered for darkcall too, so its dark primary is proven, switched to a live sub, and a fresh sub is asked for when no live candidate is left; finished connections leave the list; no wire change (lab: call samples > 3 s -176 a run, call freeze episodes > 3 s -2.3 a run, longest call stall -1316 ms, light p99 -170 ms) |
 | `HS2_L487_DBG` (l487, lab) | off | both | darkcall registration / kick trace, not a release setting |
 | `HS2_L488_FRESHBACK`, `HS2_L488_REC_MAX_MS`, `HS2_L488_REC_NOTCP_MS` (l488, rel69r-rc15p3) | on (`=0` off) / 5000 / 1500 | both (picks on Iran) | a link whose read resumes after >= 600 ms of pending silence is "recovering" until its TCP_INFO shows no retransmit backoff (at most 5 s; 1.5 s without a socket); a new light connection's first sub and hedge sub leave it out (none left = pick unchanged); no wire change (lab: light p99.9 2874 -> 188 ms, light samples > 2 s 32 -> 3) |
+| `HS2_L491_KEEP`, `HS2_L491_HEDGE` (l491, rel69r-rc15p4) | on (`=0` off; `HS2_L491=0` turns both off) | Iran (edge) | KEEP (KEEPPROOF): the 1 s sweeper's TCP look no longer drops a sub's kept chunks while its link still has unacked bytes and read nothing for the keep age (a message written just before its Iran IP went dark stays resendable); HEDGE (APART): a light connection's hedge sub is placed on an Iran IP none of its other live subs ride (none usable = pick unchanged); no wire change (lab, one Iran IP blackholed at a time: crowd broken connections 9.0 -> 0 a run, missing bytes 8.8 -> 0 a run, both proven) |
+| `HS2_L491_CALL` (l491, lab) | off (= `HS2_L491`, default off) | Iran (edge) | APART for call subs too; kept off until its own A/B (lab: call p99 trend worse, n.s.) |
+| `HS2_L495_B274LOOP` (l495, rel69r-rc15p4) | on (`=0` off) | both | a one-sub call in its open backoff no longer asks b274 for its second sub and passes the call budget on every manager wake; no wire change (lab: b274 / upgrade log lines 5050 -> 34 a run, proven; no light or call metric worse) |
+| `HS2_L495_ACKSKIP` (l495, lab) | off | both | the cs223 give-up resend leaves out chunks acked on any sub (give-up resends -35 %); still under test, not a release setting |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |
 | `HS2_B336_CALLMOVE` lab hook `HS2_B338_CM_HOLD_MS` (lab) | unset | Iran (edge) | a move is not released before it is this old (lab only; not in the table) |
@@ -1872,6 +1880,12 @@ sorted by traffic, with share, links live/target, down/up Mbit/s, streams, loss 
 upload loss), RTT, path MTU (lowest direction, red under 1280) and the automatic cuts of the last 24 h; cut or idle IPs
 on one dim line, then the Kharej IPs and the LB verdicts. Keys: `p` per-path table, `m` matrix, `k` Kharej IPs, `h` help,
 Enter back. It reads the same data as `hs2 lb show --status` and changes nothing.
+Since rel69r-rc15p4 (binary and installer) the screen stays whole across a zero-downtime upgrade: while the old
+process drains, its links, streams and traffic are counted in the rows and totals, a yellow line under the header
+names it (`incl. draining old process (pid N): … until HH:MM`), a path only the old process still has reads
+`old process only, draining`, and TOTAL D/U counts from the last cold start (kept across ZDU hand-overs; the
+date is in the column head and the legend). The first hand-over from an older binary does not show the old process
+yet (it does not publish its rows); from the next one on it does.
 
 `c` in the new menu opens the classic one and `n` there comes back;
 **9) Menu settings → hs2-menu opens** switches the default

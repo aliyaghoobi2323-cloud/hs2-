@@ -206,6 +206,7 @@ func (m *mConn) cs223GiveUpResendLocked(s, b *msub) int {
 	if b == nil || b == s || b.dead || b.retired || b.closeHS || b.closeAfter || b.gated || s.dead {
 		return 0
 	}
+	m.l495RefreshTrimLocked(s) // l495 HS2_L495_ACKSKIP
 	all := subSeqChunks(s)
 	if len(all) == 0 {
 		return 0
@@ -216,6 +217,7 @@ func (m *mConn) cs223GiveUpResendLocked(s, b *msub) int {
 	}
 	cs := fx212SkipHeld(all, b)
 	cs = m.cs223SkipDelivered(cs, b)
+	cs = l495SkipAcked(cs) // l495 HS2_L495_ACKSKIP
 	s.gaveTo, s.gaveEnd = b, max(s.gaveEnd, end)
 	if len(cs) == 0 {
 		return 0
@@ -229,7 +231,7 @@ func (m *mConn) cs223GiveUpResendLocked(s, b *msub) int {
 	cs223Stat.gaveC.Add(uint64(len(cs)))
 	cs223Stat.gaveB.Add(uint64(nb))
 	obs.mconnDupBytes.Add(uint64(nb))
-	m.tr.ev("cs223: given-up sub %d resends %d chunks (%d B) on sub %d now", s.idx, len(cs), nb, b.idx)
+	m.tr.ev("cs223: given-up sub %d resends %d chunks (%d B) on sub %d now from=%d", s.idx, len(cs), nb, b.idx, cs[0].off)
 	if stripeLog {
 		stripeLogf("stripe %x: sub %d given up: resend %d chunks on sub %d (iran=%v)", m.id&0xffffff, s.idx, len(cs), b.idx, m.iran)
 	}

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/censor"
@@ -119,6 +120,14 @@ type liveStatus struct {
 	LBReport   *engine.LBReport    `json:"lb_report,omitempty"`
 	LBModeFrom string              `json:"lb_mode_from,omitempty"`
 	LBAuto2    bool                `json:"lb_auto2,omitempty"`
+	// l494 (lb_drainview.go): the rows summed with a draining old process
+	// (ZDU) and the bytes carried from the processes before this one; lb_drain
+	// is the old process's share; lb_since the start of the totals (the last
+	// cold start). *_all absent: no drain and nothing carried.
+	LBPathsAll []lbMergedPath `json:"lb_paths_all,omitempty"`
+	LBTotalAll *lbMergedPath  `json:"lb_total_all,omitempty"`
+	LBDrain    *lbDrainNote   `json:"lb_drain,omitempty"`
+	LBSince    int64          `json:"lb_since,omitempty"`
 	// Stage 6 (lbreload.go): where the paths' addresses come from, the last
 	// (re)load, and whether the other server reads announcements.
 	lbStatus
@@ -772,8 +781,28 @@ func startStatusWriter(ctx context.Context, fc fileConfig, cfgPath string, stats
 	warm := &warmWriter{path: warmPath(cfgPath), start: time.Now(), after: warmAfter}
 	tcpMem := &tcpMemWatch{proc: "/proc", logf: log.Printf}
 	ow := &obsWindow{}
+	dv := newLBDrainView(cfgPath)
+	dw := &lbDrainWriter{path: lbDrainPath(cfgPath)}
+	var dwMu sync.Mutex
+	drainWrite := func(final bool) {
+		dwMu.Lock()
+		defer dwMu.Unlock()
+		if dw.since == 0 {
+			dv.mu.Lock()
+			dw.since = dv.since()
+			dv.mu.Unlock()
+		}
+		dw.write(stats(), final)
+	}
+	fin := func() {
+		if lbStatusElsewhere() {
+			drainWrite(true)
+		}
+	}
+	lbDrainFinal.Store(&fin)
 	write := func() {
-		if engine.ZDUDraining() { // ZDU B6: the new process owns the status and the *.warm file
+		if lbStatusElsewhere() { // ZDU B6: the new process owns the status and the *.warm file (l494: from GO)
+			drainWrite(false) // l494: this old process's own rows, for the new one to add
 			return
 		}
 		tcpMem.check()
@@ -793,6 +822,7 @@ func startStatusWriter(ctx context.Context, fc fileConfig, cfgPath string, stats
 			ls.LBMode = lbModeName(lbCur(fc))
 			ls.LBPairs, ls.LBVerdicts, ls.LBReport = s.Pairs, s.Verdicts, s.Report
 			ls.LBAuto2 = engine.LBAuto2On() && ls.LBMode == "auto"
+			dv.apply(&ls, zduHandedOver.Load()) // l494: + a draining old process, carried totals
 			if s.Report != nil && s.PathSide == "listen" {
 				ls.LBMode, ls.LBModeFrom = "fixed", "peer"
 				if s.Report.Auto {
@@ -880,7 +910,7 @@ func startStatusWriter(ctx context.Context, fc fileConfig, cfgPath string, stats
 		for {
 			select {
 			case <-ctx.Done():
-				if !engine.ZDUDraining() { // a draining old process leaves the new one's file
+				if !lbStatusElsewhere() { // a draining old process leaves the new one's file
 					os.Remove(path)
 				}
 				return

@@ -1,9 +1,6 @@
 package engine
 
 import (
-	"bytes"
-	"log"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +11,7 @@ import (
 // both; the length buckets count every episode.
 func TestLog437DarkcallSilent(t *testing.T) {
 	setDc254(t, true)
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	buf := captureLog(t) // l491r: race-safe (logbuf_test.go)
 	dc254Log.min.Store(0)
 	now := time.Now()
 	nowc := int64(1_000_000_000_000)
@@ -65,9 +60,7 @@ func TestLog437DarkcallSilent(t *testing.T) {
 // b437 F10: every width a connection reaches is counted once; the line only
 // from stripeLogWide.
 func TestLog437StripeReach(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	buf := captureLog(t) // l491r: race-safe (logbuf_test.go)
 	var r0 [7]uint64
 	for i := range r0 {
 		r0[i] = stripeStat.reach[i].Load()

@@ -62,9 +62,12 @@ func (m *LinkManager) cs286SkipLocked(avoid []any) map[string]bool {
 
 // cs286ApartLocked (m.mu held): ml, or a re-pick on a path none of the
 // call's other subs ride.
-func (m *LinkManager) cs286ApartLocked(p mPlane, avoid []any, pool *peerInfo, ml *managedLink) *managedLink {
+func (m *LinkManager) cs286ApartLocked(p mPlane, avoid []any, pool *peerInfo, ml *managedLink) (out *managedLink) {
 	if ml == nil || !cs286Apart.Load() {
 		return ml
+	}
+	if l491CallApart.Load() { // l491 APART: then off the other subs' Iran IPs (mconn_l491.go)
+		defer func() { out = m.l491ApartLocked(p, avoid, avoid, pool, out) }()
 	}
 	skip := m.cs286SkipLocked(avoid)
 	if skip == nil || !skip[mlPath(ml)] {

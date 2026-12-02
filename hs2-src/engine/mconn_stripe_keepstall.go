@@ -228,6 +228,8 @@ func (m *mConn) keepStallTrimSubLocked(x, s *msub, now time.Time) {
 		for _, r := range x.sent[:k] {
 			if !r.marked {
 				x.noteUnprov(r.c.off + uint64(r.c.n)) // cs223: by age, no ack proof
+			} else if l495AckSkip.Load() {
+				r.c.acked = true // l495: the peer read it
 			}
 		}
 		m.dropSentRawLocked(x, k) // cs223: marked ones are acked (proof)

@@ -93,7 +93,8 @@ func (m *mConn) hedgeStartLocked(firstKey any) {
 		}
 		avoid = append(avoid, hedgeMark{})
 	}
-	avoid = l480WithPend(avoid) // l480b NEWPICK (mconn_l480_stick.go)
+	avoid = l480WithPend(avoid)             // l480b NEWPICK (mconn_l480_stick.go)
+	avoid = l491HedgeAvoid(avoid, firstKey) // l491 APART (mconn_l491.go)
 	go m.openHedge(avoid)
 }
 
@@ -263,10 +264,10 @@ func hedgeLog(now time.Time) {
 	if n-at < int64(10*time.Second) || !hedgeLogAt.CompareAndSwap(at, n) {
 		return
 	}
-	log.Printf("b455 hedge: opened=%d capped=%d fail=%d first_won=%d first_lost=%d bulky_close=%d replays=%d replayed=%dKB replay_capped=%d broken=%d",
+	log.Printf("b455 hedge: opened=%d capped=%d fail=%d first_won=%d first_lost=%d bulky_close=%d replays=%d replayed=%dKB replay_capped=%d broken=%d%s",
 		hedgeStat.opened.Load(), hedgeStat.capped.Load(), hedgeStat.openFail.Load(),
 		hedgeStat.won.Load(), hedgeStat.lost.Load(), hedgeStat.bulkyClose.Load(),
-		hedgeStat.replays.Load(), hedgeStat.replayB.Load()>>10, hedgeStat.replayCap.Load(), hedgeStat.broken.Load())
+		hedgeStat.replays.Load(), hedgeStat.replayB.Load()>>10, hedgeStat.replayCap.Load(), hedgeStat.broken.Load(), l491LogPart())
 }
 
 // hedgeWantRecords (the Iran opener, first lite sub): with the key on and

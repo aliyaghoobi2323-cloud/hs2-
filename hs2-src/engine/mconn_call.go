@@ -289,7 +289,7 @@ func callLog(now time.Time) {
 		return
 	}
 	log.Printf("mconn call (HS2_MCONN_CALL), 60s: %d upgrades · %d KB call bytes copied once more (%d KB sent) · %d upgrades refused in all (budget) · %d call subs placed away from other copies · cs225 offpath %d samepath %d%s",
-		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart())
+		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart())
 }
 
 // ---- paired copies over more subs (HS2_MCONN_CALL_SUBS=3..6) ------------
@@ -684,6 +684,20 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 			avoid = append(avoid[:i:i], avoid[i+1:]...)
 			break
 		}
+	}
+	avoid, from, apart := takeL491ApartMark(avoid) // l491 APART (mconn_l491.go)
+	if apart && !mark && p == planeLight {
+		l491Stat.branch.Add(1)
+		pool := m.exitInfo.Load()
+		m.mu.Lock()
+		ml := m.l491ApartLocked(p, avoid, from, pool, m.pickPlaneLocked(p, avoid, pool))
+		if ml == nil {
+			m.mu.Unlock()
+			return nil, nil, false
+		}
+		m.placeLocked(ml)
+		m.mu.Unlock()
+		return ml.link, m.releaseFor(ml), true
 	}
 	if !mark || p != planeLight {
 		return m.pickPlane(p, avoid)

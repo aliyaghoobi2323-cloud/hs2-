@@ -552,6 +552,8 @@ func (o *zduOld) handover() (result string) {
 		o.logf("zdu: handover GO: closed this process's copies of %d user socket(s) the new process does not bind (%s): the port is free for another unit; their open connections drain here",
 			len(dropped), strings.Join(dropped, " "))
 	}
+	zduDrainUntil.Store(deadline.Unix()) // l494: the new process owns the status from GO;
+	zduStatusHanded.Store(true)          // this one publishes its own rows in the draining file
 	o.notify(fmt.Sprintf("MAINPID=%d\nREADY=1\nSTATUS=hs2 handover to pid %d (probation)", child.Pid(), child.Pid()))
 	o.status(fmt.Sprintf("PROBATION %d", child.Pid()))
 	o.logf("zdu: handover GO to pid %d after %v: %d listeners paused, MAINPID=%d sent, probation %v",
@@ -579,6 +581,7 @@ func (o *zduOld) handover() (result string) {
 				o.logf("zdu: handover revert: cannot rebind %s closed at GO: %v (another unit holds it now; this process keeps serving everything else)", nm, e)
 			}
 		}
+		zduStatusHanded.Store(false) // l494: the status is ours again
 		o.resume()
 		unboot()
 		self := os.Getpid()
@@ -621,6 +624,7 @@ func (o *zduOld) handover() (result string) {
 	o.status(fmt.Sprintf("OK %d", child.Pid()))
 	o.logf("zdu: handover OK: pid %d passed probation; draining until %s (%s)",
 		child.Pid(), deadline.UTC().Format(time.RFC3339), zduCounters())
+	zduDrainUntil.Store(deadline.Unix()) // l494: the status note of the new process
 	go o.drain(oldEnd, child, deadline)
 	return "ok"
 }
@@ -879,6 +883,7 @@ func zduTakeover(logf func(string, ...any)) {
 	engine.ZDUHoldUsers() // review issue 4: no user accept, UDP read or exit user stream before GO (engine/zdu_gate.go)
 	zduTakeAdopted.Add(1)
 	zduParentPid.Store(int64(os.Getppid())) // review 4 M1: no handover while it drains
+	zduHandedOver.Store(true)               // l494: keep the carried LB totals
 	zduTake.mu.Lock()
 	zduTake.t = t
 	zduTake.mu.Unlock()

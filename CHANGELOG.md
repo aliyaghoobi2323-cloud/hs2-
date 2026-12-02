@@ -19,6 +19,35 @@ fixed in a follow-up commit before the phase shipped.
 The published binary is static (`CGO_ENABLED=0`) and carries a build stamp
 visible in `hs2 version`; see `hs2-src/BUILD.md`.
 
+## rel69r-rc15p4 — GitHub release 2026-12-02: rel69r-rc15p3 + kept chunks held on a silent link and hedge sub on another Iran IP (l491 KEEP + HEDGE) + no b274 loop in a call's open backoff (l495 B274LOOP) + LB screen across a ZDU drain (l494, new installer)
+
+Source = branch rel69r-rc15p4 `3e468670` (= rel69r-rc15p3 `5a481ff2` + l491 `37c0b675` + l494 `480ff107` + the
+B274LOOP / ACKSKIP part of l495 + defaults commit `dbbba27f`; the later commits add only lab notes). No wire change:
+no new record type, header or capability bit, so mixed versions with rel69r-rc15p3 / rc15p1 are safe either way.
+envdef unchanged; the new keys are read by the engine.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l491 **KEEP** (KEEPPROOF): the 1 s sweeper's TCP look no longer drops a sub's kept chunks while its link still has unacked bytes and read nothing for the keep age, so a message written just before its Iran IP went dark stays resendable | `HS2_L491_KEEP` (on) | Iran (edge) | `=0`, or `HS2_L491=0` |
+| l491 **HEDGE** (APART): a light connection's hedge sub is placed on an Iran IP none of its other live subs ride (none usable = pick unchanged) | `HS2_L491_HEDGE` (on) | Iran (edge) | `=0`, or `HS2_L491=0` |
+| l491 APART for call subs (lab) | `HS2_L491_CALL` (off) | Iran (edge) | - |
+| l495 **B274LOOP**: a one-sub call in its open backoff no longer asks b274 for its second sub (a ~20 ms `b274 reopen` / `upgrade to dual` loop) and passes the call budget on every manager wake | `HS2_L495_B274LOOP` (on) | both | `=0` |
+| l495 ACKSKIP: the cs223 give-up resend leaves out chunks acked on any sub (lab, still under test) | `HS2_L495_ACKSKIP` (off) | both | - |
+| l494 **LB screen across a ZDU drain**: the draining old process writes its own rows to `/run/hs2/<cfg>.status.draining.json`; the new process adds them to the status (`lb_paths_all`, `lb_total_all`, `lb_drain`) and keeps the byte totals of finished processes in `/run/hs2/<cfg>.lbcarry.json` since the last cold start (`lb_since`); `lb_paths` / `lb_total` stay this process's own rows, so alerts and doctor read them unchanged | - (status / menu only) | both | - |
+
+Engine tests only: four log-capturing tests now use a locked buffer (`engine/logbuf_test.go`); production code
+untouched by that fix.
+
+Installer (`install.sh`, root file == `hs2-src/install/install.sh`, sha256 `14a1175b…`): the published rel69r-rc15p3
+installer (`60404d42…`) + the l494 delta, ported onto the published live LB screen (the source branch's installer
+lacks that screen's rework, so its hunks were carried over by hand): the screen reads `lb_paths_all` /
+`lb_total_all` when present, shows the yellow `incl. draining old process (pid N): …` line under the header in every
+view, marks a path only the old process has as `old process only, draining` (`old process` in the main table), checks
+LINKS live/target against the new process's links alone, and dates TOTAL D/U from `lb_since`; uninstall also removes
+`/run/hs2/*.status.draining.json` and `/run/hs2/*.lbcarry.json`. Without a drain the screen is as before.
+
+Binary sha256 `0df46f8ebb647cf0d84cfc1d7b3d257ba2ede9d90fac67cad6d082c48609ef0a` (`[build rel69r-rc15p4]`, the exact production bytes). Lab results and rollback: `RELEASE-rel69r15p4.md`.
+
 ## rel69r-rc15p3 — GitHub release 2026-11-26: rel69r-rc15p1 + darkcall for every call-like connection (CALLDETECT, rc15p2) + recovering links left out of new light picks (FRESHBACK)
 
 Source = branch l488 `5a481ff2` (= rel69r-rc15p1 `f3739759` + l487 CALLDETECT + l488 FRESHBACK; `5a481ff2` itself is

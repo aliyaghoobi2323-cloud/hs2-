@@ -284,6 +284,7 @@ type mchunk struct {
 
 	refs   atomic.Int32 // send side: queues and writers holding it
 	copies int          // send side, under mConn.mu: subs holding or having written it
+	acked  bool         // l495 (HS2_L495_ACKSKIP), under mConn.mu: released with ack proof on some sub
 }
 
 // mChunkClasses: the chunk sizes. A chunk used to be one 16 KB buffer
@@ -329,7 +330,7 @@ func getChunk(kind byte) *mchunk {
 // getChunkN: a chunk whose buf holds at least size bytes (at most mRecMax).
 func getChunkN(kind byte, size int) *mchunk {
 	c := mchunkPools[chunkClass(size)].Get().(*mchunk)
-	c.kind, c.off, c.n, c.copies = kind, 0, 0, 0
+	c.kind, c.off, c.n, c.copies, c.acked = kind, 0, 0, 0, false
 	c.refs.Store(0)
 	c.buf[0] = kind
 	return c
@@ -2632,10 +2633,12 @@ func (m *mConn) tick(now time.Time) time.Duration {
 			r.mu.Lock()
 			recvd := r.next
 			r.mu.Unlock()
-			if m.liteWantDualLocked(now, recvd) || m.b274RepairWantLocked(now) { // HS2_B274_REPAIR (mconn_b274.go)
+			if m.liteWantDualLocked(now, recvd) || !m.l495InBackoff(now) && m.b274RepairWantLocked(now) { // HS2_B274_REPAIR (mconn_b274.go); l495
 				// HS2_LB_RESCUE (lb_rescue.go): a light connection whose one
 				// sub is on a lowered path gets its copy past the budget.
-				if m.upgradeCappedLocked(now) && !m.rescueSingleLocked(live[0], now) && !m.callRescueSingleLocked(live[0], now) {
+				if l495B274Loop.Load() && now.Before(m.lightRetryAt) {
+					at(m.lightRetryAt.Sub(now)) // l495 HS2_L495_B274LOOP: no budget pass in the backoff
+				} else if m.upgradeCappedLocked(now) && !m.rescueSingleLocked(live[0], now) && !m.callRescueSingleLocked(live[0], now) {
 					obs.mconnLiteCapped.Add(1)
 					m.tr.ev("lite: upgrade refused (duplication cap)")
 				} else if now.Before(m.lightRetryAt) {

@@ -484,6 +484,7 @@ func runCmd(args []string) {
 	// Review H1: a direct (non-reverse) config refuses every handover.
 	zduDirect = !fc.Reverse
 	zduStart(ctx, func(f string, a ...any) { log.Printf(f, a...) }, func() {
+		runLBDrainFinal() // l494: the draining old process's last numbers for the new one
 		encap.ReleaseAllEchoGuards()
 		os.Exit(0)
 	})
