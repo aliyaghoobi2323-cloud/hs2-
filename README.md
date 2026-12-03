@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p5 && chmod 755 /usr/local/bin/hs2-rel69r15p5
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p5 ac76a976
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p6 && chmod 755 /usr/local/bin/hs2-rel69r15p6
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p6 97511450
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,13 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p6** (first-byte rescue of a new light connection that receives nothing: early hedge sub
+  when its links are read-silent in retransmit, rescue sub after 400 ms without a response byte):
+  `Environment=HS2_L502_EARLY=0 HS2_L502_REPLAY=0` (Iran) and `HS2_L501_FIRSTBYTE=0` (both sides; `HS2_L501_MS=0`
+  or `HS2_L501_WIN_MS=0` also turn it off). Each key can be turned off on its own. Simpler: run the rel69r-rc15p5
+  binary (Iran first, then Kharej). No wire change; mixed versions work either way round (see CHANGELOG
+  rel69r-rc15p6), but the full gain needs both sides on rel69r-rc15p6 (Kharej keeps the 800 ms replay window), so
+  upgrade Kharej first;
 - **before rel69r-rc15p5** (acked chunks left out of give-up resends, call-only time window updates, no light/call
   sub on a link with a long-waiting ping, dark open of a new connection as first-or-join, fast cut of a silent
   Iran IP, held hard moves, exit tombstones): `Environment=HS2_L495_ACKSKIP=0`, `HS2_L496_UPDCALL=0`,
@@ -1476,6 +1483,8 @@ older behaviour.
 | `HS2_L498_DARKLIVE` + `HS2_L500_PINGSIL`, `HS2_L500_PINGSIL_MS` (l498 / l500, rel69r-rc15p5) | on + on (`=0` off) / 1500 | Iran (edge) | DARKLIVE: b449 dark / no-sub / target-wait opens carry the LIVEPICK + NEWPICK marks, so a call's new sub avoids the dead group's links; PINGSIL: a path all of whose answered links have a control ping unanswered >= 1.5 s with no read since, while >= 2 other paths answer, is cut at once (one Iran IP blackholed: path cut 20.8 -> 9.2 s, proven). **Always together**: PINGSIL without DARKLIVE hurt light (probe p99.9 +59 ms, proven). `PINGSIL_MS=0` keeps the default; turn it off with `HS2_L500_PINGSIL=0` |
 | `HS2_L493_SAFEMOVE`, `HS2_L493_SAFEMOVE_MS` (l493, rel69r-rc15p5) | on (`=0` off) / 30000 | both (the writing side of a light connection) | a hard b449 move without a kept copy is held up to 30 s so it does not cause a one-copy reset (lab: resets after a move 46 -> 2, light unchanged); the b449 log line also carries a log-only bp / net split of the no-target cases. `SAFEMOVE_MS=0` keeps the default |
 | `HS2_L502_TOMB`, `HS2_L502_TOMBCOUNT` (l502, rel69r-rc15p5) | on (`=0` off; independent of the other keys) / off | Kharej (exit) | the exit keeps the id of a connection it ended as a tombstone for 30-60 s; a late creating sub (first / hedge / rescue join) for that id gets an RST instead of dialing the destination again and repeating the request (bug since rel69r-rc15p4: ~3 % of lab light probes reached the destination twice; lab: duplicates 210 -> 0 in 6 pairs, light / calls n.s.). TOMBCOUNT (lab) keeps the tombstones but only counts the late subs (no RST). Log: `l502 tomb (HS2_L502_TOMB=true): kept=.. late-creating-subs=.. refused=..` |
+| `HS2_L502_EARLY`, `HS2_L502_REPLAY`, `HS2_L502_EARLY_MS`, `HS2_L502_RD_MS` (l502 / l504, rel69r-rc15p6) | on / on (`=0` off) / 350 / 250 | Iran (edge) | EARLY: a new light connection that has received nothing 350 ms after its newest sub opened, with every sub's link read-silent for 250 ms and in TCP retransmit, opens one sub at once with the hedge role on a link that read recently (needs `HS2_L499_FIRSTRESCUE`); REPLAY keeps the early buffer up to 1.5 s past its window while nothing was received, so that sub carries the request from byte 0. With FIRSTBYTE: one rescue per connection. Log: `l502 early (HS2_L502_EARLY_MS=350 RD_MS=250): checked=.. opens=..` |
+| `HS2_L501_FIRSTBYTE`, `HS2_L501_MS`, `HS2_L501_WIN_MS` (l501 / l504, rel69r-rc15p6) | on (`=0` off; `HS2_L501_MS=0` or `HS2_L501_WIN_MS=0` also off) / 400 / 800 | both (Kharej holds the replay window) | a light connection with no response byte 400 ms after it opened gets one rescue sub with the hedge role on a link without unanswered writes (not a slow / policed one); the early (replay) buffer stays open 800 ms on both sides. Log: `l501 firstbyte: on, after 400ms, early window 800ms` at start, `l501 firstbyte: opens .. slow-avoided .. no-fast ..`. Lab (a quarter of the links blackholed, a quarter policed to 16 kb/s, 10 ABBA pairs): light p99.9 -2556 ms, max -2710 ms, samples > 1 s -4.8 a run (proven), p50 / p90 / p99 and CPU n.s. |
 | `HS2_L493_DUPHOLD`, `HS2_L493_JOINFRESH`, `HS2_L493_JOINTGT`, `HS2_L493_SLOWPRI`, `HS2_L493_RXSTALL`, `HS2_L493_XS`, `HS2_L493_XS_DARK`, `HS2_L493_HARD_MS`, `HS2_L497_FRESHPICK` (l493 / l497, lab) | off / 0 | both | experiments kept in the tree, not release settings (DUPHOLD + SAFEMOVE: burst p90 +652 ms; FRESHPICK rejected) |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |

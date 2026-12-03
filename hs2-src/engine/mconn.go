@@ -717,6 +717,7 @@ type mConn struct {
 	l493SlowW0  uint32
 	l493SlowT0  int64 // monoNano: the watch of l493SlowP began
 	l478N       int   // l478: dark opens in the current silence (b449DarkOpenLocked)
+	l501Done    bool  // l501 HS2_L501_FIRSTBYTE: the first-byte rescue was decided (mconn_l501_firstbyte.go)
 	l480Old     *msub // l480 STICK: the dark primary l478 moved off (mconn_l480_stick.go)
 	l480New     *msub // ... and the live sub that took its place
 	l480Rd      int64 // ... the old link's lastRd at the move
@@ -727,6 +728,9 @@ type mConn struct {
 	l493XsFrom  *msub // l493b: the silent sub of the last open (XS pending; nil: none)
 	l493XsAt    time.Time
 	l493XsOld   []*msub // l493b: the subs at that open (the fresh one is not among them)
+	l502Done    bool    // Iran: HS2_L502_EARLY done (l502_early.go)
+	l502Seen    bool    // ... counted
+	l502Opened  bool    // ... opened
 	b449DarkRx  int64   // Iran: the receive time whose silence had its dark open (b449DarkOpenLocked)
 	lastPSwitch time.Time
 	dc          dcConn    // HS2_MCONN_DARKCALL (mconn_darkcall.go), under mu
@@ -2648,6 +2652,9 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		m.rescueCensusLocked(live) // diagnostics (lb_rescue_cut.go)
 
 		if d := m.b449DarkOpenLocked(live, now); d > 0 { // b449 (mconn_b449_pstuck.go)
+			at(d)
+		}
+		if d := m.l501TickLocked(live, now); d > 0 { // l501 HS2_L501_FIRSTBYTE (mconn_l501_firstbyte.go)
 			at(d)
 		}
 		if d := m.l493RxStallLocked(live, now); d > 0 { // l493 (mconn_l493_rxstall.go)

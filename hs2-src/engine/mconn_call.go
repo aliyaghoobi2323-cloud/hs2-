@@ -578,6 +578,7 @@ func (m *LinkManager) pickPlaneCall(p mPlane, avoid []any) (Link, func(), bool) 
 
 // pickPlaneCallSkip is pickPlaneCall without the ZDU check.
 func (m *LinkManager) pickPlaneCallSkip(p mPlane, avoid []any) (Link, func(), bool) {
+	avoid = m.l501FastAvoid(avoid) // l501 HS2_L501_FIRSTBYTE (mconn_l501_firstbyte.go)
 	avoid = m.l480LiveAvoid(avoid) // l480 LIVEPICK (mconn_l480_stick.go)
 	avoid = m.l480PendAvoid(avoid) // l480b NEWPICK (mconn_l480_stick.go)
 	if skipCutOn(p) && !hasSkipCutMark(avoid) {

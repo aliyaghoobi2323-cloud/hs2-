@@ -19,6 +19,28 @@ fixed in a follow-up commit before the phase shipped.
 The published binary is static (`CGO_ENABLED=0`) and carries a build stamp
 visible in `hs2 version`; see `hs2-src/BUILD.md`.
 
+## rel69r-rc15p6 — GitHub release 2026-12-03: rel69r-rc15p5 + first-byte rescue of new light connections that receive nothing (l502 EARLY + REPLAY, l501 FIRSTBYTE)
+
+Source = branch rel69r-rc15p6 `119da614` (= rel69r-rc15p5 `eccb5c9c` + l502 EARLY / REPLAY `407c011c` (TOMB as in
+rel69r-rc15p5) + l501 FIRSTBYTE `f25fdd80`, defaults on in `119da614`) + README note `7af69fde`; the later commits add
+only lab notes. No wire change: no new record type, header or capability bit, so mixed versions with rel69r-rc15p5
+work either way round (lab: no panic, no mix worse than rel69r-rc15p5). envdef unchanged; the new keys are read by
+the engine.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l502 **EARLY**: a new light connection with nothing received 350 ms after its newest sub opened, whose subs' links are all read-silent 250 ms and in TCP retransmit, opens one hedge-role sub on a link that read recently | `HS2_L502_EARLY` (on), `HS2_L502_EARLY_MS` (350), `HS2_L502_RD_MS` (250) | Iran (edge) | `=0` |
+| l502 **REPLAY**: the early buffer is kept up to 1.5 s past its window while nothing was received, so the early sub replays the request from byte 0 | `HS2_L502_REPLAY` (on) | Iran (edge) | `=0` |
+| l501 **FIRSTBYTE**: a light connection with no response byte 400 ms after it opened gets one hedge-role rescue sub on a link without unanswered writes; the early (replay) window is 800 ms on both sides | `HS2_L501_FIRSTBYTE` (on), `HS2_L501_MS` (400), `HS2_L501_WIN_MS` (800) | both (Kharej holds the window) | `=0` (or `MS=0` / `WIN_MS=0`) |
+
+EARLY and FIRSTBYTE together open at most one rescue per connection; both need `HS2_L499_FIRSTRESCUE` (on since
+rel69r-rc15p5). Upgrade Kharej first, then Iran (the full gain needs Kharej's 800 ms window); roll back Iran first.
+
+Installer: unchanged (`install.sh` = the rel69r-rc15p4 installer, sha256 `14a1175b…`; root file ==
+`hs2-src/install/install.sh`).
+
+Binary sha256 `97511450e15b939e2926c55119d4faa85d67fa8cf92c6a469896a0ff1f9dd0a7` (`[build rel69r-rc15p6]`, the exact production bytes). Lab results and rollback: `RELEASE-rel69r15p6.md`.
+
 ## rel69r-rc15p5 — GitHub release 2026-12-03: rel69r-rc15p4 + faster recovery of light connections and calls when links or an Iran IP go dark (l495 ACKSKIP, l496 UPDCALL, l499 WAITMS + FIRSTRESCUE, l498 DARKLIVE + l500 PINGSIL, l493 SAFEMOVE) + no repeated request to the destination from a late creating sub (l502 TOMB) + `=0` really turns WAITMS / UPDCALL off
 
 Source = branch rel69r-rc15p5 `eccb5c9c` (= rel69r-rc15p4 `3e468670` + merges of l499 (l495 / l496 / l499 / l499b),

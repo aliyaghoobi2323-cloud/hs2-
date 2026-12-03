@@ -286,13 +286,25 @@ var b449DarkSilent = func(s *msub) bool { return cs226Silent(s, ctrlNow()) }
 // b449DarkOpenLocked (Iran lite, under m.mu, from tick): live are the
 // connection's live subs. It returns when to look again (0: no need).
 func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
+	var ed time.Duration
+	if b449On.Load() && b449DarkOn.Load() {
+		ed = m.l502EarlyLocked(live, now) // HS2_L502_EARLY (l502_early.go)
+	}
+	d := m.b449DarkOpenInnerLocked(live, now)
+	if ed > 0 && (d == 0 || ed < d) {
+		d = ed
+	}
+	return d
+}
+
+func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Duration {
 	if !b449On.Load() || !b449DarkOn.Load() || !m.iran || !m.lite || m.mode != planeLight || m.ended || m.closing ||
 		m.handshaking || m.peerFin || len(live) == 0 || len(live) > 3 {
 		return 0
 	}
 	// l478 HS2_L478_FASTOPEN (mconn_l478_fastopen.go): non-call lite only
 	fast := l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
-	if len(live) > 2 && !fast {
+	if len(live) > 2 && !fast && !(m.l502Opened && len(live) == 3) { // l502: the early sub is a third
 		return 0
 	}
 	var last int64

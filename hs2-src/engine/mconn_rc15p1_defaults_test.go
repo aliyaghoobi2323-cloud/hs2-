@@ -27,6 +27,8 @@ func init() {
 		"JOINTGT": l493JoinTgt, "SLOWPRI": l493SlowPri, "RXSTALL": l493On.Load(),
 		"XS": l493Xs != 0, "XSDARK": l493XsDark, "HARD": l493Hard != 0,
 		"TOMB": l502TombOn.Load(), "TOMBCOUNT": l502TombCount.Load(),
+		"EARLY": l502On.Load(), "REPLAY": l502Replay.Load(), "FIRSTBYTE": l501On.Load(),
+		"L501MS400": l501After == 400*time.Millisecond, "L501WIN800": l501Win == 800*time.Millisecond,
 	}
 }
 
@@ -38,7 +40,8 @@ func init() {
 // (250 ms), HS2_L499_WAITMS (1000), HS2_L499_FIRSTRESCUE, HS2_L498_DARKLIVE +
 // HS2_L500_PINGSIL (a pair) and HS2_L493_SAFEMOVE on; HS2_L497_FRESHPICK and
 // the other l493 keys (DUPHOLD, JOINFRESH, JOINTGT, SLOWPRI, RXSTALL, XS,
-// XS_DARK, HARD_MS) off; HS2_L502_TOMB on (exit), HS2_L502_TOMBCOUNT off.
+// XS_DARK, HARD_MS) off; HS2_L502_TOMB on (exit), HS2_L502_TOMBCOUNT off. rc15p6 (l504): HS2_L502_EARLY,
+// HS2_L502_REPLAY and HS2_L501_FIRSTBYTE on with HS2_L501_MS=400, HS2_L501_WIN_MS=800.
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -47,7 +50,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L496_UPDCALL", "HS2_L496_UPDTIME", "HS2_L499_WAITMS", "HS2_L499_FIRSTRESCUE", "HS2_L498_DARKLIVE",
 		"HS2_L500_PINGSIL", "HS2_L493_SAFEMOVE", "HS2_L497_FRESHPICK", "HS2_L493_DUPHOLD", "HS2_L493_JOINFRESH",
 		"HS2_L493_JOINTGT", "HS2_L493_SLOWPRI", "HS2_L493_RXSTALL", "HS2_L493_XS", "HS2_L493_XS_DARK", "HS2_L493_HARD_MS",
-		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT"} {
+		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT", "HS2_L502_EARLY", "HS2_L502_REPLAY", "HS2_L501_FIRSTBYTE", "HS2_L501_MS", "HS2_L501_WIN_MS"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -57,7 +60,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L491KEEP": true, "L491HEDGE": true, "L491CALL": false, "B274LOOP": true, "ACKSKIP": true,
 		"UPDCALL": true, "WAITMS1000": true, "FIRSTRESCUE": true, "DARKLIVE": true, "PINGSIL": true, "SAFEMOVE": true,
 		"FRESHPICK": false, "DUPHOLD": false, "JOINFRESH": false, "JOINTGT": false, "SLOWPRI": false, "RXSTALL": false,
-		"XS": false, "XSDARK": false, "HARD": false, "TOMB": true, "TOMBCOUNT": false,
+		"XS": false, "XSDARK": false, "HARD": false, "TOMB": true, "TOMBCOUNT": false, "EARLY": true, "REPLAY": true, "FIRSTBYTE": true, "L501MS400": true, "L501WIN800": true,
 		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {

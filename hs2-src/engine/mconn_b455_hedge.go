@@ -78,7 +78,7 @@ func (m *mConn) hedgeStartLocked(firstKey any) {
 	}
 	m.lightOpening = true // the lite upgrade waits for this open
 	m.hedgeEnd = now.Add(hedgeEarlyDur())
-	m.early.until = m.hedgeEnd
+	m.early.until = now.Add(l501EarlyDur(hedgeEarlyDur())) // l501: HS2_L501_WIN_MS with the key
 	avoid := make([]any, 0, 2+len(m.deadKeys))
 	avoid = append(avoid, avoidKey(firstKey))
 	avoid = m.callAvoidLocked(append(avoid, m.deadAvoidLocked()...)) // HS2_MCONN_CALL_AVOID
@@ -101,7 +101,7 @@ func (m *mConn) hedgeStartLocked(firstKey any) {
 // hedgeExitInit (Kharej, newMConnExit): the response's early window.
 func (m *mConn) hedgeExitInit() {
 	if liteHedge && !m.iran {
-		m.early.until = m.zsBorn.Add(hedgeEarlyDur())
+		m.early.until = m.zsBorn.Add(l501EarlyDur(hedgeEarlyDur())) // l501: HS2_L501_WIN_MS with the key
 	}
 }
 
@@ -142,6 +142,9 @@ func (m *mConn) earlyTickLocked(now time.Time) time.Duration {
 		return 0
 	}
 	if !now.Before(e.until) {
+		if m.l502HoldLocked(now) { // l502b (l502_early.go): kept for the early sub
+			return l502Poll
+		}
 		m.earlyReleaseLocked()
 		return 0
 	}
@@ -155,7 +158,7 @@ func (m *mConn) earlyReplayLocked(s *msub, now time.Time) bool {
 	if e.off || e.until.IsZero() || m.sendOff == 0 || e.end != m.sendOff || len(e.chunks) == 0 {
 		return false
 	}
-	if now.After(e.until) || m.mode != planeLight || m.stripeN() || !m.lite {
+	if now.After(e.until) && !m.l502HoldLocked(now) || m.mode != planeLight || m.stripeN() || !m.lite {
 		m.earlyReleaseLocked()
 		return false
 	}
