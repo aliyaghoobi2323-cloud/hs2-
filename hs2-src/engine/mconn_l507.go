@@ -123,6 +123,9 @@ func (m *mConn) l507HedgeLocked(live []*msub, now time.Time) {
 		avoid = append(avoid, avoidKey(s.key))
 	}
 	avoid = append(append(avoid, m.deadAvoidLocked()...), l507Mark{host: host})
+	if l512LiveOpen.Load() {
+		avoid = append(avoid, l512LiveMark{}) // l512 HS2_L512_LIVEOPEN
+	}
 	l507Stat.opened.Add(1)
 	m.tr.ev("l507: every call sub on one suspicious Iran IP: open a hedge off it")
 	if n := l507Stat.opened.Load(); n <= 200 || n%100 == 0 {

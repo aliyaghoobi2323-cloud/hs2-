@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p7 && chmod 755 /usr/local/bin/hs2-rel69r15p7
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p7 0958f8d1
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p8 && chmod 755 /usr/local/bin/hs2-rel69r15p8
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p8 fb8bc3ac
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,22 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p8** (same-path switch of a call off a dark sub, upgrade-death diagnostics, safe link retire,
+  fast hedge onto the lowest-RTT path, adaptive exit hedge wait, call-sub Iran/Kharej IP diversity):
+  `Environment=HS2_L512_SAMEPATH=0` (both sides), `Environment=HS2_L513_UPGDIAG=0` (both sides; counters and a
+  bounded log only), `Environment=HS2_L508_RETIRESAFE=0` (both sides), `Environment=HS2_L508_HEDGEFAST=0` (Iran),
+  `Environment=HS2_L514_H8ADAPT=0` (Kharej) and `Environment=HS2_L517_CALLDIV=0` (Iran); each key can be turned off
+  on its own. HEDGEFAST puts a light connection's hedge sub on the lowest-base-RTT path when its first sub sits on a
+  clearly slower one; H8ADAPT lets the exit's HEDGE8 wait grow from 20 ms by the RTT gap between the other paths and
+  the hedge's path (at most `HS2_L514_H8ADAPT_MAX_MS`, 40). SAMEPATH lets darkcall / b342 / xs261 switch a call to a
+  sub on the same path (local IP > remote IP) as its dark primary when that sub's link is demonstrably live (a read
+  within `HS2_L512_FRESH_MS`, default 300, and no write unanswered for as long). RETIRESAFE closes a retiring link
+  (Kharej LB rebalance, Iran pool) only once its last user sub ended >= `HS2_L508_RETIRESAFE_MS` (3000) ago and its
+  socket has nothing unsent / unacknowledged. CALLDIV places every extra light sub of a connection (call pair sub,
+  hedges, raw upgrade, rescues) first on a link whose Iran IP and Kharej IP no live sub of the connection rides, so
+  a cut of one Iran IP no longer stalls a call for ~1.2 s. `HS2_L512_ALLDARK` and `HS2_L512_LIVEOPEN` ship off.
+  Simpler: run the rel69r-rc15p7 binary (sha256 0958f8d1…; Iran first, then Kharej). No wire change; mixed
+  rel69r-rc15p7 / rel69r-rc15p8 pairs work either way round (see CHANGELOG rel69r-rc15p8);
 - **before rel69r-rc15p7** (call hedge onto another Iran IP, per-Iran-IP LB path weights, a grace before idle
   connections on a cut link are reclaimed, idle-connection move off a silent link):
   `Environment=HS2_L507_HEDGE=0 HS2_L509_CUTIDLE_S=0 HS2_L511_IDLEMOVE=0` (Iran) and `Environment=HS2_L508_V6SHARE=0`
@@ -1498,6 +1514,13 @@ older behaviour.
 | `HS2_L508_V6SHARE` (l508, rel69r-rc15p7) | on (`=0` off) | the dialing side of the LB config (Kharej); no wire change | LB path weights per Iran address instead of local % x remote %: each Iran address keeps its configured share, split among the Kharej addresses of its family by their weights. A v6-only Iran address with one v6 Kharej partner gets the same base share as an IPv4 Iran address with two (production config: ~6 % -> ~12 %); auto2 factors and caps act on it as on any path (a lossy v6 path is still cut). Absolute path weights use a fixed-point scale of 1000 (larger numbers than before); ratios within one family are unchanged. Lab (v6 path better, 6 pairs): v6 share 16 -> 29 %, crowd p50 116 -> 79 ms |
 | `HS2_L509_CUTIDLE_S` (l509, rel69r-rc15p7) | 30 (`=0` off; 1..600 s) | Iran (edge) | the idle reclaim of a link drained by an LB cut waits this long, so idle connections on a briefly cut Iran IP are not lost (lab, 12 s cut, full load: idle connections lost 26.8 -> 0, nothing worse). The minute `mem:` line also carries `rt rss=..MB heapinuse=..MB heapidle_unrel=..MB goroutines=..` (always on, log only). Log: `l509 cutidle 30s held ..` |
 | `HS2_L511_IDLEMOVE`, `HS2_L511_PER_SEC`, `HS2_L511_SIL_MS` (l511, rel69r-rc15p7) | on (`=0` off) / 500 / 3000 | Iran (edge) | an idle lite connection whose subs all sit on links silent >= 3 s (a write unanswered, nothing read) gets a fresh sub on a live link, outside the copy budget, and that sub becomes primary (at most 500 opens a second per process, one per connection per 5 s), so idle connections survive an IP outage longer than the CUTIDLE grace (lab, 30 s cut, 7 pairs: idle connections lost 16.8 -> 0.14; 1500 idle connections: 515 -> 0, CPU +0.14 core in the burst). Log: `l511 idlemove sil 3s opens .. done .. failed .. refused ..` |
+| `HS2_L512_SAMEPATH`, `HS2_L512_FRESH_MS` (l512, rel69r-rc15p8) | on (`=0` off) / 300 (50..2000) | both | darkcall's switch, b342's fast switch and xs261's rx-silent ask may pick a sub on the same path as the dark primary when that sub's link is demonstrably live (a per-link failure, not an IP-wide one); cs194 still prefers another path. Log: `l512 samepath ok .. skip ..` in the `mconn rescue` line. Lab (20 pairs): crowd p99 +0.3 ms, no regression |
+| `HS2_L512_ALLDARK`, `HS2_L512_LIVEOPEN` (l512, lab) | off (`=1` on) | Iran (edge) | a call whose live subs are all dark opens a fresh sub / openers take only a demonstrably live link; lab: no gain, so they stay off |
+| `HS2_L508_RETIRESAFE`, `HS2_L508_RETIRESAFE_MS` (l508g / l508h, rel69r-rc15p8) | on (`=0` off) / 3000 | both | a link is closed by the LB rebalance (Kharej) or as a retired pool link (Iran) only once its last user sub ended >= 3 s ago and its socket has nothing unsent / unacknowledged, so the last bytes of a just-ended sub are not dropped. Log: `l508g retiresafe (on=.. quiet=..): lb retires ok=.. risky young=.. inflight=.. held=..` (Kharej), `l508h retiresafe pool ..` (Iran). Lab (6 vs 6 runs): no measurable cost; retired Iran links close ~8 s later |
+| `HS2_L508_HEDGEFAST` (l508f, rel69r-rc15p8) | on (`=0` off) | Iran (edge) | a light connection's hedge sub goes to the path with the lowest base RTT (median TCP min_rtt per path at each steer tick; never a cut or lowered path) when its first sub's path is > 25 % and > 20 ms slower; no free link there: the plain pick. Log: `l508f hedgefast: hedge on best path=.. (first already best .., not slower .., no link .., no view ..)`. Lab (unequal paths): probe mean -8..-14 ms, p50 122 -> 100 ms |
+| `HS2_L514_H8ADAPT`, `HS2_L514_H8ADAPT_MAX_MS` (l514, rel69r-rc15p8) | on (`=0` off) / 40 | Kharej (exit) | HEDGE8's wait for a hedge sub = `HS2_LITE_HEDGE8_MS` (20) + max(0, median min_rtt of the links not on the hedge's path - the hedge path's), capped; equal paths stay at 20 ms. Log: `l514 h8adapt: waits base=.. longer=.. (capped .., mean extra .. ms) unknown=..`. Lab: unequal paths keep HEDGEFAST's gain with made / swaps 454 -> 30; equal paths p99 98.3 vs 99.0 ms |
+| `HS2_L517_CALLDIV` (l517 / p8c, rel69r-rc15p8) | on (`=0` off) | Iran (edge) | every extra light sub of a connection (call pair sub, b455 hedge, raw upgrade, l507 hedge, rescues) is placed first on a link whose Iran IP AND Kharej IP no live sub of the connection rides, then off its Iran IP only, then as before (no wire change). Log: `l517 div marks .. both .. iran .. fall .. none ..` in the `mconn call` line. Lab, one Iran IP cut for 30 s (12 pairs): runs with a call stalled > 1 s 5/12 -> 0/12, ~97 % of the placements on another Iran and Kharej IP, fallback 0; everyday multi-IP faults (6 pairs): no light / call / failure regression |
+| `HS2_L513_UPGDIAG` (l513, rel69r-rc15p8) | on (`=0` off) | both | log / counters only: why a handshake sub's death was refused, the kept handshake time, burst seconds (>= 3 deaths in 1 s per link key); new names in the `b449j_upgsafe` status block. Log: `l513 upgdiag ..` (bounded) |
 | `HS2_L493_DUPHOLD`, `HS2_L493_JOINFRESH`, `HS2_L493_JOINTGT`, `HS2_L493_SLOWPRI`, `HS2_L493_RXSTALL`, `HS2_L493_XS`, `HS2_L493_XS_DARK`, `HS2_L493_HARD_MS`, `HS2_L497_FRESHPICK` (l493 / l497, lab) | off / 0 | both | experiments kept in the tree, not release settings (DUPHOLD + SAFEMOVE: burst p90 +652 ms; FRESHPICK rejected) |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |

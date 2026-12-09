@@ -28,6 +28,11 @@ func TestB449kUpgSafeStatus(t *testing.T) {
 	if !strings.Contains(string(b), `"b449j_upgsafe":{`) || !strings.Contains(string(b), `"kh_reply":1`) {
 		t.Fatalf("json: %s", b)
 	}
+	// l513: the HS2_L513_UPGDIAG names join only when set
+	m = b449jUpgMap(engine.B449jUpgSnap{Refused: 1, L513: engine.L513UpgSnap{RefLost: 1, MaxMs: 2500, Bursts: 2, BurstMax: 4}})
+	if len(m) != len(want)+8 || m["ref_lost"] != 1 || m["kept_max_ms"] != 2500 || m["burst_secs"] != 2 || m["burst_max"] != 4 {
+		t.Fatalf("l513: %v", m)
+	}
 	b, _ = json.Marshal(liveStatus{})
 	if strings.Contains(string(b), "b449j_upgsafe") {
 		t.Fatalf("empty totals in json: %s", b)

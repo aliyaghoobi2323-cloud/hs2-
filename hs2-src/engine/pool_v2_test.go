@@ -902,6 +902,7 @@ func TestHealUnretiresInsteadOfDialing(t *testing.T) {
 // the pool under the lock before drainTick returns; at most 2 per tick; the
 // close itself happens later, off the pool goroutine.
 func TestDrainTickClosesOnlyEmptyRetiring(t *testing.T) {
+	setRetireSafe(t, false) // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	m, clk, lg := newV2Manager(nil, 1, 8, false)
 	var empty []*meteredFakeLink
 	for i := 0; i < 4; i++ {
@@ -963,6 +964,7 @@ func TestDrainTickClosesOnlyEmptyRetiring(t *testing.T) {
 // drainTick must not wait for a Close that blocks (a real link's Close can
 // block up to smux's close timeout): Pick and the pool tick carry on.
 func TestDrainTickBlockingCloseDoesNotStallPick(t *testing.T) {
+	setRetireSafe(t, false) // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	m, clk, _ := newV2Manager(nil, 1, 8, false)
 	s := addManaged(m, newMeteredFake())
 	slow := &slowCloseLink{meteredFakeLink: newMeteredFake(), entered: make(chan struct{}), release: make(chan struct{})}
@@ -1171,6 +1173,7 @@ func TestDrainTickHeldLogCadence(t *testing.T) {
 // least 4 s old, so the exit has learned the lower target and retires the slot
 // instead of redialing it. DropLink afterwards stays quiet.
 func TestReverseBornRetiringCloseGuards(t *testing.T) {
+	setRetireSafe(t, false) // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	m, clk, lg := newV2Manager(nil, 2, 8, true)
 	m.setTarget(2) // the warm 8 drops to 2 at t0
 	clk.Advance(time.Second)
@@ -1238,6 +1241,7 @@ func TestReverseBornRetiringCloseGuards(t *testing.T) {
 // edge retires. 3 surplus links arriving within 10 s of a retire-close, inside
 // 60 s, stop retire-closes for 10 min (logged once); slower re-arrivals don't.
 func TestReverseChurnGuard(t *testing.T) {
+	setRetireSafe(t, false) // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	const tripLog = "the exit redials links this server retires"
 	setup := func() (*LinkManager, *v2Clock, *v2Log) {
 		m, clk, lg := newV2Manager(nil, 2, 8, true)
@@ -1317,6 +1321,7 @@ func TestReverseChurnGuard(t *testing.T) {
 // sizing — they would be redialed — and reports the pool as not growable,
 // logging it once. One link with pool control lifts both.
 func TestReversePoolRefusedNoClosesNotGrowable(t *testing.T) {
+	setRetireSafe(t, false) // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	m, clk, lg := newV2Manager(nil, 2, 8, true)
 	m.setTarget(2)
 	a, b, x := newMeteredFake(), newMeteredFake(), newMeteredFake()

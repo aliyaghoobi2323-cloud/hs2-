@@ -79,6 +79,7 @@ type rawState struct {
 	hsPlane    mPlane
 	hsTries    int
 	hsKept     bool
+	hsKeptAt   time.Time // l513: the first kept death (l513_upgdiag.go)
 	upgOld     bool
 
 	// b469m H6 (exit, mconn_b469m_h6.go): the hedge sub's copy of the
@@ -490,6 +491,7 @@ func (m *mConn) rawTick() {
 			m.trLocked(trLiteUp)
 			avoid := m.callAvoidLocked(append([]any{avoidKey(m.raw1.key)}, m.deadAvoidLocked()...)) // HS2_MCONN_CALL_AVOID
 			avoid = m.rescueAvoidLocked(avoid, m.raw1.key)                                          // HS2_LB_RESCUE_CALLFREE
+			avoid = m.l517DivAvoidLocked(avoid)                                                     // l517 CALLDIV (mconn_l517_calldiv.go)
 			m.mu.Unlock()
 			obs.mconnLiteUpgrade.Add(1)
 			m.upgradeRaw(avoid) // in the timer's own goroutine

@@ -144,6 +144,8 @@ type linkMeter struct {
 	// users: user connections riding this link on the exit; the LB
 	// rebalance retires only a link with none (lb_auto.go, lbRetirable).
 	users atomic.Int32
+	// usersZeroAt: ctrlNow when users last fell to 0 (l508g, lb_l508g_retiresafe.go).
+	usersZeroAt atomic.Int64
 	// l3s: L3 (TUN) streams on this link. Not users: the TUN rides every
 	// link (l3mtcp), and a retired link only moves its flows to another
 	// (l3Set), so they do not hold a link against the rebalance.

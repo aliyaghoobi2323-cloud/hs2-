@@ -1529,6 +1529,12 @@ func printCensor(path string) {
 // b449jUpgMap: the status JSON names of the HS2_B449J_UPGSAFE totals (the
 // lab's ups.sh columns).
 func b449jUpgMap(u engine.B449jUpgSnap) map[string]uint64 {
-	return map[string]uint64{"ir_kept": u.IranKept, "ir_done": u.IranDone, "kh_kept": u.ExitKept, "kh_done": u.ExitDone,
+	m := map[string]uint64{"ir_kept": u.IranKept, "ir_done": u.IranDone, "kh_kept": u.ExitKept, "kh_done": u.ExitDone,
 		"kh_reply": u.Reply, "end_bound": u.BoundEnded, "reopen_fail": u.ReopenFail, "refused": u.Refused}
+	// l513 (HS2_L513_UPGDIAG): refused reasons, kept handshake time, bursts (only when any is set)
+	if l := u.L513; l != (engine.L513UpgSnap{}) {
+		m["ref_raw1"], m["ref_lost"], m["ref_tries"], m["ref_closing"] = l.RefRaw, l.RefLost, l.RefTries, l.RefClosing
+		m["kept_slow2s"], m["kept_max_ms"], m["burst_secs"], m["burst_max"] = l.Slow, l.MaxMs, l.Bursts, l.BurstMax
+	}
+	return m
 }

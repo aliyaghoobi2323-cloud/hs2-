@@ -292,7 +292,7 @@ func callLog(now time.Time) {
 		return
 	}
 	log.Printf("mconn call (HS2_MCONN_CALL), 60s: %d upgrades · %d KB call bytes copied once more (%d KB sent) · %d upgrades refused in all (budget) · %d call subs placed away from other copies · cs225 offpath %d samepath %d%s",
-		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart()+l497LogPart()+l507LogPart())
+		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart()+l497LogPart()+l507LogPart()+l517LogPart())
 }
 
 // ---- paired copies over more subs (HS2_MCONN_CALL_SUBS=3..6) ------------
@@ -579,6 +579,17 @@ func (m *LinkManager) pickPlaneCall(p mPlane, avoid []any) (Link, func(), bool) 
 
 // pickPlaneCallSkip is pickPlaneCall without the ZDU check.
 func (m *LinkManager) pickPlaneCallSkip(p mPlane, avoid []any) (Link, func(), bool) {
+	if avoid, mk := takeL517DivMark(avoid); mk != nil { // l517 HS2_L517_CALLDIV (mconn_l517_calldiv.go)
+		if p != planeLight {
+			return m.pickPlaneCallSkip0(p, avoid)
+		}
+		return m.l517Pick(avoid, mk, func(a []any) (Link, func(), bool) { return m.pickPlaneCallSkip0(p, a) })
+	}
+	return m.pickPlaneCallSkip0(p, avoid)
+}
+
+// pickPlaneCallSkip0 is pickPlaneCallSkip without the l517 mark.
+func (m *LinkManager) pickPlaneCallSkip0(p mPlane, avoid []any) (Link, func(), bool) {
 	avoid = m.l501FastAvoid(avoid) // l501 HS2_L501_FIRSTBYTE (mconn_l501_firstbyte.go)
 	avoid = m.l480LiveAvoid(avoid) // l480 LIVEPICK (mconn_l480_stick.go)
 	avoid = m.l480PendAvoid(avoid) // l480b NEWPICK (mconn_l480_stick.go)
@@ -637,10 +648,17 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 	avoid, stuckPath, stuck := takeCallStuckMark(avoid) // HS2_LB_CALL_STUCK (lb_call_stuck.go)
 	avoid, cresc := takeCallRescueMark(avoid)           // HS2_LB_CALL_RESCUE (lb_call_rescue.go)
 	avoid, l507h, l507 := takeL507Mark(avoid)           // HS2_L507_HEDGE (mconn_l507.go)
+	avoid, l512live := takeL512LiveMark(avoid)          // HS2_L512_LIVEOPEN (mconn_l512.go)
 	if l507 && p == planeLight {
 		pool := m.exitInfo.Load()
 		m.mu.Lock()
-		ml := m.pickCallRescueFreshLocked(avoid, pool, func(ml *managedLink) bool { return pathHost(mlPath(ml)) != l507h })
+		off := func(ml *managedLink) bool { return pathHost(mlPath(ml)) != l507h }
+		var ml *managedLink
+		if l512live {
+			ml = m.l512PickLiveLocked(avoid, pool, off)
+		} else {
+			ml = m.pickCallRescueFreshLocked(avoid, pool, off)
+		}
 		if ml != nil {
 			l507Stat.picked.Add(1)
 			l497Note(ml)
@@ -651,6 +669,19 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 		m.mu.Unlock()
 		l507Stat.nocand.Add(1)
 		return nil, nil, false // no link off that Iran IP: a hedge there would not help
+	}
+	if l512live && p == planeLight { // l512 ALLDARK: a live link or no open
+		pool := m.exitInfo.Load()
+		m.mu.Lock()
+		ml := m.l512PickLiveLocked(avoid, pool, nil)
+		if ml == nil {
+			m.mu.Unlock()
+			return nil, nil, false
+		}
+		l497Note(ml)
+		m.placeLocked(ml)
+		m.mu.Unlock()
+		return ml.link, m.releaseFor(ml), true
 	}
 	if stuck && p == planeLight {
 		pool := m.exitInfo.Load()

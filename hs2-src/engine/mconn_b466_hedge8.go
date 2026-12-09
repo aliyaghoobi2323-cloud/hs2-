@@ -41,11 +41,17 @@ func init() {
 // the key waits up to hedge8Wait for the first sub's conn; it returns that
 // conn (the caller attaches the hedge sub as a join) or nil (go on: create).
 func exitHedge8Wait(tbl *mconnTable, id uint64, role byte, stop <-chan struct{}) *mConn {
+	return exitHedge8WaitOn(tbl, id, role, stop, nil)
+}
+
+// exitHedge8WaitOn: exitHedge8Wait for a hedge sub on mtr's link; with
+// HS2_L514_H8ADAPT the wait follows the paths' RTTs (mconn_l514_h8adapt.go).
+func exitHedge8WaitOn(tbl *mconnTable, id uint64, role byte, stop <-chan struct{}, mtr *linkMeter) *mConn {
 	if !liteHedge8 || role != mconnRoleHedge || hedge8Wait <= 0 {
 		return nil
 	}
 	hedge8Stat.waited.Add(1)
-	mc := tbl.join(id, hedge8Wait, stop)
+	mc := tbl.join(id, h8aWait(mtr), stop)
 	if mc == nil {
 		hedge8Stat.made.Add(1)
 		return nil

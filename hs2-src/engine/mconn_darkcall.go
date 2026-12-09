@@ -120,7 +120,7 @@ func darkcallLogLine() string {
 		s.switched.Load(), s.covered.Load(), s.short.Load(), s.noCand.Load(), s.rrec.Load(), s.rrRx.Load(), s.rrNo.Load(), s.rearm.Load(),
 		s.okAfter.Load(), s.badAfter.Load(), s.capped.Load(), s.resent.Load()>>10, s.moved.Load()>>10, s.again.Load(), s.uncapAll.Load(),
 		cs221Stat.held.Load(), cs221Stat.heldB.Load()>>10, cs221Stat.skipQ.Load(), cs221Stat.rxLive.Load(), cs221Stat.samePair.Load(), dcOverLog.drop.Load()) +
-		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart()
+		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart()
 }
 
 // dcSub: a sub's link evidence (under m.mu).
@@ -370,6 +370,9 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 	if l507On.Load() && (isCall || m.l507CallLikeLocked(now)) {
 		m.l507HedgeLocked(live, now) // l507 HS2_L507_HEDGE (mconn_l507.go)
 	}
+	if l512AllDark.Load() && (isCall || m.l507CallLikeLocked(now)) {
+		m.l512AllDarkLocked(live, now) // l512 HS2_L512_ALLDARK (mconn_l512.go)
+	}
 	p := m.primary.Load()
 	if !lite {
 		m.dc254SilenceLocked(p, live, now, nowc, next)
@@ -409,8 +412,8 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 			if s == p || !s.dc.ok || s.dc.isDark || s.dc.txDark || s.dc.tc == p.dc.tc {
 				continue
 			}
-			if s.dc.path != "" && s.dc.path == p.dc.path {
-				continue // same path: likely as dark
+			if s.dc.path != "" && s.dc.path == p.dc.path && !l512LiveSamePath(s, now, nowc) {
+				continue // same path: likely as dark (l512: unless its link is demonstrably live)
 			}
 			if lite && rescueLowKey(s.key) {
 				continue // cs226: a lite conn leaves a lowered path for a sound one only

@@ -487,8 +487,9 @@ type mconnEdge struct {
 	pickDur  time.Duration
 	pickLink string
 
-	lastNoMConn bool   // b449g: pickFirstLite's last miss was a non-mconn exit (under mu)
-	failed      []Link // b449h: links the first open failed on (under mu; mconn_b449h_openskip.go)
+	lastNoMConn bool                   // b449g: pickFirstLite's last miss was a non-mconn exit (under mu)
+	hfFirst     atomic.Pointer[string] // l508f HS2_L508_HEDGEFAST: the first sub's path
+	failed      []Link                 // b449h: links the first open failed on (under mu; mconn_b449h_openskip.go)
 }
 
 // open is the connection's mOpener.
@@ -540,7 +541,7 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 				l, rel, ok = e.lm.pickPlaneCall(p, avoid)
 			}
 		} else {
-			l, rel, ok = e.lm.pickPlaneCall(p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go)
+			l, rel, ok = e.l508HedgePick(hedgeR && e.first, p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go); HS2_L508_HEDGEFAST
 		}
 		if !ok {
 			if time.Now().After(deadline) {
@@ -589,6 +590,9 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 						cs.markCopy() // a copy of the first sub's bytes: not demand
 					}
 				}
+				if !e.first {
+					e.l508HFFirst(l) // HS2_L508_HEDGEFAST
+				}
 				e.first = true
 				e.zduPinTo(l)
 				s := &mconnSub{stream: st, plane: p, release: rel, raw: role == mconnRoleFirstRaw || role == mconnRoleFirstRawRescue, rescue: role == mconnRoleFirstRawRescue, rescRec: role == mconnRoleFirstRawRescue && rescueRecOn.Load() && rescueRecPeerOK(l), closeHS: peerCloseHS(l), edge: e}
@@ -628,6 +632,11 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	l, rel = e.l499FirstPick(l, rel) // HS2_L499_WAITMS (l499_waitskip.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
+		rel()
+		l, rel = l2, rel2
+	}
+	// l517 CALLDIV: off both IPs of the conn's live subs (mconn_l517_calldiv.go)
+	if l2, rel2, moved := e.lm.l517FirstApart(p, avoid, l); moved {
 		rel()
 		l, rel = l2, rel2
 	}
@@ -1131,7 +1140,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			mc.mu.Unlock()
 		}
 		mc.tr.setPort(port)
-		if mc2 := exitHedge8Wait(tbl, id, role, ctx.Done()); mc2 != nil {
+		if mc2 := exitHedge8WaitOn(tbl, id, role, ctx.Done(), mtr); mc2 != nil {
 			// b466 HS2_LITE_HEDGE8: the first sub came within the wait
 			mc.Close()
 			attachExitSub(st, mc2, mconnRoleJoin, cfg.traffic, mtr)

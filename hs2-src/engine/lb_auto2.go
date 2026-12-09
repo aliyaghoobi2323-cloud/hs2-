@@ -818,6 +818,7 @@ type lbSteerState struct {
 	up              *lbUpState            // HS2_LB_UPLOSS: the upload judge (lb_uploss.go)
 	fl              *fastLowerDet         // HS2_B335_FASTLOWER (lb_fastlower335.go)
 	flRTO           []flStallEv           // b336: this tick's links in RTO backoff (lb_flstall336.go)
+	hfBases         map[string][]float64  // l508f HS2_L508_HEDGEFAST: this tick's min_rtt per path
 }
 
 func newSteerState() *lbSteerState {
@@ -853,6 +854,7 @@ func (st *lbSteerState) note(ml *managedLink, o *linkObs) {
 	if path == "" || ml.mtr == nil {
 		return
 	}
+	st.hfNote(path, o) // HS2_L508_HEDGEFAST
 	s := &ml.steer
 	if st.dnRt == nil {
 		st.dnRt, st.dnSegs, st.upRt, st.upSegs = map[string]uint64{}, map[string]uint64{}, map[string]uint64{}, map[string]uint64{}
@@ -911,6 +913,7 @@ func (st *lbSteerState) note(ml *managedLink, o *linkObs) {
 func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 	defer m.b327FacTickLocked() // HS2_B327_PICKLIST (a): per-link factor cache, list invalidated
 	m.steerGen.Add(1)           // lk165: the draw cache (lm_steercache.go) is rebuilt after a tick
+	m.hfTickLocked()            // HS2_L508_HEDGEFAST
 	st := m.steer
 	rs := map[string]q2Reading{}
 	frac := func(rt, segs uint64) (float64, bool) {

@@ -99,7 +99,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 		if dead {
 			break
 		}
-		l, rel, ok := e.lm.pickPlaneCall(p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go)
+		l, rel, ok := e.l508HedgePick(hedgeR, p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go); HS2_L508_HEDGEFAST
 		capRel()
 		if !ok {
 			if time.Now().After(deadline) || !sleepCtx(e.ctx, mconnPickGap) {

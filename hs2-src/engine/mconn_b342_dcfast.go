@@ -102,7 +102,7 @@ func (m *mConn) b342PickLocked(p *msub, live []*msub, now time.Time, nowc int64,
 		if s == p || s.dead || s.retired || !s.dc.ok || s.dc.isDark || s.dc.txDark || s.dc.tc == p.dc.tc {
 			continue
 		}
-		if s.dc.path != "" && s.dc.path == p.dc.path {
+		if s.dc.path != "" && s.dc.path == p.dc.path && !l512LiveSamePath(s, now, nowc) {
 			continue
 		}
 		if rescueCutKey(s.key) {

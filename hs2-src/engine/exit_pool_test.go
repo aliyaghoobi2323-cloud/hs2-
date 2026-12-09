@@ -294,6 +294,7 @@ func (p *edgeExitPair) state(S, R, slots int) func() bool {
 // it dialed beyond the edge's target are born retiring, and as the edge closes
 // each one once it is empty the exit retires that slot — no redial, ever.
 func TestExitPoolSlotsTrackEdgeServingPlusRetiring(t *testing.T) {
+	setRetireSafe(t, false)       // rc15p8: pool close mechanics without the HS2_L508_RETIRESAFE quiet wait (lb_l508g_retiresafe_test.go)
 	p := newEdgeExitPair(t, 3, 8) // edge wants 3; exit comes up warm at 8
 	eventually(t, "8 links at the edge: 3 serving + 5 born retiring", p.state(3, 5, 8))
 	p.tp.setTarget(p.lm.Target()) // the exit learns the edge's target

@@ -208,7 +208,7 @@ func serveReverseLink(ctx context.Context, car *tlscarrier.Carrier, cfg KharejCo
 			stats: func() (tcpStat, bool) { return tcpStats(tcpConnOf(car)) },
 			mtr:   mtr,
 			retire: func() bool {
-				if !lbRetirable(mtr) {
+				if !lbRetirableSafe(mtr) { // l508g HS2_L508_RETIRESAFE (lb_l508g_retiresafe.go)
 					return false
 				}
 				lbRetired.Store(true)

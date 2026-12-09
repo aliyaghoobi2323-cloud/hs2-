@@ -177,7 +177,7 @@ func (m *mConn) xsRxSilentLocked(live []*msub, now time.Time, nowc int64) {
 		if s == a || !s.dc.ok || s.dc.isDark || s.dc.txDark {
 			continue
 		}
-		if a != nil && s.dc.path != "" && s.dc.path == a.dc.path {
+		if a != nil && s.dc.path != "" && s.dc.path == a.dc.path && !l512LiveSamePath(s, now, nowc) {
 			continue // same path: likely as cut
 		}
 		if s.dc.lastRd == 0 || time.Duration(nowc-s.dc.lastRd) >= darkcallAfter() {

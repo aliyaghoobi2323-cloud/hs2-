@@ -2897,7 +2897,8 @@ func (m *mConn) gapCheck(now time.Time) (stalled, pending bool) {
 
 func (m *mConn) openLight(avoid []any) {
 	m.mu.Lock()
-	m.lightOpenT0 = time.Now() // b449e (mconn_b449_slowopen.go)
+	m.lightOpenT0 = time.Now()          // b449e (mconn_b449_slowopen.go)
+	avoid = m.l517DivAvoidLocked(avoid) // l517 HS2_L517_CALLDIV (mconn_l517_calldiv.go)
 	m.mu.Unlock()
 	// no kickMgr here: the next ordinary tick arms the slow-open look. An
 	// extra manager pass at every light open broke CALLMOVE's move

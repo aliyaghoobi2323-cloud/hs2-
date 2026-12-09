@@ -190,6 +190,7 @@ func TestDarkcallEvidenceGates(t *testing.T) {
 	setDarkcall(t)
 	holdDarkcallLoop(t) // b449h: the global counters below are this test's alone
 	setDc254(t, false)  // the rel69i rule: a lossy (rx fresh) link never acts; dc254 tests it on
+	setL512(t, false)   // rc15p8: the same-path skip below is the pre-l512 rule; HS2_L512_SAMEPATH (default on) admits a live same-path sub (mconn_l512_test.go)
 	_, iran, exit := darkswPairDC(t)
 	f := newDcFake()
 	darkcallReadSet(f.read)

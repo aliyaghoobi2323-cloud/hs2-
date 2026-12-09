@@ -139,7 +139,9 @@ func (t *exitTraffic) done(c *exitConn) {
 	delete(sh.conns, c)
 	sh.mu.Unlock()
 	if ok && c.mtr != nil {
-		c.mtr.users.Add(-1)
+		if c.mtr.users.Add(-1) == 0 {
+			retireSafeNoteZero(c.mtr) // l508g (lb_l508g_retiresafe.go)
+		}
 	}
 }
 

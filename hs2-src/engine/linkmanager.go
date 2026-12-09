@@ -115,8 +115,9 @@ const (
 type LinkManager struct {
 	// l497Want: l497ApartLocked runs (m.mu write lock): cs286PickLocked takes fresh links only (mconn_l497.go).
 	l497Want bool
-	cen      *censorEdge // censor351: the reverse edge's read-only path view (nil unless the detector is on)
-	b327     b327State   // HS2_B327_PICKLIST candidate list (lm_b327_picklist.go)
+	cen      *censorEdge            // censor351: the reverse edge's read-only path view (nil unless the detector is on)
+	b327     b327State              // HS2_B327_PICKLIST candidate list (lm_b327_picklist.go)
+	hf       atomic.Pointer[hfView] // l508f HS2_L508_HEDGEFAST (lb_l508f_hedgefast.go)
 	// rjEp: b313's rescue-join memo epoch (under mu's write lock).
 	rjEp uint64
 
@@ -349,6 +350,9 @@ type managedLink struct {
 	b327SecT atomic.Int64
 	b327SecN atomic.Int32
 	born     time.Time
+	// rsZero (l508h, under LinkManager.mu): first retire tick that saw this
+	// retiring link empty (no users, no streams); zero while not empty.
+	rsZero time.Time
 	// users is the number of user connections assigned here. It is raised
 	// inside Pick, under the lock, so a burst of simultaneous connections
 	// spreads across links instead of every one seeing the same counts.
@@ -1202,11 +1206,16 @@ func (m *LinkManager) drainTick() {
 		if ml.retireSince.IsZero() { // set retiring elsewhere without a time: its age is from now
 			ml.retireSince = now
 		}
-		if guard && len(closing) < maxCloses && ml.users.Load() == 0 && ml.link.Active() == 0 &&
+		empty := ml.users.Load() == 0 && ml.link.Active() == 0
+		if guard && len(closing) < maxCloses && empty &&
 			(!m.accept || now.Sub(ml.born) >= retireAfterDrop) &&
-			(!ml.bornSpare || now.Sub(ml.born) >= bornSpareGrace) {
+			(!ml.bornSpare || now.Sub(ml.born) >= bornSpareGrace) &&
+			retireSafeEdgeOK(ml, now) { // l508h HS2_L508_RETIRESAFE (lb_l508g_retiresafe.go)
 			closing = append(closing, ml)
 			continue
+		}
+		if !empty {
+			ml.rsZero = time.Time{} // l508h: not empty: the quiet clock starts again
 		}
 		kept = append(kept, ml)
 		if m.b339GraceLocked(ml, now) { // HS2_B339_CUTGRACE: a short cut closes nothing (b339.go)

@@ -222,10 +222,12 @@ func (b *LB) measure(dt time.Duration) map[int]q2Reading {
 	if censor.Active() {
 		cs = newCensorAcc(n) // censor351 M7/O7; nil (no allocation) when off
 	}
+	h8a := h8aBegin() // HS2_L514_H8ADAPT (mconn_l514_h8adapt.go): nil when off
 	for _, r := range rs {
 		if _, ok := b.held[r.key]; !ok {
 			continue // ended meanwhile
 		}
+		h8a.noteRtt(r.mtr, r.st)
 		cur := qPrev{acked: r.st.bytesAcked, segsOut: uint64(r.st.segsOut), retrans: r.st.retrans}
 		if cs != nil {
 			censorPrevFill(&cur, r.st, r.mtr)
@@ -255,6 +257,7 @@ func (b *LB) measure(dt time.Duration) map[int]q2Reading {
 			delays[r.path] = append(delays[r.path], float64(r.st.rttUs-r.st.minRttUs)/1000)
 		}
 	}
+	h8a.publish()
 	if fl337 { // b337 (lb_fl337.go): this window's raw counts, per path
 		b.flCnt = make(map[string]flRead, n)
 		for j, p := range b.paths {

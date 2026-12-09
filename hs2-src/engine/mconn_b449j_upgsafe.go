@@ -58,12 +58,14 @@ var b449jStat struct {
 type B449jUpgSnap struct {
 	IranKept, IranDone, ExitKept, ExitDone, Reply uint64
 	BoundEnded, ReopenFail, Refused               uint64
+	L513                                          L513UpgSnap // HS2_L513_UPGDIAG (l513_upgdiag.go)
 }
 
 func b449jUpgSnap() B449jUpgSnap {
 	return B449jUpgSnap{IranKept: b449jStat.iranKept.Load(), IranDone: b449jStat.iranDone.Load(),
 		ExitKept: b449jStat.exitKept.Load(), ExitDone: b449jStat.exitDone.Load(), Reply: b449jStat.reply.Load(),
-		BoundEnded: b449jStat.ended.Load(), ReopenFail: b449jStat.reopenNo.Load(), Refused: b449jStat.refused.Load()}
+		BoundEnded: b449jStat.ended.Load(), ReopenFail: b449jStat.reopenNo.Load(), Refused: b449jStat.refused.Load(),
+		L513: l513UpgSnap()}
 }
 
 // upgSafeOn: the key, unless a test plays an old peer on this side.
@@ -77,15 +79,24 @@ func (m *mConn) upgSafeKeepLocked(s *msub, lost, resent bool) bool {
 	}
 	if m.raw1 == nil || s == m.raw1 || m.raw1.dead || m.closing || (lost && !resent) {
 		b449jStat.refused.Add(1)
+		why := "lost" // l513 (l513_upgdiag.go)
+		if m.raw1 == nil || s == m.raw1 || m.raw1.dead {
+			why = "raw1"
+		} else if m.closing {
+			why = "closing"
+		}
+		m.l513DeathLocked(s, false, why)
 		return false
 	}
 	if m.iran {
 		if m.hsTries >= upgSafeTries {
 			b449jStat.refused.Add(1)
+			m.l513DeathLocked(s, false, "tries")
 			return false
 		}
 		m.hsTries++
 		b449jStat.iranKept.Add(1)
+		m.l513DeathLocked(s, true, "iran")
 		m.upgSafeArmLocked()
 		for _, t := range m.subs {
 			if t != m.raw1 && !t.dead && !t.retired {
@@ -102,6 +113,7 @@ func (m *mConn) upgSafeKeepLocked(s *msub, lost, resent bool) bool {
 		return true
 	}
 	b449jStat.exitKept.Add(1)
+	m.l513DeathLocked(s, true, "exit")
 	m.upgSafeArmLocked()
 	m.tr.ev("b449j: sub %d died in the handshake, waiting for UPACK", s.idx)
 	log.Printf("b449j upgsafe %x: exit kept (sub %d died), waiting for UPACK or UPGRADE(%d)", m.id&0xffffff, s.idx, m.hsBi)
@@ -114,6 +126,7 @@ func (m *mConn) upgSafeArmLocked() {
 		return
 	}
 	m.hsKept = true
+	m.hsKeptAt = time.Now() // l513
 	time.AfterFunc(upgSafeWait, func() {
 		m.mu.Lock()
 		stuck := m.handshaking && !m.ended
@@ -129,6 +142,7 @@ func (m *mConn) upgSafeArmLocked() {
 // upgSafeDoneLocked: a handshake ended normally (step 3 / 4).
 func (m *mConn) upgSafeDoneLocked() {
 	if m.hsKept {
+		m.l513DoneLocked()
 		if m.iran {
 			b449jStat.iranDone.Add(1)
 		} else {

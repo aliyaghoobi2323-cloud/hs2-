@@ -95,6 +95,7 @@ func (m *mConn) hedgeStartLocked(firstKey any) {
 	}
 	avoid = l480WithPend(avoid)             // l480b NEWPICK (mconn_l480_stick.go)
 	avoid = l491HedgeAvoid(avoid, firstKey) // l491 APART (mconn_l491.go)
+	avoid = m.l517DivAvoidLocked(avoid)     // l517 CALLDIV (mconn_l517_calldiv.go)
 	go m.openHedge(avoid)
 }
 

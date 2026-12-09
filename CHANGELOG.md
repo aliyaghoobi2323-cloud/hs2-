@@ -16,8 +16,38 @@ was covered by tests (Go unit/integration, bash unit + pty, the release-file
 check) **and** an independent adversarial review whose confirmed findings were
 fixed in a follow-up commit before the phase shipped.
 
-The published binary is static (`CGO_ENABLED=0`) and carries a build stamp
-visible in `hs2 version`; see `hs2-src/BUILD.md`.
+The published binary carries a build stamp visible in `hs2 version`; see
+`hs2-src/BUILD.md`. Up to rel69r-rc15p5 it was static (`CGO_ENABLED=0`); since
+rel69r-rc15p6 the release publishes the exact production bytes, which are built
+with cgo and are dynamically linked against glibc (`libc.so.6`,
+`/lib64/ld-linux-x86-64.so.2`).
+
+## rel69r-rc15p8 — GitHub release 2026-12-10: rel69r-rc15p7 + call-sub Iran/Kharej IP diversity (l517 CALLDIV) + same-path switch off a dark sub (l512 SAMEPATH) + safe link retire (l508 RETIRESAFE) + fast hedge onto the lowest-RTT path (l508 HEDGEFAST) + adaptive exit hedge wait (l514 H8ADAPT) + upgrade-death diagnostics (l513 UPGDIAG)
+
+Source = branch rel69r-rc15p8: code `c449720c` (= rel69r-rc15p7 `7055c5b9` + `5e78de8a` (already in the rc15p7
+release) + p8pre `b2c7d44e` (l512 SAMEPATH, ALLDARK / LIVEOPEN off; l513 UPGDIAG) and `82fd7b7e` (RETIRESAFE only
+from l508) with test pins `b642b49b` / `62a50e85` / `1918e011` + p8b `0fa0e970` (HEDGEFAST from l508f without
+PICKLIST / RTTQ / STEERPATH / TRACE; H8ADAPT from l514) + merge l517 `a38439b2` (CALLDIV), defaults on); README note
+`3e1b61bb`; the later commits add only lab notes. No wire change: no new record type, header or capability bit, so
+mixed versions with rel69r-rc15p7 work either way round (lab: no panic, both mixes inside the A / B range, no
+connection or link lost). envdef unchanged; the new keys are read by the engine.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l517 **CALLDIV**: every extra light sub of a connection (call pair sub, hedges, raw upgrade, rescues) goes first to a link whose Iran IP and Kharej IP no live sub of the connection rides | `HS2_L517_CALLDIV` (on) | Iran (edge) | `=0` |
+| l512 **SAMEPATH**: darkcall / b342 / xs261 may switch a call to a sub on the same path as its dark primary when that sub's link is demonstrably live | `HS2_L512_SAMEPATH` (on), `HS2_L512_FRESH_MS` (300) | both | `=0` |
+| l508g/h **RETIRESAFE**: a retiring link (Kharej LB rebalance, Iran pool) is closed only when its last user sub ended >= 3 s ago and its socket has nothing unsent / unacknowledged | `HS2_L508_RETIRESAFE` (on), `HS2_L508_RETIRESAFE_MS` (3000) | both | `=0` |
+| l508f **HEDGEFAST**: a light connection's hedge sub goes to the lowest-base-RTT path when its first sub's path is clearly slower | `HS2_L508_HEDGEFAST` (on) | Iran (edge) | `=0` |
+| l514 **H8ADAPT**: the exit's HEDGE8 wait grows from 20 ms by the RTT gap to the hedge's path | `HS2_L514_H8ADAPT` (on), `HS2_L514_H8ADAPT_MAX_MS` (40) | Kharej (exit) | `=0` |
+| l513 **UPGDIAG**: counters and a bounded log for refused handshake-sub deaths (log only) | `HS2_L513_UPGDIAG` (on) | both | `=0` |
+
+`HS2_L512_ALLDARK` and `HS2_L512_LIVEOPEN` (lab) stay off. Upgrade order is not critical (both mixes are safe);
+recommended: Kharej first, then Iran (with ZDU); roll back Iran first.
+
+Installer: unchanged (`install.sh` = the rel69r-rc15p4 installer, sha256 `14a1175b…`; root file ==
+`hs2-src/install/install.sh`).
+
+Binary sha256 `fb8bc3accf8d67bbd1b36c72cc155757c01e4794acdf1b806e96776011220219` (`[build rel69r-rc15p8]`, the exact production bytes; go1.27.3, cgo, dynamically linked against glibc like rel69r-rc15p6 / rc15p7). Lab results and rollback: `RELEASE-rel69r15p8.md`.
 
 ## rel69r-rc15p7 — GitHub release 2026-12-09: rel69r-rc15p6 + call hedge onto another Iran IP (l507 HEDGE) + per-Iran-IP LB path weights (l508 V6SHARE) + idle connections kept through a short IP cut (l509 CUTIDLE, l511 IDLEMOVE) + process memory in the `mem:` line
 
