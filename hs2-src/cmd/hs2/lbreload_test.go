@@ -146,6 +146,7 @@ func TestSyncListenersKeepsWildcard(t *testing.T) {
 // The dialing side, in both modes, takes the remote addresses from the
 // announcement and keeps its own source addresses; the primary stays.
 func TestLBPathsAdvertBothModes(t *testing.T) {
+	t.Setenv("HS2_L508_V6SHARE", "0") // legacy local% x remote% weights (rc15p7 default on: same ratios, x1000 scale)
 	for _, js := range []string{lbKharejRev, lbIranDirDial} {
 		fc := lbFC(t, js)
 		adv := []engine.LBAdvertIP{{IP: "10.1.0.1", Weight: 20}, {IP: "10.1.0.2", Weight: 30}, {IP: "10.1.0.3", Weight: 50}}

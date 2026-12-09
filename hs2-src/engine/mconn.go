@@ -700,6 +700,7 @@ type mConn struct {
 	// light sub), since when the primary's queue has been high with nothing
 	// written, and the last switch
 	prefPrimary *msub
+	l511At      time.Time // l511 HS2_L511_IDLEMOVE: the last replacement open (l511_idlemove.go)
 	pStuckSince time.Time
 	// b449 (mconn_b449_pstuck.go), under mu: the lite stuck-primary watch
 	b449Arm   bool
@@ -2655,6 +2656,9 @@ func (m *mConn) tick(now time.Time) time.Duration {
 			at(d)
 		}
 		if d := m.l501TickLocked(live, now); d > 0 { // l501 HS2_L501_FIRSTBYTE (mconn_l501_firstbyte.go)
+			at(d)
+		}
+		if d := m.l511TickLocked(live, now); d > 0 { // l511 HS2_L511_IDLEMOVE (l511_idlemove.go)
 			at(d)
 		}
 		if d := m.l493RxStallLocked(live, now); d > 0 { // l493 (mconn_l493_rxstall.go)

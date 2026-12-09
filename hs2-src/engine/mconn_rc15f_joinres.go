@@ -64,7 +64,13 @@ func (m *mConn) rc15fJoinResLocked(nw *msub, now time.Time) {
 			found = true
 			rc15fStat.joins.Add(1)
 		}
-		if n := m.b270ResendLocked(s, nw, s.b270End > 0, now); n > 0 {
+		n := 0
+		if l505Narrow.Load() {
+			n = m.l505ResendLocked(s, nw, now) // l505 HS2_L505_JRNARROW
+		} else {
+			n = m.b270ResendLocked(s, nw, s.b270End > 0, now)
+		}
+		if n > 0 {
 			rc15fStat.res.Add(1)
 			rc15fStat.chunks.Add(uint64(n))
 			m.tr.ev("rc15f: silent sub %d resent %d chunks on joining sub %d", s.idx, n, nw.idx)

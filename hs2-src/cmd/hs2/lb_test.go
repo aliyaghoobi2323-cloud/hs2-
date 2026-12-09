@@ -20,6 +20,7 @@ const lbKharejRev = `{"mode":"listen","reverse":true,"carrier":"mtcp","addr":"10
        "kharej":[{"ip":"10.0.0.1","weight":100}]}}`
 
 func TestLBPathsReverseExit(t *testing.T) {
+	t.Setenv("HS2_L508_V6SHARE", "0") // legacy local% x remote% weights (rc15p7 default on: same ratios, x1000 scale)
 	paths, err := lbPaths(lbFC(t, lbKharejRev))
 	if err != nil {
 		t.Fatal(err)

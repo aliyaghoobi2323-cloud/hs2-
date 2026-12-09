@@ -1314,6 +1314,10 @@ func (m *LinkManager) drainTick() {
 			go func(ml *managedLink) { m.forcedCut.Add(m.reclaimIdle(ml, now, drainIdle, true)) }(ml)
 			continue
 		}
+		if l509CutIdleHold(ml.cutDrain, force, now.Sub(ml.retireSince)) { // HS2_L509_CUTIDLE_S (l509_cutidle.go)
+			ml.reclaiming.Store(false)
+			continue
+		}
 		go m.reclaimIdle(ml, now, idle, force)
 	}
 	for _, h := range held {

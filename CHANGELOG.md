@@ -19,6 +19,31 @@ fixed in a follow-up commit before the phase shipped.
 The published binary is static (`CGO_ENABLED=0`) and carries a build stamp
 visible in `hs2 version`; see `hs2-src/BUILD.md`.
 
+## rel69r-rc15p7 — GitHub release 2026-12-09: rel69r-rc15p6 + call hedge onto another Iran IP (l507 HEDGE) + per-Iran-IP LB path weights (l508 V6SHARE) + idle connections kept through a short IP cut (l509 CUTIDLE, l511 IDLEMOVE) + process memory in the `mem:` line
+
+Source = branch rel69r-rc15p7 `7055c5b9` (= rel69r-rc15p6 `119da614` + merge p7pre `719e8889` (l507 HEDGE; l505
+JRNARROW stays off) + V6SHARE only from l508 (`2cb920ad`, README row `06c62c3d`) + merge l511 `b975335a` (includes
+l509 `62a45487`), defaults on and README note in `7055c5b9`); `5e78de8a` pins two old-weight LB tests to
+`HS2_L508_V6SHARE=0`, the later commits add only lab notes. No wire change: no new record type, header or capability
+bit, so mixed versions with rel69r-rc15p6 work either way round (lab: no panic, both mixes inside the A / B range).
+envdef unchanged; the new keys are read by the engine / the LB code.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l507 **HEDGE**: a call whose live subs all ride one suspicious Iran IP (PINGSIL / LB-cut low mark, or all >= 2 live subs dark / data-dark / stalled) opens one hedge sub on another Iran IP | `HS2_L507_HEDGE` (on), `HS2_L507_EVERY_MS` (1000) | Iran (edge) | `=0` |
+| l508 **V6SHARE**: LB path weights per Iran address (each Iran address keeps its configured share across families) instead of local % x remote % | `HS2_L508_V6SHARE` (on) | the dialing side of the LB config (Kharej) | `=0` |
+| l509 **CUTIDLE**: the idle reclaim of a link drained by an LB cut waits 30 s; the `mem:` line gains `rt rss= heapinuse= heapidle_unrel= goroutines=` (log only, always on) | `HS2_L509_CUTIDLE_S` (30, 1..600) | Iran (edge) | `=0` |
+| l511 **IDLEMOVE**: an idle lite connection whose subs all sit on links silent >= 3 s gets a fresh primary sub on a live link (at most 500 opens/s per process) | `HS2_L511_IDLEMOVE` (on), `HS2_L511_PER_SEC` (500), `HS2_L511_SIL_MS` (3000) | Iran (edge) | `=0` |
+
+`HS2_L505_JRNARROW` (lab) stays off. Upgrade order is not critical (both mixes are safe); recommended: Kharej first,
+then Iran; roll back Iran first. After upgrading the dialing side, watch the path shares in the LB view: with a
+v6-only Iran address the IPv6 path share roughly doubles (production config: ~6 % -> ~12 %).
+
+Installer: unchanged (`install.sh` = the rel69r-rc15p4 installer, sha256 `14a1175b…`; root file ==
+`hs2-src/install/install.sh`).
+
+Binary sha256 `0958f8d1e7055dd8c85d6846f277e9045bfd362d91c65a661b86111ec13d7f15` (`[build rel69r-rc15p7]`, the exact production bytes). Lab results and rollback: `RELEASE-rel69r15p7.md`.
+
 ## rel69r-rc15p6 — GitHub release 2026-12-03: rel69r-rc15p5 + first-byte rescue of new light connections that receive nothing (l502 EARLY + REPLAY, l501 FIRSTBYTE)
 
 Source = branch rel69r-rc15p6 `119da614` (= rel69r-rc15p5 `eccb5c9c` + l502 EARLY / REPLAY `407c011c` (TOMB as in

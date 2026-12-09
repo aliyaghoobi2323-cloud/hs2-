@@ -229,6 +229,7 @@ func lbPathsAdvert(fc fileConfig, adv []engine.LBAdvertIP) ([]engine.LBPath, err
 		return nil, err
 	}
 	var out []engine.LBPath
+	pw := lbPairWeights(lips, lw, rips, rw, fc.Mode == "dial") // HS2_L508_V6SHARE (lb_l508_v6share.go)
 	for i, l := range lips {
 		for j, r := range rips {
 			if r == "" || !lbSameFamily(l, r) {
@@ -239,7 +240,7 @@ func lbPathsAdvert(fc fileConfig, adv []engine.LBAdvertIP) ([]engine.LBPath, err
 				src = "local"
 			}
 			out = append(out, engine.LBPath{Local: l, Remote: r, Addr: net.JoinHostPort(r, port),
-				Weight: lw[i] * rw[j], Primary: l == lp && r == rp, Source: src, Front: lbFrontOf(rl, r)})
+				Weight: pw[i][j], Primary: l == lp && r == rp, Source: src, Front: lbFrontOf(rl, r)})
 		}
 	}
 	return out, nil

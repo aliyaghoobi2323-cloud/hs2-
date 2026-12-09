@@ -92,6 +92,7 @@ type callState struct {
 	l487Reg      bool      // l487 HS2_L487_CALLDETECT: in l487Conns (mconn_l487_calldetect.go)
 	l496Mk       bool      // l496b HS2_L496_UPDCALL: its subs are marked for smux's time UPD (mconn_l496.go)
 	callRescueAt time.Time // no fresh call-rescue sub before (lb_call_rescue.go)
+	l507At       time.Time // HS2_L507_HEDGE: no other one-IP hedge before (mconn_l507.go)
 
 	// HS2_LB_CALL_STUCK (lb_call_stuck.go)
 	stuckSince    time.Time // every sub busy since
@@ -291,7 +292,7 @@ func callLog(now time.Time) {
 		return
 	}
 	log.Printf("mconn call (HS2_MCONN_CALL), 60s: %d upgrades · %d KB call bytes copied once more (%d KB sent) · %d upgrades refused in all (budget) · %d call subs placed away from other copies · cs225 offpath %d samepath %d%s",
-		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart()+l497LogPart())
+		up-pu, (dup-pd)>>10, (all-pa)>>10, callStat.refused.Load(), callStat.avoided.Load(), cs225Stat.off.Load(), cs225Stat.same.Load(), cs286LogPart()+l491LogPart()+l497LogPart()+l507LogPart())
 }
 
 // ---- paired copies over more subs (HS2_MCONN_CALL_SUBS=3..6) ------------
@@ -635,6 +636,22 @@ func (m *LinkManager) pickPlaneCallOne(p mPlane, avoid []any) (Link, func(), boo
 	}
 	avoid, stuckPath, stuck := takeCallStuckMark(avoid) // HS2_LB_CALL_STUCK (lb_call_stuck.go)
 	avoid, cresc := takeCallRescueMark(avoid)           // HS2_LB_CALL_RESCUE (lb_call_rescue.go)
+	avoid, l507h, l507 := takeL507Mark(avoid)           // HS2_L507_HEDGE (mconn_l507.go)
+	if l507 && p == planeLight {
+		pool := m.exitInfo.Load()
+		m.mu.Lock()
+		ml := m.pickCallRescueFreshLocked(avoid, pool, func(ml *managedLink) bool { return pathHost(mlPath(ml)) != l507h })
+		if ml != nil {
+			l507Stat.picked.Add(1)
+			l497Note(ml)
+			m.placeLocked(ml)
+			m.mu.Unlock()
+			return ml.link, m.releaseFor(ml), true
+		}
+		m.mu.Unlock()
+		l507Stat.nocand.Add(1)
+		return nil, nil, false // no link off that Iran IP: a hedge there would not help
+	}
 	if stuck && p == planeLight {
 		pool := m.exitInfo.Load()
 		m.mu.Lock()

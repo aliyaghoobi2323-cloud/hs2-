@@ -29,6 +29,8 @@ func init() {
 		"TOMB": l502TombOn.Load(), "TOMBCOUNT": l502TombCount.Load(),
 		"EARLY": l502On.Load(), "REPLAY": l502Replay.Load(), "FIRSTBYTE": l501On.Load(),
 		"L501MS400": l501After == 400*time.Millisecond, "L501WIN800": l501Win == 800*time.Millisecond,
+		"L507HEDGE": l507On.Load(), "CUTIDLE30": l509CutIdle.Load() == int64(30*time.Second),
+		"IDLEMOVE": l511On.Load(), "L511PS500": l511PerSec == 500, "JRNARROW": l505Narrow.Load(),
 	}
 }
 
@@ -42,6 +44,9 @@ func init() {
 // the other l493 keys (DUPHOLD, JOINFRESH, JOINTGT, SLOWPRI, RXSTALL, XS,
 // XS_DARK, HARD_MS) off; HS2_L502_TOMB on (exit), HS2_L502_TOMBCOUNT off. rc15p6 (l504): HS2_L502_EARLY,
 // HS2_L502_REPLAY and HS2_L501_FIRSTBYTE on with HS2_L501_MS=400, HS2_L501_WIN_MS=800.
+// rc15p7: HS2_L507_HEDGE on, HS2_L509_CUTIDLE_S=30, HS2_L511_IDLEMOVE on with
+// HS2_L511_PER_SEC=500; HS2_L505_JRNARROW stays off (HS2_L508_V6SHARE: cmd/hs2
+// TestRC15p7V6ShareDefault).
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -50,7 +55,8 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L496_UPDCALL", "HS2_L496_UPDTIME", "HS2_L499_WAITMS", "HS2_L499_FIRSTRESCUE", "HS2_L498_DARKLIVE",
 		"HS2_L500_PINGSIL", "HS2_L493_SAFEMOVE", "HS2_L497_FRESHPICK", "HS2_L493_DUPHOLD", "HS2_L493_JOINFRESH",
 		"HS2_L493_JOINTGT", "HS2_L493_SLOWPRI", "HS2_L493_RXSTALL", "HS2_L493_XS", "HS2_L493_XS_DARK", "HS2_L493_HARD_MS",
-		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT", "HS2_L502_EARLY", "HS2_L502_REPLAY", "HS2_L501_FIRSTBYTE", "HS2_L501_MS", "HS2_L501_WIN_MS"} {
+		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT", "HS2_L502_EARLY", "HS2_L502_REPLAY", "HS2_L501_FIRSTBYTE", "HS2_L501_MS", "HS2_L501_WIN_MS",
+		"HS2_L507_HEDGE", "HS2_L509_CUTIDLE_S", "HS2_L511_IDLEMOVE", "HS2_L511_PER_SEC", "HS2_L505_JRNARROW"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -61,6 +67,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"UPDCALL": true, "WAITMS1000": true, "FIRSTRESCUE": true, "DARKLIVE": true, "PINGSIL": true, "SAFEMOVE": true,
 		"FRESHPICK": false, "DUPHOLD": false, "JOINFRESH": false, "JOINTGT": false, "SLOWPRI": false, "RXSTALL": false,
 		"XS": false, "XSDARK": false, "HARD": false, "TOMB": true, "TOMBCOUNT": false, "EARLY": true, "REPLAY": true, "FIRSTBYTE": true, "L501MS400": true, "L501WIN800": true,
+		"L507HEDGE": true, "CUTIDLE30": true, "IDLEMOVE": true, "L511PS500": true, "JRNARROW": false,
 		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
