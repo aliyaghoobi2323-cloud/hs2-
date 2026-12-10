@@ -669,7 +669,7 @@ func (r *v2Rig) shrinkWithHeld(sc *heldScenario) int {
 			r.t.Fatalf("bulk flow link %d was retired instead of an idle one: %+v", id, r.rows())
 		}
 	}
-	r.waitFor("at most 3 links (2 serving + the held one) within 15s", 15*time.Second-time.Since(pinAt), func() bool {
+	r.waitFor("at most 3 links (2 serving + the held one) within 15s (+ retiresafe slack)", 15*time.Second+retireSafeSlack()-time.Since(pinAt), func() bool {
 		s, e := r.lm.Stats(), r.exitView()
 		return s.Links <= 3 && s.Retiring == 1 && s.HeldBy == 1 && e.Links >= 0 && e.Links <= 3
 	})
@@ -683,6 +683,18 @@ func (r *v2Rig) shrinkWithHeld(sc *heldScenario) int {
 	return r.retiringHeldID()
 }
 
+// retireSafeSlack (l530): with HS2_L508_RETIRESAFE (default on since rc15p8)
+// an empty retiring link closes only after retireSafeQuiet of quiet, seen on
+// the 2 s health tick, so a retire takes up to quiet + one tick longer than
+// the deadlines below were set for (lab1 p9pre: 1-2 of 4 runs timed out at
+// 12 s, 0 of 4 with the key off). Not a stuck link: TestL530RetireSafeEdgeMax.
+func retireSafeSlack() time.Duration {
+	if !retireSafeOn {
+		return 0
+	}
+	return retireSafeQuiet + healthTick
+}
+
 // closeHeld ends the held connection and waits for its retiring link to close:
 // exactly 2 links remain, at both ends, with nothing dialled.
 func (r *v2Rig) closeHeld(sc *heldScenario) {
@@ -691,7 +703,7 @@ func (r *v2Rig) closeHeld(sc *heldScenario) {
 	if err := sc.held.close(); err != nil {
 		r.t.Fatalf("the held connection broke while its link was retiring: %v", err)
 	}
-	r.waitFor("the held link closes once its connection ended: 2 links", 12*time.Second, func() bool {
+	r.waitFor("the held link closes once its connection ended: 2 links", 12*time.Second+retireSafeSlack(), func() bool {
 		s, e := r.lm.Stats(), r.exitView()
 		return s.Links == 2 && s.Serving == 2 && s.Retiring == 0 && e.Links == 2
 	})

@@ -13,7 +13,7 @@ import (
 // conns in F1h/F1i), the hedge sub created the conn, became its primary, and
 // HEDGE4 later switched the primary to the first sub (switched=190-300 a
 // run). With the key the hedge sub first waits up to hedge8Wait
-// (HS2_LITE_HEDGE8_MS, default 20) for the first sub's conn and joins it;
+// (HS2_LITE_HEDGE8_MS, default 8; 20 before rc15p9, l526) for the first sub's conn and joins it;
 // only when the first sub is later still (its open segment lost, the case
 // the hedge is for) does the hedge sub create the conn as before. No wire
 // change (Iran unchanged; an exit without the key behaves as HEDGE7).
@@ -23,7 +23,7 @@ var liteHedge8 = liteHedge8Key || liteHedge10
 // HS2_LITE_HEDGE8=0 turns it (and the HEDGE3/4/7 it implies) off.
 var liteHedge8Key = os.Getenv("HS2_LITE_HEDGE8") != "0" // b468l: HEDGE10 runs on HEDGE8
 
-var hedge8Wait = time.Duration(hedge3EnvU64("HS2_LITE_HEDGE8_MS", 20)) * time.Millisecond
+var hedge8Wait = time.Duration(hedge3EnvU64("HS2_LITE_HEDGE8_MS", 8)) * time.Millisecond
 
 var hedge8Stat struct {
 	waited atomic.Uint64 // hedge subs that waited for the first sub
@@ -51,7 +51,7 @@ func exitHedge8WaitOn(tbl *mconnTable, id uint64, role byte, stop <-chan struct{
 		return nil
 	}
 	hedge8Stat.waited.Add(1)
-	mc := tbl.join(id, h8aWait(mtr), stop)
+	mc := tbl.join(id, l529SlowWait(h8aWait(mtr), mtr), stop) // l529 SLOWH8
 	if mc == nil {
 		hedge8Stat.made.Add(1)
 		return nil

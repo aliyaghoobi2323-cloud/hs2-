@@ -74,6 +74,50 @@ func TestL508RetireSafeInflight(t *testing.T) {
 	if w := retireSafeCheck(m, ctrlNow()); w != "inflight" {
 		t.Fatalf("a socket with queued bytes: %q, want inflight", w)
 	}
+	// l530: empty for less than retireSafeMax: still held; past it: lifted
+	now := ctrlNow()
+	m.usersZeroAt.Store(now - int64(retireSafeMax) + int64(time.Second))
+	if w := retireSafeCheck(m, now); w != "inflight" {
+		t.Fatalf("queued bytes, empty < max: %q, want inflight", w)
+	}
+	c0 := retireSafeStat.capd.Load()
+	m.usersZeroAt.Store(now - int64(retireSafeMax) - int64(time.Millisecond))
+	if w := retireSafeCheck(m, now); w != "" {
+		t.Fatalf("queued bytes, empty > max: %q, want safe (bounded wait)", w)
+	}
+	if retireSafeStat.capd.Load() != c0+1 {
+		t.Fatal("the lifted inflight hold was not counted")
+	}
+}
+
+// l530: an empty retiring link whose socket always shows unacked bytes is
+// held past the quiet window but closed once empty for retireSafeMax; with
+// HS2_L508_RETIRESAFE_MAX_MS=0 it is held for as long as the bytes stay.
+func TestL530RetireSafeEdgeMax(t *testing.T) {
+	setRetireSafe(t, true)
+	oldS, oldM := retireSafeEdgeStats, retireSafeMax
+	defer func() { retireSafeEdgeStats, retireSafeMax = oldS, oldM }()
+	retireSafeEdgeStats = func(Link) (tcpStat, bool) { return tcpStat{unacked: 1}, true }
+	retireSafeMax = 30 * time.Second
+	ml := &managedLink{link: &fakeLink{}}
+	t0 := time.Now()
+	for _, d := range []time.Duration{0, retireSafeQuiet, 10 * time.Second, retireSafeMax - time.Millisecond} {
+		if retireSafeEdgeOK(ml, t0.Add(d)) {
+			t.Fatalf("closed with unacked bytes %v after it went empty (max %v)", d, retireSafeMax)
+		}
+	}
+	c0 := retireSafeEdge.capd.Load()
+	if !retireSafeEdgeOK(ml, t0.Add(retireSafeMax)) {
+		t.Fatal("still held after retireSafeMax: the wait is unbounded")
+	}
+	if retireSafeEdge.capd.Load() != c0+1 {
+		t.Fatal("the lifted hold was not counted")
+	}
+	retireSafeMax = 0
+	ml2 := &managedLink{link: &fakeLink{}}
+	if retireSafeEdgeOK(ml2, t0) || retireSafeEdgeOK(ml2, t0.Add(time.Hour)) {
+		t.Fatal("max 0: the inflight hold must stay")
+	}
 }
 
 // l508h: an empty retiring link is closed only after the quiet window (key on).

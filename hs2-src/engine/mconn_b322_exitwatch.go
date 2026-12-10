@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -50,7 +51,7 @@ func b322Line() string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" b322: nowatch=%d close=%d die=%d", n, b322Stat.byClose.Load(), b322Stat.byDie.Load())
+	return fmt.Sprintf(" b322: nowatch=%d close=%d die=%d rstkeep=%d", n, b322Stat.byClose.Load(), b322Stat.byDie.Load(), l528Stat.kept.Load())
 }
 
 // b322Ent is one exit sub's pending bookkeeping.
@@ -104,8 +105,10 @@ func (w *b322Watch) add(e *b322Ent) bool {
 }
 
 // b322Died: m died; fire every registered sub not closed yet. Called once,
-// right after close(m.die); never blocks.
-func (m *mConn) b322Died() {
+// right after close(m.die); never blocks. keep (l528, mconn_l528_rstflush.go):
+// streams of subs whose RST is still being written: left unfired, they fire
+// from their own close (the writer after the RST, or end's mRSTWait timer).
+func (m *mConn) b322Died(keep l528Keep) {
 	w := &m.b322w
 	w.mu.Lock()
 	w.died = true
@@ -114,10 +117,15 @@ func (m *mConn) b322Died() {
 	w.mu.Unlock()
 	n := 0
 	for _, e := range ents {
-		if !e.done.Load() {
-			ents[n] = e
-			n++
+		if e.done.Load() {
+			continue
 		}
+		if slices.Contains(keep, e.st) {
+			l528Stat.kept.Add(1)
+			continue
+		}
+		ents[n] = e
+		n++
 	}
 	if n == 0 {
 		return // every sub closed with the connection (the usual end)

@@ -167,8 +167,12 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 	}
 	t0 := m.ul257WriteStart()
 	m.dcWrBump() // b296
+	l5t := m.l525On0()
 	n, err := m.raw1.rw.Write(p)
 	m.dcWrBump()
+	if l5t != 0 && n > 0 {
+		m.l525Wire(l5t, m.raw1.rw)
+	}
 	m.ul257WriteEnd(t0)
 	m.rawSent.Add(int64(n))
 	if m.ring.on && n > 0 {
@@ -204,6 +208,7 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			n := m.h6.fromHedge(p)
 			m.h6mu.Unlock()
 			if n > 0 {
+				m.l525Rx() // HS2_L525_TRACE
 				return n, nil, true
 			}
 		}
@@ -223,6 +228,9 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			(*h)(m)
 		}
 		n, err := s.rw.Read(want)
+		if n > 0 {
+			m.l525Rx() // HS2_L525_TRACE
+		}
 		if n > 0 && m.rawRecvd.Add(int64(n)) == int64(n) && stripeLog {
 			m.firstRx.CompareAndSwap(0, monoNano(time.Now()))
 		}

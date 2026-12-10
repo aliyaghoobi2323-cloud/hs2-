@@ -35,7 +35,10 @@ func init() {
 		"ALLDARK": l512AllDark.Load(), "LIVEOPEN": l512LiveOpen.Load(), "UPGDIAG": l513UpgDiag.Load(),
 		"RETIRESAFE": retireSafeOn, "RSQUIET3000": retireSafeQuiet == 3*time.Second,
 		"HEDGEFAST": lbHedgeFast, "H8ADAPT": l514H8Adapt, "H8AMAX40": h8aMax == 40*time.Millisecond,
-		"CALLDIV": l517Div.Load(),
+		"CALLDIV": l517Div.Load(), "SPARECAP": l522SpareCap.Load(), "SPARECAPPCT0": l522SpareCapPct.Load() == 0,
+		"UPGFAST": l523UpgFast.Load(), "H8MS8": hedge8Wait == 8*time.Millisecond,
+		"RSMAX30000": retireSafeMax == 30*time.Second, "RSTFLUSH": l528RstFlush.Load(),
+		"L525TRACE": l525On, "LITEFAST": l526LiteFast, "SLOWH8": l529SlowH8, "SLOWH8MS2": l529SlowH8Ms == 2*time.Millisecond,
 	}
 }
 
@@ -55,7 +58,12 @@ func init() {
 // HS2_L513_UPGDIAG on; HS2_L512_ALLDARK and HS2_L512_LIVEOPEN stay off;
 // HS2_L508_RETIRESAFE on (both ends, HS2_L508_RETIRESAFE_MS 3000);
 // HS2_L508_HEDGEFAST on (Iran) and HS2_L514_H8ADAPT on (exit, MAX_MS 40).
-// p8c: HS2_L517_CALLDIV on (Iran).
+// p8c: HS2_L517_CALLDIV on (Iran). p9pre: HS2_L522_SPARECAP off (exit,
+// PCT 0) and HS2_L523_UPGFAST off (Iran) (HS2_L523_V6LOG: cmd/hs2
+// TestP9preV6LogDefault). rc15p9: HS2_L508_RETIRESAFE_MAX_MS=30000 (l530),
+// HS2_L528_RSTFLUSH on (exit, l528), HS2_LITE_HEDGE8_MS=8 (exit, l529),
+// HS2_L525_TRACE off (lab only), HS2_L526_LITEFAST off (Iran) and
+// HS2_L529_SLOWH8 off (exit, SLOWH8_MS 2).
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -67,7 +75,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L502_TOMB", "HS2_L502_TOMBCOUNT", "HS2_L502_EARLY", "HS2_L502_REPLAY", "HS2_L501_FIRSTBYTE", "HS2_L501_MS", "HS2_L501_WIN_MS",
 		"HS2_L507_HEDGE", "HS2_L509_CUTIDLE_S", "HS2_L511_IDLEMOVE", "HS2_L511_PER_SEC", "HS2_L505_JRNARROW",
 		"HS2_L512_SAMEPATH", "HS2_L512_FRESH_MS", "HS2_L512_ALLDARK", "HS2_L512_LIVEOPEN", "HS2_L513_UPGDIAG",
-		"HS2_L508_RETIRESAFE", "HS2_L508_RETIRESAFE_MS", "HS2_L508_HEDGEFAST", "HS2_L514_H8ADAPT", "HS2_L514_H8ADAPT_MAX_MS", "HS2_L517_CALLDIV"} {
+		"HS2_L508_RETIRESAFE", "HS2_L508_RETIRESAFE_MS", "HS2_L508_HEDGEFAST", "HS2_L514_H8ADAPT", "HS2_L514_H8ADAPT_MAX_MS", "HS2_L517_CALLDIV",
+		"HS2_L522_SPARECAP", "HS2_L522_SPARECAP_PCT", "HS2_L523_UPGFAST", "HS2_LITE_HEDGE8_MS", "HS2_L508_RETIRESAFE_MAX_MS",
+		"HS2_L528_RSTFLUSH", "HS2_L525_TRACE", "HS2_L526_LITEFAST", "HS2_L529_SLOWH8", "HS2_L529_SLOWH8_MS"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -81,6 +91,8 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L507HEDGE": true, "CUTIDLE30": true, "IDLEMOVE": true, "L511PS500": true, "JRNARROW": false,
 		"SAMEPATH": true, "L512FRESH300": true, "ALLDARK": false, "LIVEOPEN": false, "UPGDIAG": true,
 		"RETIRESAFE": true, "RSQUIET3000": true, "HEDGEFAST": true, "H8ADAPT": true, "H8AMAX40": true, "CALLDIV": true,
+		"SPARECAP": false, "SPARECAPPCT0": true, "UPGFAST": false, "H8MS8": true, "RSMAX30000": true,
+		"RSTFLUSH": true, "L525TRACE": false, "LITEFAST": false, "SLOWH8": false, "SLOWH8MS2": true,
 		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {

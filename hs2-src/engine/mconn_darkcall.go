@@ -120,7 +120,7 @@ func darkcallLogLine() string {
 		s.switched.Load(), s.covered.Load(), s.short.Load(), s.noCand.Load(), s.rrec.Load(), s.rrRx.Load(), s.rrNo.Load(), s.rearm.Load(),
 		s.okAfter.Load(), s.badAfter.Load(), s.capped.Load(), s.resent.Load()>>10, s.moved.Load()>>10, s.again.Load(), s.uncapAll.Load(),
 		cs221Stat.held.Load(), cs221Stat.heldB.Load()>>10, cs221Stat.skipQ.Load(), cs221Stat.rxLive.Load(), cs221Stat.samePair.Load(), dcOverLog.drop.Load()) +
-		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart()
+		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart()
 }
 
 // dcSub: a sub's link evidence (under m.mu).
@@ -446,6 +446,9 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 			return false
 		}
 		darkcallStat.noCand.Add(1)
+		if !lite {
+			l522NoCandWhy(p, live, lite, now, nowc) // l522 census (lb_l522_sparecap.go)
+		}
 		m.l487NoCandLocked(lite) // l487
 		if lite {
 			cs226Stat.noCand.Add(1)

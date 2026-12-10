@@ -22,6 +22,33 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p9 — GitHub release 2026-12-10: rel69r-rc15p8 + RST flush at the exit (l528 RSTFLUSH) + shorter exit hedge wait (HEDGE8_MS 20 -> 8) + bounded safe-retire hold (l530) + RST-cause / spare / upgrade / v6share observability (l527, l522, l523)
+
+Source = branch rel69r-rc15p9: code `3b96ab5a` (= rel69r-rc15p8 `0c9e68b1` + p9pre `c1b5f572` (l522 SPARECAP off and
+nocand census; l523 V6LOG, CALLDIV counters, UPGFAST off, smux `Stream.PeerFin()`; l530 `HS2_L508_RETIRESAFE_MAX_MS`)
++ merge l528 `4c9db051` (l527 rst-cause counters, l528 RSTFLUSH, `tun_finrace`) + merge l529 `a2685ced` (l525 TRACE
+off, l526 LITEFAST off, `HS2_LITE_HEDGE8_MS` 8, l529 SLOWH8 off) + gofmt `63992806` + README `dded7dc7` + allow-list
+of `l525_trace.go` in `TestNoWallClockNanosInEngine` `7d6cfc13` (test only); the other commits add only lab notes).
+No wire change: no new record type, header or capability bit, so mixed versions with rel69r-rc15p8 work either way
+round (lab: no panic, connections fine in both mixes). envdef unchanged; the new keys are read by the engine.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l528 **RSTFLUSH**: an exit connection ended by an RST keeps its RST-pending subs until their writer has sent the RST record (at most 1 s), so Iran sees `reset by peer` instead of `every sub died` | `HS2_L528_RSTFLUSH` (on) | Kharej (exit) | `=0` |
+| **HEDGE8_MS 20 -> 8**: the exit waits 8 ms (was 20) for a hedged connection's first sub before the hedge sub creates it | `HS2_LITE_HEDGE8_MS` (8) | Kharej (exit) | `=20` |
+| l530 **RETIRESAFE_MAX**: an empty retiring link held only for unsent / unacknowledged socket bytes is closed after 30 s | `HS2_L508_RETIRESAFE_MAX_MS` (30000) | both | `=0` (no bound) |
+| l527 / l528 rst-cause counters: `l527 rstcause` line, `tun_finrace` (log / counters only) | always on | both | — |
+| l522 nocand census on the darkcall line (log only); **SPARECAP** (off) | `HS2_L522_SPARECAP` (off), `HS2_L522_SPARECAP_PCT` (0) | Kharej (exit) | default |
+| l523 **V6LOG** (status block `v6share`, `l523 v6share` line), `l517_calldiv` totals, `l523_seen` / `l523_noconn`; **UPGFAST** (off) | `HS2_L523_V6LOG` (on), `HS2_L523_UPGFAST` (off) | both / Iran | `=0` / default |
+| l526 **LITEFAST**, l529 **SLOWH8**, l525 **TRACE** (lab) | `HS2_L526_LITEFAST`, `HS2_L529_SLOWH8` (`_MS` 2), `HS2_L525_TRACE` (all off) | Iran / Kharej / both | default |
+
+Upgrade order: Kharej first (with ZDU), then Iran; roll back Iran first (both mixes are safe).
+
+Installer: unchanged (`install.sh` = the rel69r-rc15p4 installer, sha256 `14a1175b…`; root file ==
+`hs2-src/install/install.sh`).
+
+Binary sha256 `3ec136bebb39b7f6390187c9f261b886bdb0fc5491bc8f2130ffc4fba7214509` (`[build rel69r-rc15p9]`, the exact production bytes; go1.27.3, cgo, dynamically linked against glibc like rel69r-rc15p6..rc15p8; rebuilt from the release commit with the same sha256). Lab results and rollback: `RELEASE-rel69r15p9.md`.
+
 ## rel69r-rc15p8 — GitHub release 2026-12-10: rel69r-rc15p7 + call-sub Iran/Kharej IP diversity (l517 CALLDIV) + same-path switch off a dark sub (l512 SAMEPATH) + safe link retire (l508 RETIRESAFE) + fast hedge onto the lowest-RTT path (l508 HEDGEFAST) + adaptive exit hedge wait (l514 H8ADAPT) + upgrade-death diagnostics (l513 UPGDIAG)
 
 Source = branch rel69r-rc15p8: code `c449720c` (= rel69r-rc15p7 `7055c5b9` + `5e78de8a` (already in the rc15p7

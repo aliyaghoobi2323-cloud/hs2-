@@ -6,41 +6,45 @@ kept in the tree and wired in with `replace` in `go.mod`:
 `third_party/smux` (window/autowin, ownership and reset fixes; its own
 `go.mod`, `go 1.24`) and `third_party/utls`.
 
-Release build (run in `hs2-src/`; rel60..rel69i were built with the first
-line; since rel69j-pre the release name is stamped with `-X main.buildTag`):
+Release build (run in `hs2-src/` on the lab build host, Linux amd64 with gcc
+and glibc; this is the exact command the production binaries from
+rel69r-rc15p6 on were built with, e.g. rc15p9 `3ec136be`):
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/hs2
-# writes ./hs2; add -o hs2-linux-amd64 for the published name
-# rel69j and later (from a git archive, so the stamp comes from the tag):
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69j" -o hs2-linux-amd64 ./cmd/hs2
+export GOPROXY=off GOFLAGS=-mod=mod      # offline, see below
+CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69r-rc15p9" ./cmd/hs2
+# writes ./hs2 (go1.27.3); -o hs2-linux-amd64 for the published name
 ```
-Build release binaries from a clean tree (e.g. a `git archive` of the release
-commit unpacked elsewhere, as rel65..rel69j were) so the result does not depend
-on local edits. Make the archive with LF line endings (`git -c core.autocrlf=false
-archive …`, or on Linux): an archive made on Windows with autocrlf has CRLF
-sources — Go ignores the CR, so the binary is the same, but `gofmt -l` then lists
-every file.
+`go version -m hs2` of such a binary shows `-buildmode=exe`, `-trimpath=true`,
+`CGO_ENABLED=1`, `GOAMD64=v1`, `DefaultGODEBUG=multipathtcp=0`; compare it with
+the previous release's before deploying. Build release binaries from a clean
+tree (e.g. a `git archive` of the release commit unpacked elsewhere, as
+rel65..rel69r-rc15p9 were) so the result does not depend on local edits. Make
+the archive with LF line endings (`git -c core.autocrlf=false archive …`, or on
+Linux): an archive made on Windows with autocrlf has CRLF sources — Go ignores
+the CR, so the binary is the same, but `gofmt -l` then lists every file.
 
 **Offline build (no Go proxy).** The lab and the release hosts build without
-network access, from the module cache:
-```bash
-export GOPROXY=off GOFLAGS=-mod=mod
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/hs2
-```
-`GOPROXY=off` makes a missing module a hard error instead of a download;
+network access, from the module cache (`GOPROXY=off GOFLAGS=-mod=mod`, as
+above). `GOPROXY=off` makes a missing module a hard error instead of a download;
 `-mod=mod` lets the go command use `go.mod`/`go.sum` as they are (and the
 `replace` forks) without a vendor directory. Fill the cache once on a host
 with network (`go mod download` in `hs2-src/` and in `third_party/smux/`)
 and copy `$(go env GOMODCACHE)` if needed. `go mod tidy` needs the network
 and should not be run for a release.
 
-**`CGO_ENABLED=0` is required, not optional.** The published `hs2-linux-amd64`
-is one static binary that must run on every target server — old-glibc CentOS 7,
-musl Alpine, whatever a user has. With cgo enabled (the Go default when a C
-compiler is present) the binary is dynamically linked against the build host's
-libc and fails on those servers with `GLIBC_2.xx not found`. Building without
-the flag also silently produces a ~45 KB-larger, non-reproducible binary. Always
-pin `CGO_ENABLED=0`.
+**cgo: dynamic (current) vs static.** Since rel69r-rc15p6 the production
+binaries are built with `CGO_ENABLED=1`: dynamically linked against glibc
+(`ldd hs2`: `libc.so.6` and `/lib64/ld-linux-x86-64.so.2`), so the target
+server needs a glibc at least as new as the build host's (the production
+servers do). Keep `CGO_ENABLED=1` for a release so the binary matches the
+proven ones (resolver and link behaviour, `go version -m` settings); check
+`ldd` and `go version -m` against the previous release. Up to rel69r-rc15p5
+the binaries were static (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
+-trimpath -ldflags="-s -w ..." ./cmd/hs2`, about 45 KB smaller); that build
+still works and is the one to use for a server with an old or no glibc
+(old CentOS 7, musl Alpine), where a cgo binary fails with
+`GLIBC_2.xx not found`. Pin the variable either way: without it Go picks cgo
+whenever a C compiler is present.
 
 After building, regenerate the published hash so the installer's fail-closed
 verification keeps working, and keep the two copies of the installer identical:
@@ -68,8 +72,8 @@ published build) run the same code.
 ### Tests
 
 Run from `hs2-src/` (offline: with `GOPROXY=off GOFLAGS=-mod=mod` as above).
-The race detector needs cgo, so run it with the default `CGO_ENABLED=1`, not
-the release flag. The release checklist (`lab/rel67/tests67.sh`, same as
+The race detector needs cgo, so run it with the default `CGO_ENABLED=1`, the same as
+the release build. The release checklist (`lab/rel67/tests67.sh`, same as
 rel66b's plus the rescue/truncation race runs):
 ```bash
 gofmt -l .                       # must print nothing

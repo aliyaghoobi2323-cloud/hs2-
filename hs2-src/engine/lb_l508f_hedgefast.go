@@ -39,6 +39,7 @@ type hfView struct {
 	rtt     map[string]float64 // path -> median min_rtt, ms
 	best    string
 	bestRtt float64
+	share   map[string]float64 // l526 LITEFAST: path -> share of the links noted this tick
 }
 
 var hfStat struct {
@@ -81,8 +82,13 @@ func (m *LinkManager) hfTickLocked() {
 	if !lbHedgeFast || st == nil || len(st.hfBases) == 0 {
 		return
 	}
-	v := &hfView{rtt: make(map[string]float64, len(st.hfBases))}
+	v := &hfView{rtt: make(map[string]float64, len(st.hfBases)), share: make(map[string]float64, len(st.hfBases))}
+	tot := 0
+	for _, b := range st.hfBases {
+		tot += len(b)
+	}
 	for p, b := range st.hfBases {
+		v.share[p] = float64(len(b)) / float64(tot)
 		sort.Float64s(b)
 		r := b[len(b)/2]
 		v.rtt[p] = r

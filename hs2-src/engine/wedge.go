@@ -476,6 +476,17 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 		reset = true
 	}
 	if up.state.Load() == relayEndErr || halfCut {
+		if n, ok := st.(interface{ noteRstCause(int32) }); ok {
+			// l527 (counter only): why the far end gets an RST
+			c := int32(l527HalfCut)
+			switch {
+			case up.state.Load() == relayEndErr:
+				c = up.ek.Load()
+			case idle:
+				c = l527HalfIdle
+			}
+			n.noteRstCause(c)
+		}
 		if a, ok := st.(interface{ abort() }); ok {
 			a.abort()
 		}
@@ -502,6 +513,7 @@ type relayEnd struct {
 	r     io.Reader
 	state atomic.Int32
 	n     atomic.Int64 // hc183: bytes read (the half-closed relay's progress)
+	ek    atomic.Int32 // l527: the read error's cause (l527ReadErrKind)
 }
 
 func (e *relayEnd) Read(p []byte) (int, error) {
@@ -517,6 +529,7 @@ func (e *relayEnd) Read(p []byte) (int, error) {
 		}
 		e.state.Store(relayEndEOF)
 	default:
+		e.ek.Store(l527ReadErrKind(err))
 		e.state.Store(relayEndErr)
 	}
 	return n, err

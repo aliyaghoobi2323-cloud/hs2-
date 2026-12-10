@@ -273,6 +273,11 @@ type liveStatus struct {
 	HalfCloseGone   uint64 `json:"half_close_gone,omitempty"`
 	HalfCloseAborts uint64 `json:"half_close_aborts,omitempty"`
 	HalfOpen        int64  `json:"half_open,omitempty"`
+	// l527: RST ends by cause/size/class (sent; on the exit: the RSTs Iran
+	// takes as "reset by peer") and by hint/size/class (recv: the peer's
+	// RST; hint wfin = this side had sent its FIN); non-zero only
+	RstSent map[string]uint64 `json:"rst_sent,omitempty"`
+	RstRecv map[string]uint64 `json:"rst_recv,omitempty"`
 	// ... by sending state now (two copies, one sub, heavy), and the moves to
 	// heavy in the last minute by rule (standing queue / rate / fast start),
 	// and the primary switches of light connections whose primary was stuck.
@@ -307,6 +312,10 @@ type liveStatus struct {
 	// raw upgrade handshake): kept/done per side, the exit's repeated replies,
 	// ends at the wait bound, Iran's failed reopens, deaths not kept
 	B449jUpgSafe map[string]uint64 `json:"b449j_upgsafe,omitempty"`
+	// l523: HS2_L517_CALLDIV totals since start (always while the key is on).
+	L517CallDiv map[string]uint64 `json:"l517_calldiv,omitempty"`
+	// l523: HS2_L508_V6SHARE per-Iran-address share, configured vs actual (lb only).
+	V6Share *v6ShareView `json:"v6share,omitempty"`
 	// HS2_SMUX_AUTOWIN: the adaptive smux windows' budget (MiB) — out now, the
 	// most ever out, its size — streams holding a grown window now, and since
 	// start the doublings, those the budget refused, and the halvings.
@@ -502,6 +511,7 @@ func fillMConn(ls *liveStatus, m engine.MConnSnap) {
 	ls.MConnTargetRst, ls.MConnUserRst, ls.StreamRst = m.TargetRst, m.UserRst, m.StreamRst
 	ls.HalfCloses, ls.HalfCloseIdles, ls.HalfCloseOver = m.HalfCloses, m.HalfCloseIdles, m.HalfCloseOver
 	ls.HalfCloseGone, ls.HalfCloseAborts, ls.HalfOpen = m.HalfCloseGone, m.HalfCloseAborts, m.HalfOpen
+	ls.RstSent, ls.RstRecv = m.RstSent, m.RstRecv // l527
 }
 
 // obsWindow turns the engine's ever-growing counters into the last minute's
@@ -558,6 +568,9 @@ func (w *obsWindow) fill(ls *liveStatus, now engine.ObsSnap) {
 	}
 	if u := now.B449jUpg; u != (engine.B449jUpgSnap{}) {
 		ls.B449jUpgSafe = b449jUpgMap(u)
+	}
+	if c := engine.L517CallDivObserved(); c.On { // l523: always, not only in the 60 s call line
+		ls.L517CallDiv = map[string]uint64{"marks": c.Marks, "both": c.Both, "iran": c.Iran, "fall": c.Fall, "none": c.None}
 	}
 }
 
@@ -822,7 +835,9 @@ func startStatusWriter(ctx context.Context, fc fileConfig, cfgPath string, stats
 			ls.LBMode = lbModeName(lbCur(fc))
 			ls.LBPairs, ls.LBVerdicts, ls.LBReport = s.Pairs, s.Verdicts, s.Report
 			ls.LBAuto2 = engine.LBAuto2On() && ls.LBMode == "auto"
-			dv.apply(&ls, zduHandedOver.Load()) // l494: + a draining old process, carried totals
+			dv.apply(&ls, zduHandedOver.Load())                        // l494: + a draining old process, carried totals
+			ls.V6Share = v6ShareOf(ls.LBPaths, ls.Role == "Iran side") // l523 (lb_l523_v6log.go)
+			v6log.note(ls.V6Share, time.Now())
 			if s.Report != nil && s.PathSide == "listen" {
 				ls.LBMode, ls.LBModeFrom = "fixed", "peer"
 				if s.Report.Auto {
@@ -1535,6 +1550,10 @@ func b449jUpgMap(u engine.B449jUpgSnap) map[string]uint64 {
 	if l := u.L513; l != (engine.L513UpgSnap{}) {
 		m["ref_raw1"], m["ref_lost"], m["ref_tries"], m["ref_closing"] = l.RefRaw, l.RefLost, l.RefTries, l.RefClosing
 		m["kept_slow2s"], m["kept_max_ms"], m["burst_secs"], m["burst_max"] = l.Slow, l.MaxMs, l.Bursts, l.BurstMax
+	}
+	// l523 (HS2_L523_UPGFAST): refusal-type handshake sub deaths seen, conns ended on one (only when any is set)
+	if l := u.L523; l != (engine.L523UpgSnap{}) {
+		m["l523_seen"], m["l523_noconn"] = l.Seen, l.NoConn
 	}
 	return m
 }

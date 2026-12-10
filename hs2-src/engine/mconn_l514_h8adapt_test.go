@@ -7,14 +7,15 @@ import (
 
 func h8aSet(t *testing.T, on bool, links []h8aLink) {
 	t.Helper()
-	old, oldV, oldH8 := l514H8Adapt, h8aCur.Load(), liteHedge8
-	l514H8Adapt, liteHedge8 = on, true
+	old, oldV, oldH8, oldW := l514H8Adapt, h8aCur.Load(), liteHedge8, hedge8Wait
+	// The arithmetic below is written for a 20 ms base (the pre-rc15p9 default).
+	l514H8Adapt, liteHedge8, hedge8Wait = on, true, 20*time.Millisecond
 	if links == nil {
 		h8aCur.Store(nil)
 	} else {
 		h8aCur.Store(h8aBuild(links))
 	}
-	t.Cleanup(func() { l514H8Adapt, liteHedge8 = old, oldH8; h8aCur.Store(oldV) })
+	t.Cleanup(func() { l514H8Adapt, liteHedge8, hedge8Wait = old, oldH8, oldW; h8aCur.Store(oldV) })
 }
 
 func h8aLinks(path string, rtt float64, n int) []h8aLink {

@@ -159,3 +159,7 @@ func (s *Session) evictUnread(now, idle int64) {
 		}
 	}
 }
+
+// PeerFin (hs2 l523): the peer closed this stream (its FIN arrived) while the
+// session still lives: a refusal of the stream, not a dead link.
+func (s *Stream) PeerFin() bool { return s.finSeen() && !s.sess.IsClosed() }

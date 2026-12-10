@@ -25,13 +25,29 @@ import (
 var (
 	retireSafeOn    = envBoolDefault("HS2_L508_RETIRESAFE", true) // rc15p8: on (l508h verdict)
 	retireSafeQuiet = time.Duration(hedge3EnvU64("HS2_L508_RETIRESAFE_MS", 3000)) * time.Millisecond
+	// l530 HS2_L508_RETIRESAFE_MAX_MS (default 30000; 0 = no bound): an empty
+	// link refused only for "inflight" (its socket keeps unsent/unacked bytes:
+	// a stuck-but-alive or heavily lossy path, keepalive/control bytes) is
+	// closed anyway once it has been empty this long. Its user subs ended long
+	// before, so what is still queued is not user data that a resend could
+	// lose; without the bound such a link could hold the shrink forever.
+	retireSafeMax = time.Duration(hedge3EnvU64("HS2_L508_RETIRESAFE_MAX_MS", 30000)) * time.Millisecond
+	// retireSafeEdgeStats: the edge's socket view of a link (a test seam).
+	retireSafeEdgeStats = linkTCPStatsOf
 )
+
+// retireSafeCapped (l530): an "inflight" refusal on a link empty for emptyFor
+// is lifted once the link has been empty for retireSafeMax.
+func retireSafeCapped(emptyFor time.Duration) bool {
+	return retireSafeMax > 0 && emptyFor >= retireSafeMax
+}
 
 var retireSafeStat struct {
 	ok    atomic.Uint64 // retires that passed every check
 	young atomic.Uint64 // last user sub ended < quiet ago
 	inflt atomic.Uint64 // socket had unsent/unacked bytes
 	held  atomic.Uint64 // retires refused (key on)
+	capd  atomic.Uint64 // l530: inflight refusals lifted by retireSafeMax
 	logAt atomic.Int64
 }
 
@@ -46,6 +62,10 @@ func retireSafeCheck(mtr *linkMeter, now int64) string {
 		return "young"
 	}
 	if st, ok := tcpStats(mtr.tcp); ok && (st.notsent > 0 || st.unacked > 0) {
+		if z := mtr.usersZeroAt.Load(); z != 0 && retireSafeCapped(time.Duration(now-z)) {
+			retireSafeStat.capd.Add(1)
+			return ""
+		}
 		return "inflight"
 	}
 	return ""
@@ -79,9 +99,9 @@ func retireSafeLog() {
 	if n-at < int64(10*time.Second) || !retireSafeStat.logAt.CompareAndSwap(at, n) {
 		return
 	}
-	log.Printf("l508g retiresafe (on=%v quiet=%v): lb retires ok=%d risky young=%d inflight=%d held=%d",
-		retireSafeOn, retireSafeQuiet, retireSafeStat.ok.Load(), retireSafeStat.young.Load(),
-		retireSafeStat.inflt.Load(), retireSafeStat.held.Load())
+	log.Printf("l508g retiresafe (on=%v quiet=%v max=%v): lb retires ok=%d risky young=%d inflight=%d held=%d capped=%d",
+		retireSafeOn, retireSafeQuiet, retireSafeMax, retireSafeStat.ok.Load(), retireSafeStat.young.Load(),
+		retireSafeStat.inflt.Load(), retireSafeStat.held.Load(), retireSafeStat.capd.Load())
 }
 
 // l508h: the same rule for the pool's own close of a retiring link (Iran's
@@ -92,8 +112,8 @@ func retireSafeLog() {
 // only once it has been seen empty for retireSafeQuiet and its socket has
 // nothing unsent or unacknowledged; without it the rule only counts.
 var retireSafeEdge struct {
-	ok, young, inflt, held atomic.Uint64
-	logAt                  atomic.Int64
+	ok, young, inflt, held, capd atomic.Uint64 // capd (l530): inflight holds lifted by retireSafeMax
+	logAt                        atomic.Int64
 }
 
 // retireSafeEdgeOK (LinkManager retire tick, under m.mu, ml empty).
@@ -104,8 +124,12 @@ func retireSafeEdgeOK(ml *managedLink, now time.Time) bool {
 	why := ""
 	if now.Sub(ml.rsZero) < retireSafeQuiet {
 		why = "young"
-	} else if st, ok := linkTCPStatsOf(ml.link); ok && (st.notsent > 0 || st.unacked > 0) {
+	} else if st, ok := retireSafeEdgeStats(ml.link); ok && (st.notsent > 0 || st.unacked > 0) {
 		why = "inflight"
+		if retireSafeCapped(now.Sub(ml.rsZero)) { // l530: bounded wait
+			retireSafeEdge.capd.Add(1)
+			why = ""
+		}
 	}
 	if why != "" && retireSafeOn {
 		retireSafeEdge.held.Add(1)
@@ -131,7 +155,7 @@ func retireSafeEdgeLog() {
 	if n-at < int64(10*time.Second) || !retireSafeEdge.logAt.CompareAndSwap(at, n) {
 		return
 	}
-	log.Printf("l508h retiresafe pool (on=%v quiet=%v): retiring-link closes ok=%d risky young=%d inflight=%d · held ticks=%d",
-		retireSafeOn, retireSafeQuiet, retireSafeEdge.ok.Load(), retireSafeEdge.young.Load(),
-		retireSafeEdge.inflt.Load(), retireSafeEdge.held.Load())
+	log.Printf("l508h retiresafe pool (on=%v quiet=%v max=%v): retiring-link closes ok=%d risky young=%d inflight=%d · held ticks=%d capped=%d",
+		retireSafeOn, retireSafeQuiet, retireSafeMax, retireSafeEdge.ok.Load(), retireSafeEdge.young.Load(),
+		retireSafeEdge.inflt.Load(), retireSafeEdge.held.Load(), retireSafeEdge.capd.Load())
 }

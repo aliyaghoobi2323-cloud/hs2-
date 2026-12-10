@@ -133,15 +133,20 @@ type MConnSnap struct {
 	// relays waiting half-closed now
 	HalfCloses, HalfCloseIdles, HalfCloseOver, HalfCloseGone, HalfCloseAborts uint64
 	HalfOpen                                                                  int64
+	// l527 (mconn_l527_rstcause.go): RST ends by cause/size/class (sent)
+	// and by hint/size/class (recv); non-zero cells only, nil when none
+	RstSent, RstRecv map[string]uint64
 }
 
 // MConnObserved returns the multi-link connection counters now.
 func MConnObserved() MConnSnap {
-	return MConnSnap{Open: mconnStat.open.Load(), SubsLight: mconnStat.light.Load(), SubsBulk: mconnStat.bulk.Load(),
+	s := MConnSnap{Open: mconnStat.open.Load(), SubsLight: mconnStat.light.Load(), SubsBulk: mconnStat.bulk.Load(),
 		SubsExit: mconnStat.exitSubs.Load(), Total: mconnStat.total.Load(), JoinMissed: mconnStat.joinMissed.Load(),
 		TargetRst: mconnTargetRst.Load(), UserRst: mconnUserRst.Load(), StreamRst: streamLocalRst.Load(),
 		HalfCloses: halfCloses.Load(), HalfCloseIdles: halfCloseIdles.Load(), HalfCloseOver: halfCloseOver.Load(),
 		HalfCloseGone: halfCloseGone.Load(), HalfCloseAborts: halfCloseAborts.Load(), HalfOpen: halfOpenNow.Load()}
+	s.RstSent, s.RstRecv = l527Snap()
+	return s
 }
 
 func mconnPlaneGauge(p mPlane) *atomic.Int64 {
@@ -628,8 +633,9 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	if !ok {
 		return nil, nil, false, false
 	}
-	l, rel = e.l480FirstPick(l, rel) // l480b NEWPICK (mconn_l480_stick.go)
-	l, rel = e.l499FirstPick(l, rel) // HS2_L499_WAITMS (l499_waitskip.go)
+	l, rel = e.l480FirstPick(l, rel)           // l480b NEWPICK (mconn_l480_stick.go)
+	l, rel = e.l499FirstPick(l, rel)           // HS2_L499_WAITMS (l499_waitskip.go)
+	l, rel = e.l526FirstPick(p, avoid, l, rel) // HS2_L526_LITEFAST (mconn_l526_litefast.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
 		rel()
@@ -788,6 +794,7 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 		return true, nil
 	}
 	obs.openLat.observe(uint64(time.Since(t0).Microseconds()))
+	mc.l525Start(port, t0, 0) // HS2_L525_TRACE
 	mc.tr.setPort(port)
 	if mtracePort != 0 { // l478 trace: map a client port to the conn id
 		if c, ok := user.(interface{ RemoteAddr() net.Addr }); ok {
@@ -1140,6 +1147,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			mc.mu.Unlock()
 		}
 		mc.tr.setPort(port)
+		l5s := time.Now() // HS2_L525_TRACE: the sub came (before the hedge8 wait)
 		if mc2 := exitHedge8WaitOn(tbl, id, role, ctx.Done(), mtr); mc2 != nil {
 			// b466 HS2_LITE_HEDGE8: the first sub came within the wait
 			mc.Close()
@@ -1147,7 +1155,8 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			mc2.exitHedge3Mark(false)
 			return
 		}
-		if !tbl.reserve(id, mc) { // ul173: joins attach only after the first sub (publish below)
+		mc.l525Start(port, l5s, role) // HS2_L525_TRACE (before any sub reads)
+		if !tbl.reserve(id, mc) {     // ul173: joins attach only after the first sub (publish below)
 			// mem64: mc's manage goroutine already runs; close it too.
 			// zs291: Close ends it at once (no sub ever joined), raw or not.
 			zsReserveLost[role&7].Add(1)
@@ -1210,6 +1219,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			mc.Close()
 			return
 		}
+		mc.l525Dial()
 		c := cfg.traffic.openKill(nil, func() { up.Close(); mc.Close() }) // the user connection, once; its subs count per link
 		defer cfg.traffic.done(c)
 		relayStreamHC(exitTarget{up, mc}, exitMConnCounted{mc, c}, nil, hcIf(halfCloseLink(mtr), hcExit)) // hc183

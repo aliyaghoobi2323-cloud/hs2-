@@ -59,13 +59,14 @@ type B449jUpgSnap struct {
 	IranKept, IranDone, ExitKept, ExitDone, Reply uint64
 	BoundEnded, ReopenFail, Refused               uint64
 	L513                                          L513UpgSnap // HS2_L513_UPGDIAG (l513_upgdiag.go)
+	L523                                          L523UpgSnap // HS2_L523_UPGFAST (l523_upgfast.go)
 }
 
 func b449jUpgSnap() B449jUpgSnap {
 	return B449jUpgSnap{IranKept: b449jStat.iranKept.Load(), IranDone: b449jStat.iranDone.Load(),
 		ExitKept: b449jStat.exitKept.Load(), ExitDone: b449jStat.exitDone.Load(), Reply: b449jStat.reply.Load(),
 		BoundEnded: b449jStat.ended.Load(), ReopenFail: b449jStat.reopenNo.Load(), Refused: b449jStat.refused.Load(),
-		L513: l513UpgSnap()}
+		L513: l513UpgSnap(), L523: l523UpgSnap()}
 }
 
 // upgSafeOn: the key, unless a test plays an old peer on this side.

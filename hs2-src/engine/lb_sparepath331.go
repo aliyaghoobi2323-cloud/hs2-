@@ -619,6 +619,9 @@ func (p *exitPool) addSparePast() int {
 	if p.outage || p.want <= 0 || pending >= 2 || cur >= p.max || cur >= 2*p.want+8 {
 		return 0
 	}
+	if p.l522SpareCapLocked(cur) { // l522 HS2_L522_SPARECAP (lb_l522_sparecap.go)
+		return 0
+	}
 	p.startSlotLocked()
 	p.slots[len(p.slots)-1].spare = true
 	return 1

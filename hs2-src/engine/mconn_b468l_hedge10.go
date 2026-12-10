@@ -88,6 +88,7 @@ var b468lClsName = [...]string{"raw", "hedged", "made", "rec"}
 
 // write is the records/raw Write with the debug clock around it.
 func (m *mConn) Write(p []byte) (int, error) {
+	m.l525Write() // HS2_L525_TRACE
 	if !b468lDbg || m.b468Born == 0 || m.b468Done.Load() {
 		return m.write0(p)
 	}

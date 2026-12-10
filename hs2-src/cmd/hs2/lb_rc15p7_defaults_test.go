@@ -23,3 +23,14 @@ func TestRC15p7V6ShareDefault(t *testing.T) {
 		t.Fatal("HS2_L508_V6SHARE=1: want on")
 	}
 }
+
+// TestP9preV6LogDefault: p9pre ships HS2_L523_V6LOG on (log/status only);
+// only an explicit 0 turns it off (read once at package init).
+func TestP9preV6LogDefault(t *testing.T) {
+	if v, ok := os.LookupEnv("HS2_L523_V6LOG"); ok {
+		t.Skipf("HS2_L523_V6LOG=%q set in the environment", v)
+	}
+	if !v6logOn {
+		t.Fatal("HS2_L523_V6LOG unset: want on")
+	}
+}

@@ -609,6 +609,7 @@ type mrecv struct {
 type mConn struct {
 	id   uint64
 	iran bool
+	l5   atomic.Pointer[l525T] // HS2_L525_TRACE (l525_trace.go; nil when off)
 	// b458: unix ns of the last call-like sample or call upgrade (callLikeAt,
 	// callUp), read by its edge's picks without mu (mconn_b458_capstat.go)
 	b458LatAt atomic.Int64
@@ -783,11 +784,13 @@ type mConn struct {
 	// lite (HS2_MCONN=lite): the mode, whether the connection counts as dual
 	// in the gauge now, and the Iran manager's last rate sample (when, and
 	// the send and receive offsets then) for the upgrade rule.
-	lite       bool
-	liteDual   bool
-	liteSample time.Time
-	liteSent   uint64
-	liteRecvd  uint64
+	lite        bool
+	l527Cause   atomic.Int32 // l527: the relay's cause for an abort (mconn_l527_rstcause.go)
+	l528FinRace bool         // l528: the lost end came from a sub EOF after both FINs (under mu; mconn_l528_rstflush.go)
+	liteDual    bool
+	liteSample  time.Time
+	liteSent    uint64
+	liteRecvd   uint64
 
 	tr    *mtrace   // HS2_MCONN_TRACE (nil when off)
 	trRx  *mtraceRx // per-sub trace (mconn_trace_subs.go; under r.mu)
@@ -1661,8 +1664,12 @@ func (s *msub) writeLoop() {
 		m.mu.Unlock()
 
 		m.dcWrBump() // b296
+		l5t := m.l525On0()
 		_, err := s.rw.Write(wire)
 		m.dcWrBump()
+		if l5t != 0 && (c.seq() || len(s.curMore) > 0) {
+			m.l525Wire(l5t, s.rw)
+		}
 
 		m.mu.Lock()
 		s.cur = nil
@@ -1941,6 +1948,9 @@ func (r *mrecv) dropLocked() {
 // deliver hands one received DATA payload (c.buf[:n] at off) to reassembly,
 // waiting while the buffer it would go to is full. It owns c.
 func (m *mConn) deliver(s *msub, off uint64, c *mchunk, n int) {
+	if n > 0 {
+		m.l525Rx() // HS2_L525_TRACE
+	}
 	r := &m.r
 	r.mu.Lock()
 	for {
@@ -2331,6 +2341,11 @@ func (m *mConn) subGone(s *msub, cause error) {
 		return
 	}
 	if m.handshaking {
+		if m.l523RefusedLocked(s) { // HS2_L523_UPGFAST (l523_upgfast.go): the peer has no conn
+			m.mu.Unlock()
+			m.end(errL523UpgNoConn, false)
+			return
+		}
 		if m.upgSafeKeepLocked(s, lost, resent) { // HS2_B449J_UPGSAFE (mconn_b449j_upgsafe.go)
 			m.mu.Unlock()
 			return
@@ -2367,8 +2382,9 @@ func (m *mConn) subGone(s *msub, cause error) {
 			break
 		}
 		endErr, rst = errMConnLost, true
-		subLostResets.Add(1)                     // r68fix2 (mconn_sub_resend.go)
-		m.l480cLostLocked(s, "sub", cause, lost) // l480c HS2_L480C_DBG
+		subLostResets.Add(1)                       // r68fix2 (mconn_sub_resend.go)
+		m.l480cLostLocked(s, "sub", cause, lost)   // l480c HS2_L480C_DBG
+		m.l528FinRace = m.l528FinRaceLocked(cause) // l528: counter only (mconn_l528_rstflush.go)
 		subResendLog()
 	default:
 		if !m.peerFin && !m.closing {
@@ -2423,6 +2439,7 @@ func (m *mConn) end(err error, rst bool) {
 	m.ended, m.err = true, err
 	m.hedge4EndLocked(err, rst)    // b460
 	m.b461EndLocked(err, rst)      // b461: always-on baseline counter
+	m.l527EndLocked(err, rst)      // l527: RST ends by cause (mconn_l527_rstcause.go)
 	if m.iran && m.rscPhase == 1 { // er94: ended while waiting for the ACK
 		rescueStat.endWait.Add(1)
 		rtrace("%x iran ended waiting for the ACK after %v: %v", m.id, time.Since(m.rscT0).Round(time.Millisecond), err)
@@ -2442,6 +2459,7 @@ func (m *mConn) end(err error, rst bool) {
 		obs.mconnLiteOpen.Add(-1)
 	}
 	var closeNow []*msub
+	var rstKeep l528Keep // l528: RST-pending exit streams (mconn_l528_rstflush.go)
 	for _, s := range m.subs {
 		if s == m.raw1 && m.rawR.Load() {
 			// The raw reader still drains it (closed by Close or the
@@ -2462,6 +2480,9 @@ func (m *mConn) end(err error, rst bool) {
 		s.push(getChunk(mRecRst))
 		s.closeAfter = true
 		time.AfterFunc(mRSTWait, s.close)
+		if st := l528RstStream(s); st != nil {
+			rstKeep = append(rstKeep, st)
+		}
 	}
 	m.sendCond.Broadcast()
 	m.mu.Unlock()
@@ -2484,7 +2505,7 @@ func (m *mConn) end(err error, rst bool) {
 	r.cond.Broadcast()
 	r.mu.Unlock()
 	close(m.die)
-	m.b322Died() // HS2_B322_EXITNOWATCH (mconn_b322_exitwatch.go)
+	m.b322Died(rstKeep) // HS2_B322_EXITNOWATCH (mconn_b322_exitwatch.go)
 	m.rawEnded()
 	m.stripeEnded()
 	obs.mconnOpen.Add(-1)

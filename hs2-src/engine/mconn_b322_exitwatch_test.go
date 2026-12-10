@@ -84,6 +84,7 @@ func streamDead(s *smux.Stream) bool {
 // closes them) leave no traffic entry and the gauge back where it was; with
 // the key on every sub went through exactly one of the two paths.
 func TestB322ExitSubsBookkeeping(t *testing.T) {
+	l528Settle()
 	for _, on := range []bool{false, true} {
 		b322Key(t, on)
 		cs, ss := smuxPair(t)
@@ -176,6 +177,7 @@ func TestB322AbandonedSubClosedAtDie(t *testing.T) {
 // drive the gauge below its start).
 func TestB322AttachRacesEnd(t *testing.T) {
 	b322Key(t, true)
+	l528Settle() // l528: earlier tests' RST-pending exit subs fire within mRSTWait
 	for it := 0; it < 40; it++ {
 		cs, ss := smuxPair(t)
 		tr := newExitTraffic(nil)

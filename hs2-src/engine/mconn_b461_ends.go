@@ -27,6 +27,9 @@ var b461LogAt atomic.Int64
 // b461EndLocked (end, under m.mu).
 func (m *mConn) b461EndLocked(err error, rst bool) {
 	if !m.lite {
+		if rst || err == errMConnReset {
+			b461Log(time.Now()) // l527: heavy RST ends log too
+		}
 		return
 	}
 	b461Stat.ends.Add(1)
@@ -66,6 +69,9 @@ func b461Log(now time.Time) {
 		b461Stat.ends.Load(), b461Stat.errEnds.Load(), b461Stat.rstEnds.Load(), b461Stat.heavyErr.Load())
 	if s := b461ErrLine(); s != "" {
 		log.Printf("b461 enderr: %s", s)
+	}
+	if s := l527Line(); s != "" {
+		log.Printf("l527 rstcause: %s", s)
 	}
 }
 

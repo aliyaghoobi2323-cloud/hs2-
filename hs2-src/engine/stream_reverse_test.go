@@ -296,7 +296,7 @@ func TestReverseShrinkKeepsHeldConnection(t *testing.T) {
 		s := r.lm.Stats()
 		return s.Serving == 2 && s.Retiring == 4 && ok && row.retiring
 	})
-	r.waitFor("the 3 empty links close while the held one stays", 12*time.Second, func() bool {
+	r.waitFor("the 3 empty links close while the held one stays", 12*time.Second+retireSafeSlack(), func() bool {
 		s := r.lm.Stats()
 		return s.Links == 3 && s.Retiring == 1 && s.HeldBy == 1 && r.exitView().Links == 3
 	})
