@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p12 && chmod 755 /usr/local/bin/hs2-rel69r15p12
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p12 59d92c48
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p13 && chmod 755 /usr/local/bin/hs2-rel69r15p13
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p13 ca6bfba6
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,14 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p13** (no wire change, a mixed rel69r-rc15p12 / rel69r-rc15p13 pair is safe): **on**
+  `HS2_L546_DUPRATE` (sender side, both ends: a long dup window of a busy writer keeps dup off; rc15p12 lab 8 pairs:
+  heavy cuts 2 -> 0, Iran RSS ~+83 MB), `HS2_L557_DIVSKIP` (Iran: a CALLDIV widened avoid list that covers the whole
+  pool skips its doomed placement; same link chosen, 500-link pick 2-4x cheaper) and `HS2_L552_SRCSPREAD`=16 (Kharej
+  exit: dials to the local panel 127.0.0.1:port go out from 127.0.0.1..127.0.0.16 with IP_BIND_ADDRESS_NO_PORT;
+  storm connect() CPU 40 % -> 2 %; the panel sees up to 16 loopback source IPs, so leave it `=0` where the panel
+  limits IPs per user). `=0` on each restores rel69r-rc15p12. `HS2_L557_DUPIDX` and `HS2_L555_CAPDEFER` are not part
+  of this release. Simpler: run the rel69r-rc15p12a binary (Iran first, then Kharej);
 - **before rel69r-rc15p12** (l553/l554/l556, sender side, both ends): **on** `HS2_L543_HEAVYKEEP` (a heavy
   connection keeps its sent bytes in the rescue ring up to `HS2_L543_KEEP_MB`, global budget `HS2_L543_BUDGET_MB`),
   `HS2_L553_KEEPADAPT` (that ring grows up to `HS2_L553_KEEP_MAX_MB`=16 while under half the budget is spent) and
@@ -1577,10 +1585,13 @@ older behaviour.
 | `HS2_L542_SESSWAKE` (l542, rel69r-rc15p11) | **on** (`=0` off) | both | no wire change: a smux session error wakes each stream on its own channel, so `Stream.waitRead` no longer serialises on the session's shared channels; lab1 storm 3 vs 3: Iran lock wait 272-337 s -> 34-45 s, probe equal or better, CPU neutral; l545 16k connections: Iran lock 1494-2495 -> 442-598 s (with SKIPFAST) |
 | `HS2_SMUX_SENDBATCH` (lk179 / l548, rel69r-rc15p11) | **1** (`=0` off, `=<n>` bytes) | both | queued smux frames of a link go out in one write (no waiting); l548 lab1 16k connections 3 vs 3: write syscalls Iran -14 %, exit -24 %, steady probe p99 and p999 better, storm recovery p99 4.5-4.7 vs 4.9-5.8 s; 4k neutral |
 | `HS2_L537_IDLEHOLD`, `HS2_L549_LIVEOPEN`, `HS2_L537_LASTSUB` / `HS2_L540_LASTOPEN`, `HS2_L550_HSPOOL` (l537..l550, rel69r-rc15p11) | **on** (`=0` off) | Iran | heavy rescue: keep the last outside sub of a heavy connection alive and never leave a connection with 0 live subs (lab3 8 pairs: b449 stuck 146 -> 42, stuck-to-the-end 1 -> 0; probe, call and CPU equal) |
-| `HS2_L540_DUPPRIM`, `HS2_L546_DUPRATE`, `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` (l540..l550) | off (`=1` on) | see CHANGELOG | in the build, off by default; DUPPRIM moves the risk to a cut primary (l550) and stays off |
+| `HS2_L540_DUPPRIM`, `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` (l540..l550) | off (`=1` on) | see CHANGELOG | in the build, off by default; DUPPRIM moves the risk to a cut primary (l550) and stays off |
 | `HS2_L543_HEAVYKEEP` (l543 / l553, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | no wire change: a heavy connection's rescue ring keeps `HS2_L543_KEEP_MB` (6) of sent bytes, charged to a global budget (`HS2_L543_BUDGET_MB`); lab heavy cuts 6 -> 0 in two series, latency / CPU equal, Iran RSS ~+89 MB |
 | `HS2_L553_KEEPADAPT` (l553 / l554, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | needs HEAVYKEEP: the ring cap grows up to `HS2_L553_KEEP_MAX_MB` (16) while under half the global budget is spent; ring-cap kind (darkcall covered=false) 2 -> 0 in 9 pairs |
 | `HS2_L554_MOVEQ` (l554 / l556, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | a b449 hard move of a stuck primary gives its queued chunks to a fresh sub on another link (no reset, no SAFEMOVE hold when covered); r12B kind 5 -> 0 in 10 runs |
+| `HS2_L546_DUPRATE` (l546, rel69r-rc15p13) | **on** (`=0` off) | sender (both) | no wire change: a dup window that ends long counts as quiet (dup back on) only if the writer was really idle (its previous Write returned >= the heavy window before); a busy writer above the dup rate keeps dup off, so its chunks are not left on a single second sub; rc15p12 lab 8 pairs: heavy cuts 2 -> 0, latency / CPU equal, Iran RSS ~+83 MB; counter `held` |
+| `HS2_L557_DIVSKIP` (l557, rel69r-rc15p13) | **on** (`=0` off) | Iran | no wire change: `l517Pick` skips a CALLDIV placement whose widened avoid list (counted under the same lock) covers every link of the pool (it could only return "no link"), so the chosen link is the same; 500-link pick 1.01 -> 0.24 ms; `mem:` line ` · l557 divskip both N iran N` |
+| `HS2_L552_SRCSPREAD` (l552, rel69r-rc15p13) | **16** sources (`=0` off, `=1` = 16, `=N` 2-254) | Kharej (exit) | no wire change: a dial to a loopback IPv4 target (the panel on this server, 127.0.0.1:port) goes out from 127.0.0.1..127.0.0.N in turn, with IP_BIND_ADDRESS_NO_PORT (connect() picks the port by the 4-tuple); in a storm connect() no longer walks the ports held by ESTABLISHED / TIME_WAIT connections to the same target, and the cap per panel port becomes N x the ephemeral range; EADDRNOTAVAIL moves on to the next source; counter `obs_exit_spread`. Cost: the panel sees up to N source IPs (a per-user IP limit would count them); lab1 l552 16k storm with the production port range: connect 40 % -> 2 % of the exit's storm CPU, storm recovery p99 6.9 -> 2.5 s |
 | `HS2_L493_DUPHOLD`, `HS2_L493_JOINFRESH`, `HS2_L493_JOINTGT`, `HS2_L493_SLOWPRI`, `HS2_L493_RXSTALL`, `HS2_L493_XS`, `HS2_L493_XS_DARK`, `HS2_L493_HARD_MS`, `HS2_L497_FRESHPICK` (l493 / l497, lab) | off / 0 | both | experiments kept in the tree, not release settings (DUPHOLD + SAFEMOVE: burst p90 +652 ms; FRESHPICK rejected) |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |

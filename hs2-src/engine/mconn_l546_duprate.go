@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// l546 HS2_L546_DUPRATE (default off, sender side; no wire change): a dup
+// l546 HS2_L546_DUPRATE (default on since rc15p13, `=0` off; sender side; no wire change): a dup
 // window that ends long (w >= 2*mHeavyWindow) counts as "quiet" and turns
 // duplication back on. The window is closed only at the next Write
 // (noteWriteLocked), so a heavy writer whose Write stalled on backpressure
@@ -23,7 +23,7 @@ import (
 // (burst, think time, burst) still re-open dup exactly as before.
 var l546DupRate atomic.Bool
 
-func init() { l546DupRate.Store(envBoolDefault("HS2_L546_DUPRATE", false)) }
+func init() { l546DupRate.Store(envBoolDefault("HS2_L546_DUPRATE", true)) }
 
 var l546Stat struct {
 	held atomic.Uint64 // long dup windows of a busy writer that kept dup off

@@ -125,6 +125,7 @@ var obs struct {
 	udpDrops  atomic.Uint64
 
 	exitDials, exitNoAddr, exitRefused, exitTimeout, exitOther atomic.Uint64
+	exitSpread                                                 atomic.Uint64 // l552: dials from the HS2_L552_SRCSPREAD pool (exitspread.go)
 	exitRotated                                                atomic.Uint64 // dials that got through from another 127.0.0.x (exitdial.go)
 
 	// HS2_L3_DUP (l3_dup.go): packets sent over two links, second copies
@@ -211,6 +212,7 @@ type ObsSnap struct {
 
 	ExitDials, ExitNoAddr, ExitRefused, ExitTimeout, ExitOther   uint64
 	ExitRotated                                                  uint64
+	ExitSpread                                                   uint64
 	L3DupSent, L3DupDropped, L3DupSaved                          uint64
 	L3DupPathOther, L3DupPathSame, MConnPathOther, MConnPathSame uint64
 
@@ -239,7 +241,7 @@ func Observed() ObsSnap {
 		CtrlRTT: obs.ctrlRTT.snapshot(), OpenLat: obs.openLat.snapshot(), UDPQueued: obs.udpQueued.snapshot(),
 		OpenErr: obs.openErr.Load(), UDPDrops: obs.udpDrops.Load(),
 		ExitDials: obs.exitDials.Load(), ExitNoAddr: obs.exitNoAddr.Load(), ExitRefused: obs.exitRefused.Load(),
-		ExitTimeout: obs.exitTimeout.Load(), ExitOther: obs.exitOther.Load(), ExitRotated: obs.exitRotated.Load(),
+		ExitTimeout: obs.exitTimeout.Load(), ExitOther: obs.exitOther.Load(), ExitRotated: obs.exitRotated.Load(), ExitSpread: obs.exitSpread.Load(),
 		L3DupSent: obs.l3DupSent.Load(), L3DupDropped: obs.l3DupDropped.Load(), L3DupSaved: obs.l3DupSaved.Load(),
 		L3DupPathOther: obs.l3DupPathOther.Load(), L3DupPathSame: obs.l3DupPathSame.Load(),
 		MConnPathOther: obs.mconnPathOther.Load(), MConnPathSame: obs.mconnPathSame.Load(),
@@ -269,7 +271,7 @@ func (s ObsSnap) Sub(old ObsSnap) ObsSnap {
 		CtrlRTT: s.CtrlRTT.Sub(old.CtrlRTT), OpenLat: s.OpenLat.Sub(old.OpenLat), UDPQueued: s.UDPQueued.Sub(old.UDPQueued),
 		OpenErr: s.OpenErr - old.OpenErr, UDPDrops: s.UDPDrops - old.UDPDrops,
 		ExitDials: s.ExitDials - old.ExitDials, ExitNoAddr: s.ExitNoAddr - old.ExitNoAddr, ExitRefused: s.ExitRefused - old.ExitRefused,
-		ExitTimeout: s.ExitTimeout - old.ExitTimeout, ExitOther: s.ExitOther - old.ExitOther, ExitRotated: s.ExitRotated - old.ExitRotated,
+		ExitTimeout: s.ExitTimeout - old.ExitTimeout, ExitOther: s.ExitOther - old.ExitOther, ExitRotated: s.ExitRotated - old.ExitRotated, ExitSpread: s.ExitSpread - old.ExitSpread,
 		L3DupSent: s.L3DupSent - old.L3DupSent, L3DupDropped: s.L3DupDropped - old.L3DupDropped, L3DupSaved: s.L3DupSaved - old.L3DupSaved,
 		L3DupPathOther: s.L3DupPathOther - old.L3DupPathOther, L3DupPathSame: s.L3DupPathSame - old.L3DupPathSame,
 		MConnPathOther: s.MConnPathOther - old.MConnPathOther, MConnPathSame: s.MConnPathSame - old.MConnPathSame,

@@ -49,6 +49,9 @@ func dialExitTCP(target string) (net.Conn, error) {
 }
 
 func dialExitTCPWith(target string, rotate bool) (net.Conn, error) {
+	if exitSpreadN > 0 && loopback4(target) {
+		return dialExitSpread(target, exitSpreadN) // l552 (exitspread.go)
+	}
 	c, err := net.DialTimeout("tcp", target, exitDialTimeout)
 	if err == nil || !rotate || !errors.Is(err, syscall.EADDRNOTAVAIL) || !loopback4(target) {
 		noteExitDial(err)

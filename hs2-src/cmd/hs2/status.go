@@ -242,6 +242,7 @@ type liveStatus struct {
 	ObsExitRefused     uint64  `json:"obs_exit_refused,omitempty"`
 	ObsExitTimeout     uint64  `json:"obs_exit_timeout,omitempty"`
 	ObsExitOther       uint64  `json:"obs_exit_other,omitempty"`
+	ObsExitSpread      uint64  `json:"obs_exit_spread,omitempty"`    // since start: dials from the HS2_L552_SRCSPREAD source pool
 	ObsExitRotated     uint64  `json:"obs_exit_rotated,omitempty"`   // since start: dials that needed another 127.0.0.x (HS2_EXIT_SRC_ROTATE)
 	ObsL3DupSent       uint64  `json:"obs_l3_dup_sent,omitempty"`    // last minute: TUN packets sent over two links (HS2_L3_DUP)
 	ObsL3DupDropped    uint64  `json:"obs_l3_dup_dropped,omitempty"` // last minute: second copies dropped
@@ -551,6 +552,7 @@ func (w *obsWindow) fill(ls *liveStatus, now engine.ObsSnap) {
 	ls.ObsExitDials = d.ExitDials
 	ls.ObsExitNoAddr, ls.ObsExitRefused, ls.ObsExitTimeout, ls.ObsExitOther = now.ExitNoAddr, now.ExitRefused, now.ExitTimeout, now.ExitOther
 	ls.ObsExitRotated = now.ExitRotated
+	ls.ObsExitSpread = now.ExitSpread
 	ls.ObsL3DupSent, ls.ObsL3DupDropped, ls.ObsL3DupSaved = d.L3DupSent, d.L3DupDropped, d.L3DupSaved
 	ls.ObsL3DupPathOther, ls.ObsL3DupPathSame = d.L3DupPathOther, d.L3DupPathSame
 	ls.ObsMConnPathOther, ls.ObsMConnPathSame = d.MConnPathOther, d.MConnPathSame

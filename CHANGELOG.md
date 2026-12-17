@@ -22,6 +22,38 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p13 — GitHub release 2026-12-17: rel69r-rc15p12 + dup-rate gate on (l546) + CALLDIV doomed-placement skip (l557) + exit source spread over 16 loopback addresses (l552) + l513 crash fix
+
+Source = branch rel69r-rc15p13 (HEAD `7e0626b9`). Since rel69r-rc15p12 `2247b4f9`: `c08428ea` (`HS2_L546_DUPRATE`
+on; `HS2_L557_DIVSKIP` from l557 `57fd8708`; `HS2_L552_SRCSPREAD`=16 from l552 `23cc1735`: `exitspread*.go`,
+`exitdial.go`, `observe.go`, `status.go` for `obs_exit_spread`; tests; README) + `1fdf2bb1` (= rel69r-rc15p12a
+`1b103a14`: l513 fix). The other commits add only lab notes. 14 files under `hs2-src` (5 new, 9 changed).
+`HS2_L557_DUPIDX` and `HS2_L555_CAPDEFER` are not part of this release. No wire change: no new record type, header
+or capability bit; rc15p12/rc15p13 were run mixed both ways in the lab (ZDU, 143 links start to end, no failed
+call, no heavy reset, no panic). envdef unchanged; the new keys are read by the engine.
+
+**Crash fix (l513).** The l513 upgrade-diagnostics burst line printed the link key (an `any` holding a link pointer)
+with `%v`, which walks the link struct and its maps while other goroutines write them. During a wave of sub deaths
+this ended in `fatal error: concurrent map iteration and map write` (production Iran, 2026-12-17 16:55 UTC). The
+line now prints the key with `%p` (`engine/l513_upgdiag.go`); only the format of one log line changed. The same fix
+shipped first as rel69r-rc15p12a.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l546 **DUPRATE** on: a long dup window of a busy writer keeps dup off (rc15p12 lab 8 pairs: heavy cuts 2 -> 0, Iran RSS ~+83 MB) | `HS2_L546_DUPRATE` (on) | sender (both) | `=0` |
+| l557 **DIVSKIP**: skip a CALLDIV placement whose widened avoid list covers the whole pool (same link chosen; 500-link pick 1.01 -> 0.24 ms) | `HS2_L557_DIVSKIP` (on) | Iran | `=0` |
+| l552 **SRCSPREAD**: dials to the local panel (loopback IPv4) go out from 127.0.0.1..127.0.0.N with IP_BIND_ADDRESS_NO_PORT (storm connect() CPU 40 % -> 2 %, storm recovery p99 6.9 -> 2.5 s); the panel sees up to N source IPs | `HS2_L552_SRCSPREAD` (16; `=1` = 16, `=N` 2-254) | Kharej (exit) | `=0` |
+| l513 burst line prints the link key with `%p` (crash fix) | — | both | — |
+| in the build, off: `HS2_L540_DUPPRIM` (stays off), `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` | off | — | default |
+
+Upgrade order: Kharej first (with ZDU), then Iran; roll back Iran first (mixed pairs are safe). With a panel that
+limits IPs per user, set `HS2_L552_SRCSPREAD=0` on Kharej.
+
+Installer: unchanged (`hs2-src/install` has no change between `2247b4f9` and `7e0626b9`); `install.sh` and
+`install.sh.sha256` (`3e0db8b7…`) as in rel69r-rc15p12.
+
+Binary sha256 `ca6bfba62c5cbf2e262ad59f4f483025d06f8777ebf1db7d73ded43bd71892a7` (`[build rel69r-rc15p13]`, the exact production bytes on all four services since 2026-12-17 18:14 UTC; go1.27.3, cgo, dynamically linked against glibc like rel69r-rc15p6..rc15p12). A rebuild from the release commit differs only in the Go build ID and the GNU build-id note (58 bytes; the published source has redacted comments in package main), see `RELEASE-rel69r15p13.md`. Lab results and rollback: `RELEASE-rel69r15p13.md`.
+
 ## rel69r-rc15p12 — GitHub release 2026-12-17: rel69r-rc15p9 + lite fast path and exit slow-hedge cut on (rc15p9a) + link ceiling 500 with a map-indexed avoid list, spare cap and TTFB counter (rc15p10) + lock-free skip pick, per-stream session wake, smux send batching and heavy last-sub rescue (rc15p11) + heavy rescue ring, adaptive ring cap and queued-chunk move (rc15p12)
 
 Source = branch rel69r-rc15p12: code `a9cf9228` (HEAD `2247b4f9` adds only lab notes). Since rel69r-rc15p9 `3b96ab5a`:

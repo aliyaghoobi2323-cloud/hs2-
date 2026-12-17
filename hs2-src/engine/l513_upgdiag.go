@@ -62,7 +62,7 @@ func (m *mConn) l513DeathLocked(s *msub, kept bool, why string) {
 	}
 	if n == l513BurstN {
 		l513Stat.bursts.Add(1)
-		log.Printf("l513 upgdiag burst: %d+ handshake sub deaths within 1 s (now %x iran=%v sub %d link %v kept=%v %s)", l513BurstN, m.id&0xffffff, m.iran, s.idx, s.key, kept, why)
+		log.Printf("l513 upgdiag burst: %d+ handshake sub deaths within 1 s (now %x iran=%v sub %d link %p kept=%v %s)", l513BurstN, m.id&0xffffff, m.iran, s.idx, s.key, kept, why)
 	}
 	if kept {
 		return

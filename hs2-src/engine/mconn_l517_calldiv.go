@@ -89,6 +89,13 @@ func pathPeer(p string) string {
 // l517WidenLocked (m.mu held): avoid plus every link that shares the Iran
 // IP (and, both, the Kharej IP) of a live sub in mk. nil: no path known.
 func (m *LinkManager) l517WidenLocked(avoid []any, mk *l517DivMark, both bool) []any {
+	out, _ := m.l517WidenNLocked(avoid, mk, both)
+	return out
+}
+
+// l517WidenNLocked is l517WidenLocked, also returning how many links it
+// added (l557: all of m.links added means the list covers the pool).
+func (m *LinkManager) l517WidenNLocked(avoid []any, mk *l517DivMark, both bool) ([]any, int) {
 	ir, kh := map[string]bool{}, map[string]bool{}
 	for _, ml := range m.links {
 		path := mlPath(ml)
@@ -101,9 +108,10 @@ func (m *LinkManager) l517WidenLocked(avoid []any, mk *l517DivMark, both bool) [
 		}
 	}
 	if len(ir) == 0 {
-		return nil
+		return nil, 0
 	}
 	out := append(make([]any, 0, len(avoid)+len(m.links)), avoid...)
+	n := 0
 	for _, ml := range m.links {
 		path := mlPath(ml)
 		if path == "" {
@@ -111,29 +119,40 @@ func (m *LinkManager) l517WidenLocked(avoid []any, mk *l517DivMark, both bool) [
 		}
 		if ir[pathHost(path)] || both && kh[pathPeer(path)] {
 			out = append(out, avoidKey(ml.link))
+			n++
 		}
 	}
-	return out
+	return out, n
 }
 
 // l517Pick (pickPlaneCallSkip): the diverse picks first, then pick(avoid).
 func (m *LinkManager) l517Pick(avoid []any, mk *l517DivMark, pick func([]any) (Link, func(), bool)) (Link, func(), bool) {
 	m.mu.Lock()
-	wb := m.l517WidenLocked(avoid, mk, true)
+	wb, nb := m.l517WidenNLocked(avoid, mk, true)
 	var wi []any
+	skipB, skipI := false, false
 	if wb != nil {
-		wi = m.l517WidenLocked(avoid, mk, false)
+		var ni int
+		wi, ni = m.l517WidenNLocked(avoid, mk, false)
+		if l557DivSkip.Load() { // l557 HS2_L557_DIVSKIP (mconn_l557_divskip.go)
+			// every link added (each at most once): the list covers the pool
+			skipB, skipI = nb == len(m.links), ni == len(m.links)
+		}
 	}
 	m.mu.Unlock()
 	if wb == nil {
 		l517Stat.none.Add(1)
 		return pick(avoid)
 	}
-	if l, rel, ok := pick(wb); ok {
+	if skipB {
+		l557Stat.both.Add(1)
+	} else if l, rel, ok := pick(wb); ok {
 		l517Stat.both.Add(1)
 		return l, rel, true
 	}
-	if l, rel, ok := pick(wi); ok {
+	if skipI {
+		l557Stat.iran.Add(1)
+	} else if l, rel, ok := pick(wi); ok {
 		l517Stat.iran.Add(1)
 		return l, rel, true
 	}
