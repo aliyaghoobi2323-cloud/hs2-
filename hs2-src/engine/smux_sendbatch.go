@@ -7,7 +7,7 @@ import (
 	"github.com/xtaci/smux"
 )
 
-// HS2_SMUX_SENDBATCH (lk179, off by default): a link's smux session writes
+// HS2_SMUX_SENDBATCH (lk179; on by default since rc15p11, "=0" off): a link's smux session writes
 // the frames already queued for it with one conn write (smux
 // Config.SendBatch, third_party/smux/sendbatch.go) instead of one write and
 // two goroutine hand-offs per frame. Same frames, same order on the wire; one

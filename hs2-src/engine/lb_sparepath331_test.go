@@ -258,6 +258,7 @@ func TestB331SparePathNoStorm(t *testing.T) {
 
 // The pool: a spare past fillLimit, bounded by max_links and 2·target+8.
 func TestB331AddSparePast(t *testing.T) {
+	setL522SpareCap(t, false) // the b331 past-cap mechanism itself; HS2_L522_SPARECAP (default on since rc15p10) is TestL522SpareCap
 	old := lbFillPct
 	lbFillPct = 25
 	t.Cleanup(func() { lbFillPct = old })

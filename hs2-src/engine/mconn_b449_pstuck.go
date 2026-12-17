@@ -165,7 +165,9 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 		}
 		return b449Poll, nil, nil
 	}
-	if m.l493SafeHoldLocked(p, stuck, keep) { // l493 HS2_L493_SAFEMOVE (mconn_l493_safemove.go)
+	if !keep && stuck < l493SafeMoveMx && l493SafeMove && m.l554CoverLocked(p) { // l554 MOVEQ: a covered move loses nothing: not held
+		l554Stat.noHold.Add(1)
+	} else if m.l493SafeHoldLocked(p, stuck, keep) { // l493 HS2_L493_SAFEMOVE (mconn_l493_safemove.go)
 		return b449Poll, nil, nil
 	}
 	return m.b449MoveLocked(p, alt, stuck, keep)
@@ -173,6 +175,12 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 
 // b449MoveLocked (under m.mu): end the stuck primary p; alt takes over.
 func (m *mConn) b449MoveLocked(p, alt *msub, stuck time.Duration, keep bool) (time.Duration, *msub, *msub) {
+	if !keep && m.l554MoveLocked(p, alt) { // l554 HS2_L554_MOVEQ (l554_moveq.go): alt took a copy of p's chunks, p stays
+		m.b449P, m.b449NoTgt, m.b449Bp, m.l493SlowP = nil, false, false, nil
+		b449Stat.moves.Add(1)
+		m.tr.ev("b449: primary sub %d stuck %v (keep=false): l554 moveq to a fresh sub, sub %d stays", p.idx, stuck.Round(time.Millisecond), p.idx)
+		return b449Poll, nil, nil
+	}
 	p.b449Kill = true
 	if m.b449NoTgt {
 		ms := uint64(stuck / time.Millisecond)

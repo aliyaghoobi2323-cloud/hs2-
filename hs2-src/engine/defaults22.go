@@ -23,6 +23,19 @@ func envDefault(k string) string { return envdef.Get(k) }
 
 func envOn(k string) bool { return envDefault(k) == "1" }
 
+// smuxSendBatchEnv: HS2_SMUX_SENDBATCH, "1" (on, default batch) when the key
+// is not in the environment — rc15p11 default after l548 (lab1 16k conns:
+// write syscalls Iran -14 %, exit -24 %, probe p99/p999 better). "=0" off.
+func smuxSendBatchEnv() string {
+	if _, set := os.LookupEnv("HS2_SMUX_SENDBATCH"); !set {
+		if v := envDefault("HS2_SMUX_SENDBATCH"); v != "" {
+			return v
+		}
+		return "1"
+	}
+	return envDefault("HS2_SMUX_SENDBATCH")
+}
+
 func init() { loadEnvKeys() }
 
 // loadEnvKeys (re)reads every key of the default table with each key's own
@@ -83,7 +96,7 @@ func loadEnvKeys() {
 	stripeQWin = msFromEnv(envDefault("HS2_MCONN_STRIPE_QWIN_MS"), 0)
 	smuxAutoWin = autoWinFromEnv(envDefault)
 	smuxSmallFirst = smallFirstFromEnv(envDefault("HS2_SMUX_SMALL_FIRST")) // lat58 (smux_smallfirst.go)
-	smuxSendBatch = sendBatchFromEnv(envDefault("HS2_SMUX_SENDBATCH"))     // lk179 (smux_sendbatch.go)
+	smuxSendBatch = sendBatchFromEnv(smuxSendBatchEnv())                   // lk179 (smux_sendbatch.go); rc15p11 (l548): on unless set
 	stripeAWSolo = envOn("HS2_STRIPE_AW_SOLO")
 	stripeAWHeavy = stripeAWHeavyFromEnv(envDefault("HS2_STRIPE_AW_HEAVY"))
 	stripeHeavyFloor = stripeHeavyFloorFromEnv(envDefault("HS2_STRIPE_HEAVY_FLOOR_MB"))                  // dl76 (smux_autowin.go)

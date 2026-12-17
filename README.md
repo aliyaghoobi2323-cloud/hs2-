@@ -28,7 +28,7 @@ summary. See [Managing](#managing).
 
 The number of parallel TLS links is not fixed. A dedicated controller (the
 *autopilot*) sizes the pool continuously between **2 links and a ceiling sized
-to the server** (32 on a small box, up to 300 on a big one — see *The
+to the server** (32 on a small box, up to 500 on a big one — see *The
 ceiling* below) — up when traffic needs more, and **back down when it does
 not**:
 
@@ -126,7 +126,7 @@ has three forms:
 
 | `max_links` | meaning |
 |-------------|---------|
-| `0` — **auto** (new installs) | follows **this server's hardware**, re-derived at every start: one link per 48 MB of RAM, at most **300**, never below the old profile value (**32** under ~1.5 GB RAM, **48** medium, **64** high). A single-core server keeps its profile value; 2–3 cores allow at most 128. A 16 GB / 4-core server gets 300, a 2 GB / 2-core one 48. A server resized up or down gets the matching ceiling on its next start, with nobody editing the config. |
+| `0` — **auto** (new installs) | follows **this server's hardware**, re-derived at every start: one link per 32 MB of RAM (worst-case link buffers <= 3/8 of RAM), at most **500** (l531; was 48 MB / 300), never below the old profile value (**32** under ~1.5 GB RAM, **48** medium, **64** high). A single-core server keeps its profile value; 2–3 cores allow at most 128. A 16 GB / 4-core server gets 500, a 2 GB / 2-core one 64. A server resized up or down gets the matching ceiling on its next start, with nobody editing the config. |
 | a number | fixed by you; never changed automatically |
 | absent | the historical fixed **32** — a config written before auto existed behaves exactly as before after upgrading |
 
@@ -167,7 +167,7 @@ ceilings over the tunnel itself, so `hs2 status` on **either** server shows the
 exact effective number and which side sets it, e.g.:
 
 ```
-ceiling: 64 links — limited by the Kharej server (reverse: the lower of the two applies); this server: 300 (auto — 16.6 GB RAM, 20 cores: one link per 48 MB of RAM, at most 300), the Kharej server: 64
+ceiling: 64 links — limited by the Kharej server (reverse: the lower of the two applies); this server: 500 (auto — 16.6 GB RAM, 20 cores: one link per 32 MB of RAM, at most 500), the Kharej server: 64
 ```
 
 If the other server still runs an older hs2, the line says its ceiling is not
@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p9 && chmod 755 /usr/local/bin/hs2-rel69r15p9
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p9 3ec136be
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p12 && chmod 755 /usr/local/bin/hs2-rel69r15p12
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p12 59d92c48
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,31 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p12** (l553/l554/l556, sender side, both ends): **on** `HS2_L543_HEAVYKEEP` (a heavy
+  connection keeps its sent bytes in the rescue ring up to `HS2_L543_KEEP_MB`, global budget `HS2_L543_BUDGET_MB`),
+  `HS2_L553_KEEPADAPT` (that ring grows up to `HS2_L553_KEEP_MAX_MB`=16 while under half the budget is spent) and
+  `HS2_L554_MOVEQ` (a stuck primary's queued chunks are copied to a fresh sub on another link instead of a reset);
+  no wire change, a mixed rel69r-rc15p11 / rel69r-rc15p12 pair is safe; `=0` on each restores rel69r-rc15p11. Lab:
+  heavy cuts 6 -> 0 (HEAVYKEEP), ring-cap kind 2 -> 0 (KEEPADAPT), r12B kind 5 -> 0 (MOVEQ); latency and CPU equal,
+  Iran RSS ~+89 MB (bounded). `HS2_L546_DUPRATE` stays off. Simpler: run the rel69r-rc15p9 binary (sha256
+  3ec136be…; Iran first, then Kharej);
+- **before rel69r-rc15p11** (l539/l542/l548 and the heavy-rescue keys of l537..l550): **on** `HS2_L539_SKIPFAST`
+  (Iran), `HS2_L542_SESSWAKE` (both) and `HS2_SMUX_SENDBATCH=1` (both); Iran: **on** `HS2_L537_IDLEHOLD`,
+  `HS2_L549_LIVEOPEN`, `HS2_L537_LASTSUB` with `HS2_L540_LASTOPEN`, `HS2_L550_HSPOOL` (keep the last outside sub of
+  a heavy connection alive and never leave a connection with 0 live subs); `HS2_L540_DUPPRIM`, `HS2_L546_DUPRATE`,
+  `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` are in the build and stay off. No wire change, a mixed
+  rel69r-rc15p10 / rel69r-rc15p11 pair is safe; `=0` on each restores rel69r-rc15p10;
+- **before rel69r-rc15p10** (l534/l531/l532/l536): **on** `HS2_L522_SPARECAP` with `HS2_L522_SPARECAP_PCT=25`
+  (Kharej; `=0` off restores rel69r-rc15p9): the b331 sparepath spare is not dialed past the slot cap while the pool
+  is more than 25 % above the edge's target; `HS2_L523_UPGFAST` stays off; **on** `HS2_L532_TTFB` (Iran, log only,
+  no wire change; `=0` off): one `l532 ttfb` line a minute with light-user time-to-first-byte histograms;
+  `max_links: 0` (auto) ceiling raised (l531): one link per 32 MB of RAM, at most 500 (rel69r-rc15p9: 48 MB, at
+  most 300) — set `max_links` to a number to keep the old ceiling; **on** `HS2_L536_AVOIDSET` (both ends, no wire
+  change; `=0` off): a link pick's avoid list with >= 16 entries is indexed in a map once per pick (same pick
+  result) — after a connection storm with 500 links the linear scan made picks ~quadratic (Iran: 21 s pick queue,
+  light probe p99 941 ms; with the set 175 ms);
+- **before rel69r-rc15p9a** (part of rel69r-rc15p10): **on** `HS2_L526_LITEFAST` (Iran) and `HS2_L529_SLOWH8`
+  (Kharej), both off in rel69r-rc15p9; `=0` on each restores rel69r-rc15p9;
 - **before rel69r-rc15p9** (RST flush at the exit, shorter exit hedge wait, a bound on the safe-retire hold, plus
   new counters / log lines and keys that ship off): **on** by default `HS2_L528_RSTFLUSH` (Kharej; `=0` off: the
   rel69r-rc15p8 end-of-connection sweep), `HS2_LITE_HEDGE8_MS=8` (Kharej; was 20; `Environment=HS2_LITE_HEDGE8_MS=20`
@@ -1415,7 +1440,7 @@ purpose: `HS2_MCONN_STRIPE_JUMP_MS` (no proven gain). `HS2_QUEUE_CTL_UP` was
 opt-in until rel69a (rel58v measured echo p99 +10 ms without _KEEP); rel69a
 turns it on together with `_FAST` and `_KEEP` (CHANGELOG rel69a). Opt-in keys, off unless set
 (see CHANGELOG): `HS2_LB_UPLOSS` (Iran; judge of upload-only loss). Off unless set
-since rel68: `HS2_MCONN_RESCUE_RST` (rr166), `HS2_SMUX_SENDBATCH` (lk179),
+since rel68: `HS2_MCONN_RESCUE_RST` (rr166) (`HS2_SMUX_SENDBATCH`, lk179, is on in code since rc15p11),
 `HS2_MCONN_STRIPE_DL_SHARE` / `_HEADROOM` (dl18x); since rel68b:
 `HS2_MCONN_STRIPE_UPGATE_HYST` (ul197), `HS2_MCONN_DARKCALL_TRACE` (cs194). The lab
 key `HS2_MCONN_RESCUE_AGAIN` is not in this build.
@@ -1540,12 +1565,22 @@ older behaviour.
 | `HS2_L513_UPGDIAG` (l513, rel69r-rc15p8) | on (`=0` off) | both | log / counters only: why a handshake sub's death was refused, the kept handshake time, burst seconds (>= 3 deaths in 1 s per link key); new names in the `b449j_upgsafe` status block. Log: `l513 upgdiag ..` (bounded) |
 | `HS2_L528_RSTFLUSH` (l528, rel69r-rc15p9) | on (`=0` off) | Kharej (exit) | an exit connection ended with an RST (destination reset, lost copy, gap) no longer has its RST-pending subs closed by the end-of-connection sweep (b322Died) before their writer sends the RST record; they close after it (at most 1 s). rel69r-rc15p8 lost that race about half the time and Iran logged a destination reset as `every sub died`. No wire change (works with an rel69r-rc15p8 Iran). Log: `rstkeep=N` on the `b322:` mem line. Lab (destination resetting ~20 connections/s): Iran `every sub died` 690 -> 0, `reset by peer` 493 -> 1178; user outcome unchanged (100 % reset). l528 also files the exit's `tun_lost` from a sub EOF after both FINs (Iran already ended clean) as `tun_finrace` in the `l527 rstcause` line (counter only) |
 | `HS2_L508_RETIRESAFE_MAX_MS` (l530, rel69r-rc15p9) | 30000 (`=0` no bound) | both | bounds the RETIRESAFE "inflight" hold: an empty link whose socket keeps unsent / unacknowledged bytes (stuck-but-alive or very lossy path; only keepalive / control bytes are left) is closed anyway once it has been empty this long, so a retire can never be held forever; counted as `capped=` on the `l508g retiresafe` / `l508h retiresafe pool` lines |
-| `HS2_L526_LITEFAST` (l526, rel69r-rc15p9) | off (`=1` on) | Iran (edge) | a light connection's first sub moves from a clearly slower path (HEDGEFAST's test: > 25 % and 20 ms) to the fastest path, up to a share of new connections min(0.75, 2x that path's link share); equal paths: no move. Log: `l526 litefast`. Lab (unequal paths): calls mean 107 -> 77 ms, probe mean -6 ms, but probe p99 +5..+7 ms, so it ships off |
-| `HS2_L529_SLOWH8`, `HS2_L529_SLOWH8_MS` (l529, rel69r-rc15p9) | off (`=1` on) / 2 | Kharej (exit) | HEDGE8's wait for a hedge sub on a clearly slow path (another path's median min_rtt lower by > 20 ms and 25 %) is cut to `HS2_L529_SLOWH8_MS`: with LITEFAST the first sub rides the fast path, and when it has not arrived by the time the slow hedge does, its request was lost. Log: `l529 slowh8` |
+| `HS2_L526_LITEFAST` (l526, rel69r-rc15p9) | on since rel69r-rc15p9a (`=0` off) | Iran (edge) | a light connection's first sub moves from a clearly slower path (HEDGEFAST's test: > 25 % and 20 ms) to the fastest path, up to a share of new connections min(0.75, 2x that path's link share); equal paths: no move. Log: `l526 litefast`. Lab (unequal paths): calls mean 107 -> 77 ms, probe mean -6 ms, but probe p99 +5..+7 ms, so it ships off |
+| `HS2_L529_SLOWH8`, `HS2_L529_SLOWH8_MS` (l529, rel69r-rc15p9) | on since rel69r-rc15p9a (`=0` off) / 2 | Kharej (exit) | HEDGE8's wait for a hedge sub on a clearly slow path (another path's median min_rtt lower by > 20 ms and 25 %) is cut to `HS2_L529_SLOWH8_MS`: with LITEFAST the first sub rides the fast path, and when it has not arrived by the time the slow hedge does, its request was lost. Log: `l529 slowh8` |
 | `HS2_L525_TRACE`, `HS2_L525_TRACE_PORT` (l525, lab) | off (`=1` on) / 2090 | both | lab only: wall-clock time of each stage of the first request / response (accept, first sub, write, hedge8 wait, receive) for the connections of one user port, one log line per side; no behaviour change; leave off in production |
-| `HS2_L522_SPARECAP`, `HS2_L522_SPARECAP_PCT` (l522, rel69r-rc15p9) | off (`=1` on) / 0 (0..100) | Kharej (exit) | the b331 sparepath spare (`addSparePast`, past the slot cap) is not dialed while the pool's slots (live + links the edge holds retiring + pending) are above the edge's target (+ `HS2_L522_SPARECAP_PCT` percent). Counter: `l522 sparecap pct N refused N` on the darkcall line; the always-on nocand census adds ` · l522 nocand alone .. sameip ..` to the same line |
+| `HS2_L522_SPARECAP`, `HS2_L522_SPARECAP_PCT` (l522, rel69r-rc15p9) | **on** since rel69r-rc15p10 (l534; `=0` off) / 25 since rel69r-rc15p10 (0..100; was 0) | Kharej (exit) | the b331 sparepath spare (`addSparePast`, past the slot cap) is not dialed while the pool's slots (live + links the edge holds retiring + pending) are above the edge's target (+ `HS2_L522_SPARECAP_PCT` percent). Counter: `l522 sparecap pct N refused N` on the darkcall line; the always-on nocand census adds ` · l522 nocand alone .. sameip ..` to the same line |
 | `HS2_L523_V6LOG` (l523, rel69r-rc15p9) | on (`=0` off) | both (LB only) | log / status only: status block `v6share` (per Iran address and per family: configured `target_pct` vs actual `users_pct` / `links_pct` / edge `new_pct`) and a line `l523 v6share (HS2_L508_V6SHARE on=...)` at most every 60 s, only when the rounded figures change. The `mem:` line also carries ` · l517 div marks/both/iran/fall/none` and the status file `l517_calldiv` (HS2_L517_CALLDIV totals) always while that key is on |
 | `HS2_L523_UPGFAST` (l523, rel69r-rc15p9) | off (`=1` on) | Iran (edge; no wire change) | a raw-upgrade handshake sub that the exit FINs with nothing sent while its link lives (the exit's attach of a join to an ending / closing connection) ends the connection at once with `mconn: upgsafe: peer has no conn` instead of up to 3 more UPGRADE tries; such deaths are counted (`b449j_upgsafe` `l523_seen`, with the key `l523_noconn`) and logged (`l523 upgfast ...`, at most 1/s) with the key off too |
+| `HS2_L532_TTFB`, `HS2_L532_PORT` (l532, rel69r-rc15p10) | on (`=0` off) / 0 (every port) | Iran | log only, no wire change: per user connection the time from the accept to its first response byte, in lock-free log histograms; one line a minute `l532 ttfb 60s n=N \| full p50/p90/p99/p999/max \| req (first Write -> first byte) \| open (accept -> first sub) \| v4 / v6 / first / hedge / capw: n and p50/p90/p99 \| heavy N` (ms); `HS2_L532_PORT` (lab) counts one forward port only |
+| `HS2_L536_AVOIDSET` (l536, rel69r-rc15p10) | on (`=0` off) | both | no wire change: a link pick's avoid / skip list with >= 16 entries is indexed in a map once per pick (same `==` semantics, same result); shorter lists keep the plain scan; l536 lab1 storm (4000 light connections reopened within 1 s, 500 links): pick queue 21 s -> 69 ms, light probe p99 941 -> 175 ms |
+| `HS2_L539_SKIPFAST` (l539, rel69r-rc15p11) | **on** (`=0` off) | Iran | no wire change: `pickSkip` (l480 FIRSTPICK, l499 WAITSKIP, b449h OPENSKIP) runs the same scan under the pool's read lock with the fast path's CAS placement (as `HS2_LM_FASTPICK`; lost races fall back to the write lock); `l480SilentLinks` indexes its skip list; status line `l539: fast= retry= fallback=` |
+| `HS2_L542_SESSWAKE` (l542, rel69r-rc15p11) | **on** (`=0` off) | both | no wire change: a smux session error wakes each stream on its own channel, so `Stream.waitRead` no longer serialises on the session's shared channels; lab1 storm 3 vs 3: Iran lock wait 272-337 s -> 34-45 s, probe equal or better, CPU neutral; l545 16k connections: Iran lock 1494-2495 -> 442-598 s (with SKIPFAST) |
+| `HS2_SMUX_SENDBATCH` (lk179 / l548, rel69r-rc15p11) | **1** (`=0` off, `=<n>` bytes) | both | queued smux frames of a link go out in one write (no waiting); l548 lab1 16k connections 3 vs 3: write syscalls Iran -14 %, exit -24 %, steady probe p99 and p999 better, storm recovery p99 4.5-4.7 vs 4.9-5.8 s; 4k neutral |
+| `HS2_L537_IDLEHOLD`, `HS2_L549_LIVEOPEN`, `HS2_L537_LASTSUB` / `HS2_L540_LASTOPEN`, `HS2_L550_HSPOOL` (l537..l550, rel69r-rc15p11) | **on** (`=0` off) | Iran | heavy rescue: keep the last outside sub of a heavy connection alive and never leave a connection with 0 live subs (lab3 8 pairs: b449 stuck 146 -> 42, stuck-to-the-end 1 -> 0; probe, call and CPU equal) |
+| `HS2_L540_DUPPRIM`, `HS2_L546_DUPRATE`, `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` (l540..l550) | off (`=1` on) | see CHANGELOG | in the build, off by default; DUPPRIM moves the risk to a cut primary (l550) and stays off |
+| `HS2_L543_HEAVYKEEP` (l543 / l553, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | no wire change: a heavy connection's rescue ring keeps `HS2_L543_KEEP_MB` (6) of sent bytes, charged to a global budget (`HS2_L543_BUDGET_MB`); lab heavy cuts 6 -> 0 in two series, latency / CPU equal, Iran RSS ~+89 MB |
+| `HS2_L553_KEEPADAPT` (l553 / l554, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | needs HEAVYKEEP: the ring cap grows up to `HS2_L553_KEEP_MAX_MB` (16) while under half the global budget is spent; ring-cap kind (darkcall covered=false) 2 -> 0 in 9 pairs |
+| `HS2_L554_MOVEQ` (l554 / l556, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | a b449 hard move of a stuck primary gives its queued chunks to a fresh sub on another link (no reset, no SAFEMOVE hold when covered); r12B kind 5 -> 0 in 10 runs |
 | `HS2_L493_DUPHOLD`, `HS2_L493_JOINFRESH`, `HS2_L493_JOINTGT`, `HS2_L493_SLOWPRI`, `HS2_L493_RXSTALL`, `HS2_L493_XS`, `HS2_L493_XS_DARK`, `HS2_L493_HARD_MS`, `HS2_L497_FRESHPICK` (l493 / l497, lab) | off / 0 | both | experiments kept in the tree, not release settings (DUPHOLD + SAFEMOVE: burst p90 +652 ms; FRESHPICK rejected) |
 | `HS2_B340_CUTCLEAR` (b340, rel69p-rc2) | on (`=0` off) | both | the report carries a per-path OK bit (3 clean raw readings in a row while cut); the steering side keeps such a path lowered but no longer cut-marked, so rescue-cut stops dropping copies on a recovered path |
 | `HS2_B405_CMSPREAD` (b405, lab) | off (`=1` on) | Iran (edge) | callmove target spread: a move picks among eligible paths within 0.05 % loss of the best (still `cmDelta` under the source and inside the b338 damper), fewest moves in the last 2 s first; a path that took 2 moves in 2 s is no target; none left: no move this tick (`spread-held` in the callmove log line). sk402: same-tick moves herded onto one path |

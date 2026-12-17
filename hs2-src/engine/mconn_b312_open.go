@@ -131,7 +131,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 						cs.markCopy() // a copy of the first sub's bytes: not demand
 					}
 				}
-				s := &mconnSub{stream: st, plane: p, release: rel, closeHS: peerCloseHS(l), edge: e}
+				s := &mconnSub{stream: st, plane: p, release: rel, closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e}
 				if !e.install(s) {
 					st.Close()
 					rel()

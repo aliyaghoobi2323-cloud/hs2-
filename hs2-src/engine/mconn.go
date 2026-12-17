@@ -477,9 +477,10 @@ type msub struct {
 	rwClosed atomic.Bool // mem68: close has finished closing rw
 	u268Idx  atomic.Bool // in ul268's link index (mconn_ul268_scale.go)
 
-	b449N    uint32 // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
-	b449B    uint64 // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
-	b449Kill bool   // b449: ended as a stuck primary (under m.mu)
+	b449N     uint32 // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
+	b449B     uint64 // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
+	b449Kill  bool   // b449: ended as a stuck primary (under m.mu)
+	l554Moved bool   // l554 MOVEQ: its chunks were given to the sub that took over, the peer lacks nothing below them (under m.mu)
 }
 
 func (s *msub) close() {
@@ -610,6 +611,10 @@ type mConn struct {
 	id   uint64
 	iran bool
 	l5   atomic.Pointer[l525T] // HS2_L525_TRACE (l525_trace.go; nil when off)
+	// l532 HS2_L532_TTFB (l532_ttfb.go): state 0 unarmed / 1 armed / 2 done;
+	// monoNano of the accept and of the first app Write
+	l532S        atomic.Int32
+	l532A, l532W atomic.Int64
 	// b458: unix ns of the last call-like sample or call upgrade (callLikeAt,
 	// callUp), read by its edge's picks without mu (mconn_b458_capstat.go)
 	b458LatAt atomic.Int64
@@ -742,11 +747,13 @@ type mConn struct {
 	// window, and whether this direction is over mDupMaxRate (one copy then)
 	dupStart time.Time
 	dupBytes int
+	l546WEnd time.Time // l546: when the last Write returned (mconn_l546_duprate.go)
 	dupOff   bool
 
 	wantBulk     bool // Iran: switch to bulk (own heavy, or WANTBULK)
 	bulkOpening  bool
 	lightOpening bool
+	l540Pend     *msub // l540 LASTOPEN: the last sub left by retire while an open ran (l540_lastopen.go)
 	// b455 HS2_LITE_HEDGE2 (mconn_b455_hedge.go): the hedge sub opened with
 	// the connection, its window's end, and the early buffer.
 	hedgeSub atomic.Pointer[msub]
@@ -1140,6 +1147,11 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		written += n
 		p = p[n:]
 	}
+	if l546DupRate.Load() {
+		m.mu.Lock()
+		m.l546WEnd = time.Now()
+		m.mu.Unlock()
+	}
 	if m.tr != nil {
 		m.tr.sent.Add(int64(written))
 		m.mu.Lock()
@@ -1275,6 +1287,14 @@ func (m *mConn) sendLocked(c *mchunk) error {
 			continue
 		}
 		m.b262WaitDone(&dw)
+		if fit > 0 && m.l540DupPrimWaitLocked(p, sk, c.n) {
+			// l540 HS2_L540_DUPPRIM: no lone copy on a non-primary sub of a
+			// conn that keeps none (mconn_l540_dupprim.go)
+			l540Stat.waits.Add(1)
+			m.b449ArmLocked()
+			m.sendCond.Wait()
+			continue
+		}
 		if fit == 0 || warm == 0 {
 			// all full, or no sub yet (Kharej before attach); lite: never
 			// the only copy on a cold second sub — Iran may be closing it
@@ -1472,6 +1492,9 @@ func (m *mConn) noteWriteLocked(n int) {
 		// than two windows is a quiet connection: duplicate again)
 		was := m.dupOff
 		m.dupOff = m.dupBytes > mDupMaxRate && w < 2*mHeavyWindow
+		if !m.dupOff && m.l546HoldLocked(now, w) { // l546 HS2_L546_DUPRATE (mconn_l546_duprate.go)
+			m.dupOff = true
+		}
 		if was && !m.dupOff && m.l493DupHoldLocked() { // l493d HS2_L493_DUPHOLD (mconn_l493_rxstall.go)
 			m.dupOff = true
 		}
@@ -1949,7 +1972,8 @@ func (r *mrecv) dropLocked() {
 // waiting while the buffer it would go to is full. It owns c.
 func (m *mConn) deliver(s *msub, off uint64, c *mchunk, n int) {
 	if n > 0 {
-		m.l525Rx() // HS2_L525_TRACE
+		m.l525Rx()  // HS2_L525_TRACE
+		m.l532Rx(s) // HS2_L532_TTFB
 	}
 	r := &m.r
 	r.mu.Lock()
@@ -2336,7 +2360,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 	if stripeLog && m.stN > 0 {
 		stripeLogf("stripe %x: sub- %d stripe=%v cause=%v retired=%v lost=%v holeRecent=%v quiet=%v iran=%v subs=%d", m.id&0xffffff, s.idx, s.stripe, cause, s.retired, lost, m.holeRecentLocked(), m.stripeQuietLocked(s), m.iran, len(m.subs))
 	}
-	if m.ended || m.closedCleanLocked(s) {
+	if m.ended || m.closedCleanLocked(s) && !m.l537LastRetireLocked(s) { // l537 HS2_L537_LASTSUB (l537_lastsub.go)
 		m.mu.Unlock()
 		return
 	}
@@ -2376,7 +2400,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 		}
 	case m.mode == planeBulk:
 		// a light sub of a switched connection: nothing rides on it now
-	case !resent && (lost || m.holeRecentLocked() && !m.stripeQuietLocked(s)):
+	case !resent && (lost || !s.l554Moved && m.holeRecentLocked() && !m.stripeQuietLocked(s)): // l554 MOVEQ (l554_moveq.go)
 		if m.rstTryLocked(s) { // rr155: HS2_MCONN_RESCUE_RST (mconn_rescue_rst.go)
 			m.noteDeadKeyLocked(s.key)
 			break
@@ -2586,6 +2610,13 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		m.mu.Unlock()
 		return 0
 	}
+	if run, d := m.l540LastOpenTickLocked(); run { // l540 LASTOPEN (l540_lastopen.go)
+		m.mu.Unlock()
+		m.l540LastOpenRun()
+		return 0
+	} else if d > 0 {
+		at(d)
+	}
 	if m.closing {
 		idle := m.idleLocked()
 		switch {
@@ -2690,6 +2721,11 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		}
 		switch {
 		case m.peerFin || m.wclosed:
+		case len(live) == 0 && l550ZeroLive.Load(): // l550 HS2_L550_ZEROLIVE (mconn_l550_hspool.go)
+			if _, d := m.l550ZeroLiveLocked(now); d > 0 {
+				at(d)
+			}
+			at(mLitePoll)
 		case len(live) == 1 && !m.lightOpening && !m.stOpening:
 			r := &m.r
 			r.mu.Lock()
@@ -2793,6 +2829,14 @@ func (m *mConn) tick(now time.Time) time.Duration {
 				}
 				lim = m.hedge3IdleLocked(s, lim) // b459 HS2_LITE_HEDGE3: a heavy conn's hedge sub goes at once
 				if idle := now.Sub(last); idle >= lim {
+					if !(liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load()) && m.l537IdleHoldLocked(s, now) { // l537 HS2_L537_LASTSUB (l537_lastsub.go): idle because we stopped reading
+						at(mLitePoll)
+						continue
+					}
+					if !(liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load()) && m.l550IdleLastLocked(s, p) { // l550 HS2_L550_IDLELAST (mconn_l550_hspool.go)
+						at(mLitePoll)
+						continue
+					}
 					if liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load() {
 						hedge3Stat.dropped.Add(1)
 						m.b462DropLocked(s, mconnCloseHS.Load() && subCloseHS(s.rw)) // b462 HS2_B462_DBG
@@ -2828,10 +2872,11 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					go m.openBulk()
 				}
 			}
-			if !m.wantBulk && !m.peerFin && !m.lightOpening && len(m.subs) < 2 && !m.hedge3NoReopenLocked() {
+			if !m.wantBulk && !m.peerFin && !m.lightOpening && (len(m.subs) < 2 && !m.hedge3NoReopenLocked() || m.l549NoLiveOpenLocked()) { // l549 HS2_L549_LIVEOPEN: also with no live sub left
 				if now.Before(m.lightRetryAt) {
 					at(m.lightRetryAt.Sub(now))
 				} else {
+					m.l549NoteOpenLocked()
 					m.lightOpening = true
 					avoid := make([]any, 0, len(m.subs)+len(m.deadKeys))
 					for _, s := range m.subs {

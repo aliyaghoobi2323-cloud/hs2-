@@ -2,7 +2,6 @@ package engine
 
 import (
 	"log"
-	"os"
 	"sync/atomic"
 	"time"
 )
@@ -21,7 +20,7 @@ import (
 // first sub on the same slow path as the hedge arrives within jitter, so a
 // short wait still keeps the hedge from making those conns.
 var (
-	l529SlowH8   = os.Getenv("HS2_L529_SLOWH8") == "1"
+	l529SlowH8   = envBoolDefault("HS2_L529_SLOWH8", true)
 	l529SlowH8Ms = time.Duration(hedge3EnvU64("HS2_L529_SLOWH8_MS", 2)) * time.Millisecond
 	l529SlowH8N  atomic.Uint64
 )

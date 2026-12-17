@@ -85,11 +85,14 @@ func (r *rescueRing) rateNow(now int64) int {
 // shrinkIdle (sweeper, under rkMu, no rescue waiting): give big capacity
 // back after rrRateSecs seconds of a rate that wants at most half the ring.
 func (r *rescueRing) shrinkIdle(now int64) {
-	if !r.rec || r.big == 0 || r.buf == nil {
+	if !r.rec || r.big == 0 && r.kB == 0 || r.buf == nil {
 		r.lowT0 = 0
 		return
 	}
-	want := max(rrCapFor(r.rateNow(now)), len(r.buf)-r.big)
+	want := max(rrCapFor(r.rateNow(now)), len(r.buf)-r.big-r.kB)
+	if l543On.Load() {
+		want = max(want, r.kWant) // l543: not below the heavy's in-flight keep
+	}
 	if b375RingFloor.Load() != 0 {
 		want = max(want, min(r.infl, rrRingMax)) // b375: not below the in-flight floor
 	}
@@ -105,7 +108,7 @@ func (r *rescueRing) shrinkIdle(now int64) {
 		return
 	}
 	size := (want + 4<<10 - 1) &^ (4<<10 - 1)
-	size = max(size, len(r.buf)-r.big)
+	size = max(size, len(r.buf)-r.big-r.kB)
 	if size >= len(r.buf) {
 		return
 	}
@@ -122,6 +125,8 @@ func (r *rescueRing) shrinkIdle(now int64) {
 	gone := len(r.buf) - size
 	rpPut(r.buf) // gc296
 	r.buf, r.head = nb, 0
+	shrunkB := gone
+	gone = r.l543Gone(gone) // l543: its budget's bytes first
 	r.big -= gone
 	rrStat.big.Add(-int64(gone))
 	if c := min(r.bigC, gone); c > 0 {
@@ -131,5 +136,5 @@ func (r *rescueRing) shrinkIdle(now int64) {
 	r.lowT0 = 0
 	r.susN = 0
 	rrStat.shrunk.Add(1)
-	rrStat.shrunkKB.Add(uint64(gone >> 10))
+	rrStat.shrunkKB.Add(uint64(shrunkB >> 10))
 }

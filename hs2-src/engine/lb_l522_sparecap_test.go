@@ -19,6 +19,9 @@ func TestL522SpareCap(t *testing.T) {
 	old := lbFillPct
 	lbFillPct = 25
 	t.Cleanup(func() { lbFillPct = old })
+	oldPct := l522SpareCapPct.Load() // rc15p10: default PCT 25; this test runs at PCT 0 (the target itself)
+	l522SpareCapPct.Store(0)
+	t.Cleanup(func() { l522SpareCapPct.Store(oldPct) })
 	for _, on := range []bool{false, true} {
 		setL522SpareCap(t, on)
 		tp := newTestPool(t, 1, 28)

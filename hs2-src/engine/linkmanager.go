@@ -7,7 +7,6 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1976,8 +1975,9 @@ func (m *LinkManager) pickLockedFP(limit int) (*managedLink, int32) {
 // links a user open just failed on). nil skip: pickLockedFP exactly.
 func (m *LinkManager) pickLockedSkipFP(limit int, skip []Link) (*managedLink, int32) {
 	// HS2_LB_STEER: the path this connection should take (lb_auto2.go).
+	sk := newSkipIndex(skip) // l536 HS2_L536_AVOIDSET (mconn_l536_avoidset.go)
 	drawn := m.steerDrawLocked(false, func(ml *managedLink) bool {
-		return ml.link.Alive() && m.infoReadyLocked(ml) && ml.serving() && (limit <= 0 || int(ml.users.Load()) < limit) && !stripeOn(ml) && !slices.Contains(skip, ml.link)
+		return ml.link.Alive() && m.infoReadyLocked(ml) && ml.serving() && (limit <= 0 || int(ml.users.Load()) < limit) && !stripeOn(ml) && !sk.has(ml.link)
 	})
 	// g400 (ZDU): tier 1 (a healthy retiring link) takes the current
 	// generation's links only; an older generation's healthy link (peerOld)
@@ -1991,7 +1991,7 @@ func (m *LinkManager) pickLockedSkipFP(limit int, skip []Link) (*managedLink, in
 		var best pickKey
 		ties := 0
 		for _, ml := range m.links {
-			if !ml.link.Alive() || !m.infoReadyLocked(ml) || len(skip) > 0 && slices.Contains(skip, ml.link) {
+			if !ml.link.Alive() || !m.infoReadyLocked(ml) || len(skip) > 0 && sk.has(ml.link) {
 				continue
 			}
 			if limit > 0 && int(ml.users.Load()) >= limit || stripeGuardSkip(ml, limit) { // HS2_MCONN_STRIPE_RES_GUARD

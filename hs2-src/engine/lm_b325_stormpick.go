@@ -190,5 +190,8 @@ func b325Line() string {
 	if n := b325Stat.picks.Load(); n != 0 {
 		s += fmt.Sprintf(" b325: picks=%d p2c=%d", n, b325Stat.p2c.Load())
 	}
+	if n := l539Stat.fast.Load() + l539Stat.fallback.Load(); n != 0 { // l539 (mconn_l539_skipfast.go)
+		s += fmt.Sprintf(" l539: fast=%d retry=%d fallback=%d", l539Stat.fast.Load(), l539Stat.retry.Load(), l539Stat.fallback.Load())
+	}
 	return s
 }

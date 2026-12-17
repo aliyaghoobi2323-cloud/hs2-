@@ -184,9 +184,15 @@ func ProfileFor(ramMB, cpus int) string { return profileFor(ramMB, cpus) }
 // and smux keeps each buffered frame in a power-of-two block, so MSS-sized
 // frames take ~1.5x that: LinkWorstCaseMiB = 12 MiB per link, reached only
 // when readers stall (never pre-allocated). The rule keeps that worst case at
-// or below a quarter of RAM:
+// or below 3/8 of RAM (37.5%): under the Go soft memory limit (half of RAM,
+// main.go) and under doctor's 40% "tunnels together" warning. l531: it was a
+// quarter (48 MB per link, at most 300), which held the 17 GB Iran production
+// server at 300 while its peak already ran 290+; the worst case is only
+// reached when every link's readers stall at once with a full 8 MiB backlog
+// (at 1 Gbit/s that is ~48 s of stalled data on 500 links), and the live
+// per-link cost measured on lab1 at 450-500 links is far below it (VERDICT.txt):
 //
-//   - one link per LinkRAMPerLinkMB (48 MB) of RAM, at most MaxLinksCap (300);
+//   - one link per LinkRAMPerLinkMB (32 MB) of RAM, at most MaxLinksCap (500);
 //   - fewer than 4 cores: at most 128 (handshakes and per-link upkeep are CPU);
 //   - a single core: no more than its profile value (below);
 //   - never below the profile value a server got before (32 / 48 / 64), so no
@@ -194,7 +200,8 @@ func ProfileFor(ramMB, cpus int) string { return profileFor(ramMB, cpus) }
 //
 // The profile values are keyed to the SAME profile that sizes the kernel
 // socket buffers (profileFor). Examples: 1 GB/1 core 32, 2 GB/4 cores 64,
-// 4 GB/2 cores 85, 8 GB/4 cores 170, 16 GB/4+ cores 300.
+// 4 GB/2 cores 128, 8 GB/4 cores 256, 16 GB/4+ cores 500 (17 GB Iran 500,
+// 30 GB Kharej 500).
 const (
 	maxLinksLow    = 32
 	maxLinksMedium = 48
@@ -204,10 +211,11 @@ const (
 	// session buffer x 1.5 allocator rounding); cmd/hs2 tests keep it in step
 	// with engine.SmuxSessionBuffer.
 	LinkWorstCaseMiB = 12
-	// LinkRAMPerLinkMB: RAM per link so the worst case stays <= 25% of RAM.
-	LinkRAMPerLinkMB = 4 * LinkWorstCaseMiB
-	// MaxLinksCap is the largest auto ceiling.
-	MaxLinksCap = 300
+	// LinkRAMPerLinkMB: RAM per link so the worst case stays <= 3/8 of RAM
+	// (12 MiB x 8/3 = 32 MB; l531, was 4 x 12 = 48 MB).
+	LinkRAMPerLinkMB = LinkWorstCaseMiB * 8 / 3
+	// MaxLinksCap is the largest auto ceiling (l531: 500, was 300).
+	MaxLinksCap = 500
 	// maxLinksFewCores caps a server with 2-3 cores.
 	maxLinksFewCores = 128
 )
@@ -251,8 +259,8 @@ func maxLinksRule(ramMB, cpus int) (int, string) {
 }
 
 // MaxLinksReason says in words why RecommendedMaxLinks picked its number for
-// this hardware, e.g. "17.0 GB RAM, 20 cores: one link per 48 MB of RAM, at
-// most 300" — for the startup log, status, doctor and the installer.
+// this hardware, e.g. "17.0 GB RAM, 20 cores: one link per 32 MB of RAM, at
+// most 500" — for the startup log, status, doctor and the installer.
 func MaxLinksReason(ramMB, cpus int) string {
 	n, why := maxLinksRule(ramMB, cpus)
 	hw := fmt.Sprintf("%.1f GB RAM, %d core%s", float64(ramMB)/1024, cpus, plural(cpus))
@@ -266,7 +274,7 @@ func MaxLinksReason(ramMB, cpus int) string {
 	case "cap":
 		return fmt.Sprintf("%s: one link per %d MB of RAM, at most %d", hw, LinkRAMPerLinkMB, MaxLinksCap)
 	}
-	return fmt.Sprintf("%s: one link per %d MB of RAM, worst-case link buffers <= 25%% of RAM", hw, LinkRAMPerLinkMB)
+	return fmt.Sprintf("%s: one link per %d MB of RAM, worst-case link buffers <= 37.5%% of RAM", hw, LinkRAMPerLinkMB)
 }
 
 func plural(n int) string {
@@ -363,7 +371,7 @@ func Build(cfg Config, ramMB, cpus int, availCC, availQ func(string) bool) *Plan
 	// ip_local_port_range is deliberately NOT touched: widening it down into
 	// 10240+ makes ports that panels commonly bind for inbounds (x-ui, 10000–32767)
 	// ephemeral, so a new inbound could fail with "address in use". The kernel
-	// default already leaves ~28k outgoing ports — far more than the at most 300 links need.
+	// default already leaves ~28k outgoing ports — far more than the at most 500 links need.
 	// rp_filter=2 (loose): a multi-IP server dialing/listening on a non-default
 	// local IP gets return packets strict rp_filter would drop.
 	add("net.ipv4.conf.all.rp_filter", "2")

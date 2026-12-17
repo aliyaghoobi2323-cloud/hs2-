@@ -22,6 +22,43 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p12 — GitHub release 2026-12-17: rel69r-rc15p9 + lite fast path and exit slow-hedge cut on (rc15p9a) + link ceiling 500 with a map-indexed avoid list, spare cap and TTFB counter (rc15p10) + lock-free skip pick, per-stream session wake, smux send batching and heavy last-sub rescue (rc15p11) + heavy rescue ring, adaptive ring cap and queued-chunk move (rc15p12)
+
+Source = branch rel69r-rc15p12: code `a9cf9228` (HEAD `2247b4f9` adds only lab notes). Since rel69r-rc15p9 `3b96ab5a`:
+rc15p9a `a86d1cdc` / `ec62d63f` (LITEFAST and SLOWH8 on); rc15p10 = l534 `1696f182` (SPARECAP on, PCT 25) + l531 `432bf94c`
+(auto ceiling 500, 32 MB per link) + l532 `1c931edf` (TTFB counter) + `539b5550` (tests, README) + l536 `17a49c55`
+(AVOIDSET) + `6a7a7f30`; rc15p11 = `7dd60397` (heavy-rescue keys of l537..l550, all off) + `ef5b277a` (SKIPFAST,
+SESSWAKE, SENDBATCH on) + `91281e9d` (IDLEHOLD, LIVEOPEN, LASTSUB / LASTOPEN, HSPOOL on) + `c145a787` (LF only);
+rc15p12 = l553 `8bc43647` (KEEPADAPT) + l554 `d0444716` / `bb48ebf2` / `b7e302b2` / `e848c3c6` (MOVEQ) + `a9cf9228`
+(HEAVYKEEP, KEEPADAPT, MOVEQ on). The other commits add only lab notes. 58 files under `hs2-src` (29 new, 29
+changed). No wire change: no new record type, header or capability bit; rc15p10/rc15p11 and rc15p11/rc15p12 were
+run mixed both ways in the lab, production tunnel 1 ran Kharej rc15p10 next to Iran rc15p9b for an hour, and
+production tunnel 2 went from rel69r-rc15p9 straight to rel69r-rc15p12 with ZDU (Kharej first, a few minutes mixed). envdef unchanged; the new
+keys are read by the engine. The peer link ceiling is the lower of the two sides (l531), so an older side keeps 300.
+
+| change | key (default) | side | off |
+|---|---|---|---|
+| l526 **LITEFAST** / l529 **SLOWH8** turned on (rc15p9a) | `HS2_L526_LITEFAST` (on), `HS2_L529_SLOWH8` (on, `_MS` 2) | Iran / Kharej | `=0` |
+| l531 auto link ceiling **500** (one link per 32 MB of RAM; was 48 MB / 300) | `max_links: 0` | both | a fixed `max_links` |
+| l534 **SPARECAP** on with 25 % slack | `HS2_L522_SPARECAP` (on), `HS2_L522_SPARECAP_PCT` (25) | Kharej (exit) | `=0` |
+| l532 **TTFB** counter: one `l532 ttfb 60s` line a minute (log only) | `HS2_L532_TTFB` (on) | Iran | `=0` |
+| l536 **AVOIDSET**: avoid / skip lists >= 16 entries indexed in a map (same result) | `HS2_L536_AVOIDSET` (on) | both | `=0` |
+| l539 **SKIPFAST**: `pickSkip` under the read lock with CAS placement | `HS2_L539_SKIPFAST` (on) | Iran | `=0` |
+| l542 **SESSWAKE**: smux session error wakes each stream on its own channel | `HS2_L542_SESSWAKE` (on) | both | `=0` |
+| l548 **SENDBATCH**: queued smux frames of a link in one write | `HS2_SMUX_SENDBATCH` (1) | both | `=0` |
+| l537..l550 heavy last-sub rescue: keep a heavy connection's last outside sub, never 0 live subs | `HS2_L537_IDLEHOLD`, `HS2_L549_LIVEOPEN`, `HS2_L537_LASTSUB` + `HS2_L540_LASTOPEN`, `HS2_L550_HSPOOL` (all on) | Iran | `=0` each |
+| l543 **HEAVYKEEP**: heavy rescue ring keeps 6 MB of sent bytes (global budget RAM/10) | `HS2_L543_HEAVYKEEP` (on), `HS2_L543_KEEP_MB` (6), `HS2_L543_BUDGET_MB` | sender (both) | `=0` |
+| l553 **KEEPADAPT**: ring cap follows bytes in flight up to 16 MB while under half the budget is spent | `HS2_L553_KEEPADAPT` (on), `HS2_L553_KEEP_MAX_MB` (16) | sender (both) | `=0` |
+| l554 **MOVEQ**: a b449 hard move gives a stuck primary's queued chunks to a fresh sub on another link | `HS2_L554_MOVEQ` (on) | sender (both) | `=0` |
+| in the build, off: `HS2_L540_DUPPRIM` (stays off), `HS2_L546_DUPRATE`, `HS2_L550_IDLELAST`, `HS2_L550_ZEROLIVE` | off | — | default |
+
+Upgrade order: Kharej first (with ZDU), then Iran; roll back Iran first (mixed pairs are safe).
+
+Installer: `install.sh` = the rel69r-rc15p4 installer with only its link-ceiling comments updated for l531 (48 MB /
+300 -> 32 MB / 500; no code change), sha256 `3e0db8b7…`; root file == `hs2-src/install/install.sh`.
+
+Binary sha256 `59d92c48d427c531c6b92128832c131a1080769fadc0a0f1e430c52215e0c50d` (`[build rel69r-rc15p12]`, the exact production bytes on all four services; go1.27.3, cgo, dynamically linked against glibc like rel69r-rc15p6..rc15p9). A rebuild from the release commit differs only in the Go build ID and the GNU build-id note (60 bytes; the published source has redacted comments in package main), see `RELEASE-rel69r15p12.md`. Lab results and rollback: `RELEASE-rel69r15p12.md`.
+
 ## rel69r-rc15p9 — GitHub release 2026-12-10: rel69r-rc15p8 + RST flush at the exit (l528 RSTFLUSH) + shorter exit hedge wait (HEDGE8_MS 20 -> 8) + bounded safe-retire hold (l530) + RST-cause / spare / upgrade / v6share observability (l527, l522, l523)
 
 Source = branch rel69r-rc15p9: code `3b96ab5a` (= rel69r-rc15p8 `0c9e68b1` + p9pre `c1b5f572` (l522 SPARECAP off and

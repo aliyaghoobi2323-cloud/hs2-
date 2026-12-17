@@ -52,8 +52,8 @@ TUN_IP_KHAREJ=10.77.0.2
 # ceiling from the live user count and measured throughput (see
 # engine/autopilot.go), and grows a link roughly per LINK_PER users. New setups
 # set LINK_MAX=0 (use_auto_link_ceiling): an AUTO ceiling the binary derives
-# from the server's RAM/cores at every start (one link per 48 MB of RAM, up to
-# 300; small servers keep their old 32/48/64). See BUILD.md.
+# from the server's RAM/cores at every start (one link per 32 MB of RAM, up to
+# 500 since l531; small servers keep their old 32/48/64). See BUILD.md.
 LINK_MIN=2
 LINK_MAX=32
 LINK_PER=8
@@ -1988,9 +1988,9 @@ recommend_links(){
 
 # use_auto_link_ceiling makes a NEW config's link-pool ceiling AUTO: it writes
 # "max_links": 0, which the binary resolves from THIS server's RAM/cores at
-# every start (tune.RecommendedMaxLinks: one link per 48 MB of RAM, at most 300,
+# every start (tune.RecommendedMaxLinks: one link per 32 MB of RAM, at most 500,
 # at most 128 below 4 cores, never below the old 32/48/64 profile value; a
-# 16 GB / 4-core server gets 300). A server resized up or down then
+# 16 GB / 4-core server gets 500). A server resized up or down then
 # gets the matching ceiling on its next start without anyone editing the
 # config, and an older binary reads 0 as its fixed 32, so a rollback still
 # runs. The ceiling actually in use is printed at every start and shown by
@@ -3652,7 +3652,7 @@ tm_tune_links(){ # unit cfg
     pause; return 0
   fi
   # max_links 0 = AUTO: the ceiling follows this server's RAM/cores (one link
-  # per 48 MB of RAM, up to 300), re-derived at every start — a resized server gets the
+  # per 32 MB of RAM, up to 500), re-derived at every start — a resized server gets the
   # matching ceiling on its next start by itself. A number is a fixed ceiling
   # that never moves on its own. No max_links at all = the historical fixed 32
   # (Enter keeps exactly that). The binary is the single source of truth for

@@ -8,17 +8,17 @@ kept in the tree and wired in with `replace` in `go.mod`:
 
 Release build (run in `hs2-src/` on the lab build host, Linux amd64 with gcc
 and glibc; this is the exact command the production binaries from
-rel69r-rc15p6 on were built with, e.g. rc15p9 `3ec136be`):
+rel69r-rc15p6 on were built with, e.g. rc15p12 `59d92c48`):
 ```bash
 export GOPROXY=off GOFLAGS=-mod=mod      # offline, see below
-CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69r-rc15p9" ./cmd/hs2
+CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69r-rc15p12" ./cmd/hs2
 # writes ./hs2 (go1.27.3); -o hs2-linux-amd64 for the published name
 ```
 `go version -m hs2` of such a binary shows `-buildmode=exe`, `-trimpath=true`,
 `CGO_ENABLED=1`, `GOAMD64=v1`, `DefaultGODEBUG=multipathtcp=0`; compare it with
 the previous release's before deploying. Build release binaries from a clean
 tree (e.g. a `git archive` of the release commit unpacked elsewhere, as
-rel65..rel69r-rc15p9 were) so the result does not depend on local edits. Make
+rel65..rel69r-rc15p12 were) so the result does not depend on local edits. Make
 the archive with LF line endings (`git -c core.autocrlf=false archive …`, or on
 Linux): an archive made on Windows with autocrlf has CRLF sources — Go ignores
 the CR, so the binary is the same, but `gofmt -l` then lists every file.

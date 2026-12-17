@@ -160,7 +160,7 @@ func rescueRecLogLine() string {
 	return fmt.Sprintf("mconn rescue-rec: conns %d (%d KB, big %d KB of %d MB, call %d KB) · started %d acked %d nakd %d · served %d nak %d refused %d · nocover %d failed %d lostjoin %d endwait %d · resent %d KB · gap %d fin %d · bigno %d shrunk %d (%d KB)",
 		s.conns.Load(), s.mem.Load()>>10, s.big.Load()>>10, rrBigMax>>20, s.bigCall.Load()>>10, s.started.Load(), s.acked.Load(), s.nakd.Load(), s.served.Load(), s.nak.Load(), s.refused.Load(),
 		s.noCover.Load(), s.failed.Load(), s.lostJoin.Load(), s.endWait.Load(), s.resent.Load()>>10, s.gap.Load(), s.fin.Load(),
-		s.bigNo.Load(), s.shrunk.Load(), s.shrunkKB.Load()) + b375LogPart()
+		s.bigNo.Load(), s.shrunk.Load(), s.shrunkKB.Load()) + b375LogPart() + l543LogPart() + l553LogPart() + l554LogPart() + l546LogPart()
 }
 
 // rrKeepLocked (under mu, Write, right after sendLocked queued n bytes of p
@@ -194,6 +194,7 @@ func (m *mConn) rrKeepLocked(p []byte) {
 		return
 	}
 	m.b375InflLocked() // b375: the cap's in-flight floor
+	m.l543KeepLocked() // l543 HS2_L543_HEAVYKEEP (l543_heavykeep.go)
 	m.rk.add(p)
 	m.rkEnd += uint64(len(p))
 	if !m.rk.on {

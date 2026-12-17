@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// l522 HS2_L522_SPARECAP (default off; exit side, reverse, with
+// l522 HS2_L522_SPARECAP (default on since rc15p10, PCT 25 (l534); exit side, reverse, with
 // HS2_B331_SPAREPATH).
 //
 // Production 2026-12-09 (rc15p7, tunnel 1 kharej): 226 "lb sparepath" spare
@@ -22,7 +22,7 @@ import (
 // With the key on, addSparePast starts no spare while the pool's slots (live
 // links + links the edge holds retiring + pending dials, legacy ZDU slots
 // excluded) are above the edge's target plus HS2_L522_SPARECAP_PCT percent of
-// it (default 0: the target itself; 0-100). Path balance then waits for the
+// it (default 25 since rc15p10, l534; 0 = the target itself; 0-100). Path balance then waits for the
 // retiring links to end (or the ordinary rebalance spares within their cap).
 //
 // The same log, per 10 min: every one of the 226 dials came with the pool
@@ -33,8 +33,8 @@ var l522SpareCap atomic.Bool
 var l522SpareCapPct atomic.Int32
 
 func init() {
-	l522SpareCap.Store(envBoolDefault("HS2_L522_SPARECAP", false))
-	l522SpareCapPct.Store(int32(max(0, min(100, envIntDefZero("HS2_L522_SPARECAP_PCT", 0)))))
+	l522SpareCap.Store(envBoolDefault("HS2_L522_SPARECAP", true)) // rc15p10 (l534): on; =0 restores rc15p9
+	l522SpareCapPct.Store(int32(max(0, min(100, envIntDefZero("HS2_L522_SPARECAP_PCT", 25)))))
 }
 
 var l522Stat struct {

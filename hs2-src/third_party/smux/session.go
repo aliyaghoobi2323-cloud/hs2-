@@ -137,6 +137,9 @@ type Session struct {
 	chProtoError   chan struct{}
 	protoErrorOnce sync.Once
 
+	// hs2 l542 (sesswake.go): set before the per-stream fan-out
+	sessErrFired atomic.Bool
+
 	chAccepts chan *Stream
 
 	dataReady int32 // flag data has arrived
@@ -239,6 +242,7 @@ func (s *Session) OpenStream() (*Stream, error) {
 		return nil, io.ErrClosedPipe
 	default:
 		s.streams[sid] = stream
+		s.sessErrAddedLocked(stream)
 		liveStreams.Add(1)
 		return stream, nil
 	}
@@ -333,6 +337,9 @@ func (s *Session) notifyReadError(err error) {
 	s.socketReadErrorOnce.Do(func() {
 		s.socketReadError.Store(err)
 		close(s.chSocketReadError)
+		if sessWake.Load() {
+			s.sessErrFanout()
+		}
 	})
 }
 
@@ -347,6 +354,9 @@ func (s *Session) notifyProtoError(err error) {
 	s.protoErrorOnce.Do(func() {
 		s.protoError.Store(err)
 		close(s.chProtoError)
+		if sessWake.Load() {
+			s.sessErrFanout()
+		}
 	})
 }
 
@@ -461,6 +471,7 @@ func (s *Session) recvLoop() {
 				if _, ok := s.streams[sid]; !ok {
 					stream := newStream(sid, s.config.MaxFrameSize, s)
 					s.streams[sid] = stream
+					s.sessErrAddedLocked(stream)
 					liveStreams.Add(1)
 					select {
 					case s.chAccepts <- stream:

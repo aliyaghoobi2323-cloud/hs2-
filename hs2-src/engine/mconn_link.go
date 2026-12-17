@@ -364,9 +364,10 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 		ok0 := ok
 		ok = func(ml *managedLink) bool { return !rescueCutKey(ml.link) && (ok0 == nil || ok0(ml)) }
 	}
+	ax := newAvoidIndex(avoid) // l536 HS2_L536_AVOIDSET (mconn_l536_avoidset.go)
 	drawn := m.steerDrawLocked(p == planeLight, func(ml *managedLink) bool {
 		return ml.link.Alive() && m.infoReadyLocked(ml) && ml.up() && linkMConn(ml, pool) &&
-			!avoided(ml.link, avoid) && (ok == nil || ok(ml)) && !stripeOn(ml)
+			!ax.has(ml.link) && (ok == nil || ok(ml)) && !stripeOn(ml)
 	})
 	for tier := 0; tier < 3; tier++ {
 		var chosen *managedLink
@@ -377,7 +378,7 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 			if !ml.link.Alive() || !m.infoReadyLocked(ml) {
 				continue
 			}
-			if !linkMConn(ml, pool) || avoided(ml.link, avoid) || ok != nil && !ok(ml) {
+			if !linkMConn(ml, pool) || ax.has(ml.link) || ok != nil && !ok(ml) {
 				continue
 			}
 			switch tier {
@@ -425,6 +426,7 @@ type mconnSub struct {
 	rescRec bool // ... toward an exit announcing capExtMConnRescueRec (er97)
 	closeHS bool // its exit reads CLOSE-REQ (flagMConnCloseHS, mconn_closehs.go)
 	h6      bool // a raw first sub toward an exit announcing capExtLiteH6 (b469n)
+	hsLink  Link // l550 HS2_L550_HSPOOL: its link, for a flag learned after the open
 	evacHS  bool // a stripe sub whose exit reads CLOSE-REQ (HS2_MCONN_STRIPE_EVAC_DOWN, mconn_stripe_evac.go)
 	plane   mPlane
 	once    sync.Once
@@ -434,7 +436,7 @@ type mconnSub struct {
 
 func (s *mconnSub) mconnRaw() bool { return s.raw }
 
-func (s *mconnSub) mconnCloseHS() bool { return s.closeHS }
+func (s *mconnSub) mconnCloseHS() bool { return s.l550LateHS() }
 
 func (s *mconnSub) mconnRescue() bool { return s.rescue }
 
@@ -600,7 +602,7 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 				}
 				e.first = true
 				e.zduPinTo(l)
-				s := &mconnSub{stream: st, plane: p, release: rel, raw: role == mconnRoleFirstRaw || role == mconnRoleFirstRawRescue, rescue: role == mconnRoleFirstRawRescue, rescRec: role == mconnRoleFirstRawRescue && rescueRecOn.Load() && rescueRecPeerOK(l), closeHS: peerCloseHS(l), edge: e}
+				s := &mconnSub{stream: st, plane: p, release: rel, raw: role == mconnRoleFirstRaw || role == mconnRoleFirstRawRescue, rescue: role == mconnRoleFirstRawRescue, rescRec: role == mconnRoleFirstRawRescue && rescueRecOn.Load() && rescueRecPeerOK(l), closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e}
 				s.h6 = h6 && s.raw
 				mconnPlaneGauge(p).Add(1)
 				e.subs = append(e.subs, s)
@@ -795,6 +797,7 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 	}
 	obs.openLat.observe(uint64(time.Since(t0).Microseconds()))
 	mc.l525Start(port, t0, 0) // HS2_L525_TRACE
+	mc.l532Start(t0, port)    // HS2_L532_TTFB
 	mc.tr.setPort(port)
 	if mtracePort != 0 { // l478 trace: map a client port to the conn id
 		if c, ok := user.(interface{ RemoteAddr() net.Addr }); ok {

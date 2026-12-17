@@ -30,7 +30,7 @@ import (
 // takes at most ~2x its LB share of new conns and never all of them.
 // Equal paths: nothing is slower than the best by the test, nothing moves.
 // Heavy and bulk placement is untouched (joins, stripes, bulk plane).
-var l526LiteFast = envBoolDefault("HS2_L526_LITEFAST", false)
+var l526LiteFast = envBoolDefault("HS2_L526_LITEFAST", true)
 
 // Tunables (vars for tests).
 var (

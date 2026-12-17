@@ -36,8 +36,8 @@ func TestLinkCeilingAutoFollowsHardware(t *testing.T) {
 		ram, cpu int
 		want     int
 		profile  string
-	}{{lowRAM, lowCPU, 32, "low"}, {medRAM, medCPU, 48, "medium"}, {highRAM, highCPU, 170, "high"},
-		{17408, 20, 300, "high"}, {22528, 12, 300, "high"}} { // the production pair
+	}{{lowRAM, lowCPU, 32, "low"}, {medRAM, medCPU, 64, "medium"}, {highRAM, highCPU, 256, "high"},
+		{17408, 20, 500, "high"}, {22528, 12, 500, "high"}} { // the production pair
 		pinHW(t, c.ram, c.cpu)
 		for _, cfg := range []string{`{"max_links": 0}`, `{"mode":"dial","max_links":0,"min_links":2}`} {
 			var fc fileConfig
@@ -110,7 +110,7 @@ func TestLinkEnvelopeMinAboveAuto(t *testing.T) {
 func TestCeilingLogLine(t *testing.T) {
 	pinHW(t, highRAM, highCPU)
 	auto := ceilingLogLine(autoFC(fileConfig{Carrier: "mtcp"}))
-	if !strings.Contains(auto, "ceiling 170 links") || !strings.Contains(auto, "auto from this server's hardware (8.0 GB RAM, 4 cores: one link per 48 MB of RAM") {
+	if !strings.Contains(auto, "ceiling 256 links") || !strings.Contains(auto, "auto from this server's hardware (8.0 GB RAM, 4 cores: one link per 32 MB of RAM") {
 		t.Fatalf("auto startup line: %q", auto)
 	}
 	fixed := ceilingLogLine(fileConfig{Carrier: "mtcp", MaxLinks: 40})
@@ -267,11 +267,11 @@ func TestDoctorLinkPool(t *testing.T) {
 
 	// auto, daemon not running: ok.
 	pinHW(t, highRAM, highCPU)
-	if d := doctorLinkPool(iranRev, cfg); d.warns != 0 || !strings.Contains(strings.Join(d.lines, ""), "auto: 170 links") {
+	if d := doctorLinkPool(iranRev, cfg); d.warns != 0 || !strings.Contains(strings.Join(d.lines, ""), "auto: 256 links") {
 		t.Fatalf("auto ok: %v", d.lines)
 	}
 	// auto, the daemon started on a high box but RAM is now low: restart WARN.
-	writeLive(t, cfg, liveStatus{CfgMax: 170})
+	writeLive(t, cfg, liveStatus{CfgMax: 256})
 	pinHW(t, lowRAM, lowCPU)
 	if d := doctorLinkPool(iranRev, cfg); d.warns != 1 || !strings.Contains(strings.Join(d.lines, ""), "restart the tunnel to apply the lower ceiling") {
 		t.Fatalf("auto shrunk under a running daemon: %v", d.lines)
@@ -294,7 +294,7 @@ func TestDoctorLinkPool(t *testing.T) {
 	pinHW(t, highRAM, highCPU)
 	fixed32 := iranRev
 	fixed32.MaxLinks, fixed32.maxLinksSet = 32, true
-	if d := doctorLinkPool(fixed32, cfg); d.warns != 0 || !strings.Contains(strings.Join(d.lines, ""), "could use up to 170") {
+	if d := doctorLinkPool(fixed32, cfg); d.warns != 0 || !strings.Contains(strings.Join(d.lines, ""), "could use up to 256") {
 		t.Fatalf("fixed 32 on a high box: %v", d.lines)
 	}
 
@@ -343,7 +343,7 @@ func TestStatusFileCarriesCeiling(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if ls.CfgMax != 170 || ls.CeilMode != ceilAuto || ls.PeerMax != 48 || ls.EffMax != 48 || ls.LimitBy != "kharej" {
+	if ls.CfgMax != 256 || ls.CeilMode != ceilAuto || ls.PeerMax != 48 || ls.EffMax != 48 || ls.LimitBy != "kharej" {
 		t.Fatalf("status ceiling fields: %+v", ls)
 	}
 	if !strings.Contains(ls.CeilingText, "limited by the Kharej server") {
@@ -470,14 +470,14 @@ func TestDoctorManyLinks(t *testing.T) {
 	pinHW(t, 17408, 20)
 	d := &doctorReport{}
 	checkManyLinks(d, edge, cfg)
-	if l := strings.Join(d.lines, ""); !strings.Contains(l, "up to 300 parallel TLS connections") || !strings.Contains(l, "owner's decision") {
-		t.Fatalf("300-link edge: %v", d.lines)
+	if l := strings.Join(d.lines, ""); !strings.Contains(l, "up to 500 parallel TLS connections") || !strings.Contains(l, "owner's decision") {
+		t.Fatalf("500-link edge: %v", d.lines)
 	}
-	writeLive(t, cfg, liveStatus{CfgMax: 300, PeerMax: 64, EffMax: 64})
+	writeLive(t, cfg, liveStatus{CfgMax: 500, PeerMax: 64, EffMax: 64})
 	d = &doctorReport{}
 	checkManyLinks(d, edge, cfg)
 	l := strings.Join(d.lines, "")
-	if !strings.Contains(l, "the Kharej server allows at most 64 links, this one 300") || strings.Contains(l, "parallel TLS") {
+	if !strings.Contains(l, "the Kharej server allows at most 64 links, this one 500") || strings.Contains(l, "parallel TLS") {
 		t.Fatalf("reverse, Kharej at 64: %v", d.lines)
 	}
 	pinHW(t, lowRAM, lowCPU)
@@ -514,18 +514,18 @@ func TestDoctorTCPMem(t *testing.T) {
 // carrier carried 28, and 300 udp carriers ran with p99 121 ms and no drop).
 // Explicit numbers and an absent max_links are untouched.
 func TestDgtunAutoCeilingIsTheStreamPools(t *testing.T) {
-	pinHW(t, 17408, 20) // the production Iran server: auto 300
+	pinHW(t, 17408, 20) // the production Iran server: auto 500 (l531; was 300)
 	for _, c := range []struct {
 		cfg  string
 		want int
 	}{
-		{`{"carrier":"dgtun","encap":"gre","max_links":0}`, 300},
+		{`{"carrier":"dgtun","encap":"gre","max_links":0}`, 500},
 		{`{"carrier":"dgtun","encap":"icmp","max_links":0}`, icmpMaxLinks}, // icmp: see TestICMPTunCeiling
-		{`{"carrier":"dgtun","max_links":0}`, 300},
-		{`{"carrier":"dgtun","encap":"udp","max_links":0}`, 300},
+		{`{"carrier":"dgtun","max_links":0}`, 500},
+		{`{"carrier":"dgtun","encap":"udp","max_links":0}`, 500},
 		{`{"carrier":"dgtun","encap":"gre","max_links":200}`, 200}, // explicit: as written
 		{`{"carrier":"dgtun","encap":"gre"}`, 32},                  // absent: the historical 32
-		{`{"carrier":"mtcp","max_links":0}`, 300},
+		{`{"carrier":"mtcp","max_links":0}`, 500},
 	} {
 		var fc fileConfig
 		if err := json.Unmarshal([]byte(c.cfg), &fc); err != nil {
@@ -725,8 +725,8 @@ func TestICMPTunCeiling(t *testing.T) {
 		{`{"carrier":"dgtun","encap":" ICMP "}`, icmpMaxLinks, ceilICMP},
 		{`{"carrier":"dgtun","encap":"icmp","max_links":40}`, 40, ceilFixed},
 		{`{"carrier":"dgtun","encap":"icmp","max_links":4}`, 4, ceilFixed},
-		{`{"carrier":"dgtun","encap":"udp","max_links":0}`, 300, ceilAuto},
-		{`{"carrier":"mtcp","encap":"icmp","max_links":0}`, 300, ceilAuto}, // encap means nothing to mtcp
+		{`{"carrier":"dgtun","encap":"udp","max_links":0}`, 500, ceilAuto},
+		{`{"carrier":"mtcp","encap":"icmp","max_links":0}`, 500, ceilAuto}, // encap means nothing to mtcp
 	} {
 		var fc fileConfig
 		if err := json.Unmarshal([]byte(c.cfg), &fc); err != nil {

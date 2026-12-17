@@ -50,8 +50,8 @@ func TestProfilesScaleWithHardware(t *testing.T) {
 	}
 }
 
-// The link-pool ceiling: one link per 48 MB of RAM (worst-case link buffers
-// <= 25% of RAM), at most 300, at most 128 below 4 cores, a single core keeps
+// The link-pool ceiling: one link per 32 MB of RAM (worst-case link buffers
+// <= 3/8 of RAM; l531, was 48 MB / a quarter), at most 500 (was 300), at most 128 below 4 cores, a single core keeps
 // its profile value, and never below the profile value a server had before.
 // This is the single source of truth the engine, installer and doctor use.
 func TestRecommendedMaxLinks(t *testing.T) {
@@ -63,17 +63,20 @@ func TestRecommendedMaxLinks(t *testing.T) {
 		{512, 1, "low", 32},     // typical tiny VPS
 		{1024, 1, "low", 32},    // common 1 GB Iran VPS — stays 32 (no OOM risk)
 		{1536, 2, "medium", 48}, // medium threshold
-		{2048, 2, "medium", 48},
-		{2048, 4, "high", 64}, // cores lift a borderline box; RAM allows 42
-		{4096, 1, "high", 64}, // single core keeps its profile value
-		{4096, 2, "high", 85}, // 4096/48
-		{8192, 8, "high", 170},
+		{2048, 2, "medium", 64}, // 2048/32
+		{2048, 4, "high", 64},   // cores lift a borderline box; RAM allows 64
+		{4096, 1, "high", 64},   // single core keeps its profile value
+		{4096, 2, "high", 128},  // 4096/32, also the few-cores cap
+		{8192, 8, "high", 256},
 		{8192, 2, "high", 128}, // below 4 cores
-		{14400, 4, "high", 300},
-		{16384, 4, "high", 300},
-		{17408, 20, "high", 300}, // the Iran production server
-		{22528, 12, "high", 300}, // the Kharej production server
-		{65536, 64, "high", 300},
+		{9600, 4, "high", 300},
+		{14400, 4, "high", 450},
+		{16000, 4, "high", 500},
+		{16384, 4, "high", 500},
+		{17408, 20, "high", 500}, // the Iran production server (was 300; 48 MB would give 362)
+		{22528, 12, "high", 500}, // the Kharej production server
+		{30720, 16, "high", 500},
+		{65536, 64, "high", 500},
 	}
 	for _, c := range cases {
 		if p := ProfileFor(c.ram, c.cpu); p != c.wantProfile {
@@ -104,8 +107,10 @@ func TestRecommendedMaxLinks(t *testing.T) {
 				t.Fatalf("single core RecommendedMaxLinks(%d,1)=%d above 64", ram, m)
 			case cpu < 4 && m > 128:
 				t.Fatalf("RecommendedMaxLinks(%d,%d)=%d above 128 below 4 cores", ram, cpu, m)
-			case m > old(ram, cpu) && m*LinkWorstCaseMiB > ram/4+LinkWorstCaseMiB:
-				t.Fatalf("RecommendedMaxLinks(%d,%d)=%d: worst case %d MiB above a quarter of RAM", ram, cpu, m, m*LinkWorstCaseMiB)
+			case m > old(ram, cpu) && m*LinkWorstCaseMiB > ram*3/8+LinkWorstCaseMiB:
+				t.Fatalf("RecommendedMaxLinks(%d,%d)=%d: worst case %d MiB above 3/8 of RAM", ram, cpu, m, m*LinkWorstCaseMiB)
+			case m*LinkWorstCaseMiB >= ram/2 && m > old(ram, cpu):
+				t.Fatalf("RecommendedMaxLinks(%d,%d)=%d: worst case %d MiB reaches the Go soft limit (half of RAM)", ram, cpu, m, m*LinkWorstCaseMiB)
 			}
 		}
 	}
@@ -116,11 +121,11 @@ func TestMaxLinksReason(t *testing.T) {
 		ram, cpu int
 		want     string
 	}{
-		{17408, 20, "17.0 GB RAM, 20 cores: one link per 48 MB of RAM, at most 300"},
+		{17408, 20, "17.0 GB RAM, 20 cores: one link per 32 MB of RAM, at most 500"},
 		{1024, 1, "1.0 GB RAM, 1 core: a single core keeps its low-profile 32"},
 		{2048, 4, "2.0 GB RAM, 4 cores: the high-profile 64 (RAM allows no more)"},
-		{8192, 2, "8.0 GB RAM, 2 cores: one link per 48 MB of RAM, at most 128 below 4 cores"},
-		{8192, 8, "8.0 GB RAM, 8 cores: one link per 48 MB of RAM, worst-case link buffers <= 25% of RAM"},
+		{8192, 2, "8.0 GB RAM, 2 cores: one link per 32 MB of RAM, at most 128 below 4 cores"},
+		{8192, 8, "8.0 GB RAM, 8 cores: one link per 32 MB of RAM, worst-case link buffers <= 37.5% of RAM"},
 	} {
 		if got := MaxLinksReason(c.ram, c.cpu); got != c.want {
 			t.Errorf("MaxLinksReason(%d,%d)=%q, want %q", c.ram, c.cpu, got, c.want)

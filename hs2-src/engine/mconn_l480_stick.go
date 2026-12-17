@@ -373,9 +373,10 @@ func (e *mconnEdge) l480FirstPick(l Link, rel func()) (Link, func()) {
 func (m *LinkManager) l480SilentLinks(skip []Link) []Link {
 	nowc := ctrlNow()
 	var out []Link
+	in := l539SkipIdx(skip) // l539 (mconn_l539_skipfast.go)
 	m.mu.RLock()
 	for _, ml := range m.links {
-		if ml.aliveCheap() && !slices.Contains(skip, ml.link) && l488Avoid(ml.mtr, nowc) {
+		if ml.aliveCheap() && !in(ml.link) && l488Avoid(ml.mtr, nowc) {
 			out = append(out, ml.link)
 		}
 	}

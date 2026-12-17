@@ -208,7 +208,8 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			n := m.h6.fromHedge(p)
 			m.h6mu.Unlock()
 			if n > 0 {
-				m.l525Rx() // HS2_L525_TRACE
+				m.l525Rx()    // HS2_L525_TRACE
+				m.l532Rx(nil) // HS2_L532_TTFB (a hedge copy)
 				return n, nil, true
 			}
 		}
@@ -229,7 +230,8 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 		}
 		n, err := s.rw.Read(want)
 		if n > 0 {
-			m.l525Rx() // HS2_L525_TRACE
+			m.l525Rx()  // HS2_L525_TRACE
+			m.l532Rx(s) // HS2_L532_TTFB
 		}
 		if n > 0 && m.rawRecvd.Add(int64(n)) == int64(n) && stripeLog {
 			m.firstRx.CompareAndSwap(0, monoNano(time.Now()))

@@ -42,6 +42,11 @@ func pickWaitSkip(ctx context.Context, lm *LinkManager, hold bool, skip []Link) 
 
 // pickSkip is Pick leaving out the links in skip.
 func (m *LinkManager) pickSkip(skip []Link) (Link, func(), bool) {
+	if l539SkipFast.Load() && lmFastPick.Load() { // l539 (mconn_l539_skipfast.go)
+		if l, rel, ok, done := m.pickSkipFast(skip); done {
+			return l, rel, ok
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ml, _ := m.pickLockedSkipFP(0, skip)

@@ -30,6 +30,12 @@ func TestL493SafeMoveNoReset(t *testing.T) {
 }
 
 func l493SafeMoveRun(t *testing.T, on bool) (error, uint64, uint64) {
+	return l493SafeMoveRunT(t, on, true)
+}
+
+// l493SafeMoveRunT: trickle false: Iran writes nothing during the download
+// (l554: Iran's own queue on the ended sub is not what the test looks at).
+func l493SafeMoveRunT(t *testing.T, on, trickle bool) (error, uint64, uint64) {
 	setB449(t, true) // stuck 600 ms, hard 3 s
 	oldOn, oldMx, oldSc := l493SafeMove, l493SafeMoveMx, subResendScope
 	l493SafeMove, l493SafeMoveMx = on, 20*time.Second
@@ -45,7 +51,7 @@ func l493SafeMoveRun(t *testing.T, on bool) (error, uint64, uint64) {
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() { // Iran's request trickle
-		for {
+		for trickle {
 			select {
 			case <-stop:
 				return
@@ -84,6 +90,13 @@ func l493SafeMoveRun(t *testing.T, on bool) (error, uint64, uint64) {
 	time.Sleep(4500 * time.Millisecond) // past b449HardFor (3 s)
 	release()
 	err := <-res
+	iran.mu.Lock()
+	ie := iran.err
+	iran.mu.Unlock()
+	exit.mu.Lock()
+	ee := exit.err
+	exit.mu.Unlock()
+	t.Logf("read err %v; iran end %v; exit end %v", err, ie, ee)
 	iran.Close()
 	exit.Close()
 	return err, b449Stat.hard.Load() - h0, l493SafeStat.held.Load() - s0

@@ -179,6 +179,11 @@ type rescueRing struct {
 	uCov  atomic.Bool  // ul268Covered: a data-dark rescue may start (read under mu)
 	uHeld atomic.Int64 // n, readable under mu (ul268CoverNowLocked)
 	uTotA atomic.Int64 // uTot, readable under mu
+	// l543 (l543_heavykeep.go): a heavy lite conn's in-flight keep target
+	kWant  int   // the cap the in-flight need wants (0: none)
+	kB     int   // bytes of buf above rrRingCap charged to l543Max
+	kLowT0 int64 // monoNano: since when the need is at most half kWant
+	kAt    int64 // monoNano: the last need reading (l543Every)
 }
 
 func rescueMemTake(n int) bool {
@@ -191,7 +196,11 @@ func rescueMemTake(n int) bool {
 
 func (r *rescueRing) capB() int {
 	if r.rec {
-		return r.b375Cap() // b375: in-flight floor + young window (rrCapFor when off)
+		c := r.b375Cap() // b375: in-flight floor + young window (rrCapFor when off)
+		if r.kWant > c && l543On.Load() {
+			c = r.kWant // l543: a heavy lite conn's in-flight
+		}
+		return c
 	}
 	if r.u268 {
 		return ul268RawCap(r.uRate)
@@ -269,10 +278,17 @@ func (r *rescueRing) add(p []byte) {
 			// cd152: growth past the old fixed cap comes from its own
 			// budget (rrBigMax): the crowd's rings fill rrMemCap. Not
 			// there: the ring stays as it is.
-			if r.bigTake(size - len(r.buf)) { // mb174: tiers
-				r.big += size - len(r.buf)
+			if r.l543Grow(size - len(r.buf)) {
+				// l543: a heavy lite conn's keep, from its own budget
 			} else {
-				size = len(r.buf)
+				if r.kWant > 0 {
+					size = max(min(size, r.b375Cap()), len(r.buf)) // l543 refused: the old cap
+				}
+				if r.bigTake(size - len(r.buf)) { // mb174: tiers
+					r.big += size - len(r.buf)
+				} else {
+					size = len(r.buf)
+				}
 			}
 		} else if !r.memTake(size - len(r.buf)) {
 			rescueStat.overCap.Add(1)
@@ -341,8 +357,9 @@ func (r *rescueRing) get(from, end uint64) ([]byte, bool) {
 func (r *rescueRing) release() {
 	if r.buf != nil {
 		if r.rec {
-			rrStat.mem.Add(-int64(len(r.buf) - r.big))
+			rrStat.mem.Add(-int64(len(r.buf) - r.big - r.kB))
 			rrStat.big.Add(-int64(r.big))
+			l543Stat.mem.Add(-int64(r.kB))
 			rrStat.bigCall.Add(-int64(r.bigC))
 		} else {
 			rescueStat.mem.Add(-int64(len(r.buf) - r.ulBig))
@@ -350,7 +367,7 @@ func (r *rescueRing) release() {
 		}
 		rpPut(r.buf) // gc296
 	}
-	r.buf, r.head, r.n, r.big, r.bigC, r.lowT0, r.ulBig = nil, 0, 0, 0, 0, 0, 0
+	r.buf, r.head, r.n, r.big, r.bigC, r.lowT0, r.ulBig, r.kB = nil, 0, 0, 0, 0, 0, 0, 0
 	r.uCov.Store(false)
 	// review-rel69k #2: the rate window and a budget refusal start over;
 	// uTot keeps counting (a fresh ring never holds the bytes written before

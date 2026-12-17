@@ -185,6 +185,7 @@ func TestL493DupHoldStall(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		t.Run(map[bool]string{true: "on", false: "off"}[on], func(t *testing.T) {
 			setB449(t, true)
+			setL546(t, false)          // l546 HS2_L546_DUPRATE holds the same window by itself: test l493d alone
 			b449StuckFor = time.Minute // b449 arms but does not move here: the window decision is what is tested
 			old := l493DupHold
 			l493DupHold = on

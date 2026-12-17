@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/xtaci/smux"
 )
 
 // rc15p1Snap holds the rc15.1 keys as the package init left them (this file
@@ -35,10 +37,14 @@ func init() {
 		"ALLDARK": l512AllDark.Load(), "LIVEOPEN": l512LiveOpen.Load(), "UPGDIAG": l513UpgDiag.Load(),
 		"RETIRESAFE": retireSafeOn, "RSQUIET3000": retireSafeQuiet == 3*time.Second,
 		"HEDGEFAST": lbHedgeFast, "H8ADAPT": l514H8Adapt, "H8AMAX40": h8aMax == 40*time.Millisecond,
-		"CALLDIV": l517Div.Load(), "SPARECAP": l522SpareCap.Load(), "SPARECAPPCT0": l522SpareCapPct.Load() == 0,
+		"CALLDIV": l517Div.Load(), "SPARECAP": l522SpareCap.Load(), "SPARECAPPCT25": l522SpareCapPct.Load() == 25,
 		"UPGFAST": l523UpgFast.Load(), "H8MS8": hedge8Wait == 8*time.Millisecond,
 		"RSMAX30000": retireSafeMax == 30*time.Second, "RSTFLUSH": l528RstFlush.Load(),
-		"L525TRACE": l525On, "LITEFAST": l526LiteFast, "SLOWH8": l529SlowH8, "SLOWH8MS2": l529SlowH8Ms == 2*time.Millisecond,
+		"L525TRACE": l525On, "L532TTFB": l532On, "AVOIDSET": l536AvoidSet.Load(), "LITEFAST": l526LiteFast, "SLOWH8": l529SlowH8, "SLOWH8MS2": l529SlowH8Ms == 2*time.Millisecond,
+		"SKIPFAST": l539SkipFast.Load(), "SESSWAKE": smux.SessWake(), "SENDBATCH": smuxSendBatch == sendBatchDefault,
+		"L540DUPPRIM": l540DupPrim.Load(),
+		"L537LASTSUB": l537LastSub.Load(), "L537IDLEHOLD": l537IdleHold.Load(), "L540LASTOPEN": l540LastOpen.Load(), "L549LIVEOPEN": l549LiveOpen.Load(), "L550HSPOOL": l550HSPool.Load(),
+		"L543HEAVYKEEP": l543On.Load(), "L553KEEPADAPT": l553Adapt.Load(), "L554MOVEQ": l554MoveQ.Load(), "L546DUPRATE": l546DupRate.Load(),
 	}
 }
 
@@ -63,7 +69,13 @@ func init() {
 // TestP9preV6LogDefault). rc15p9: HS2_L508_RETIRESAFE_MAX_MS=30000 (l530),
 // HS2_L528_RSTFLUSH on (exit, l528), HS2_LITE_HEDGE8_MS=8 (exit, l529),
 // HS2_L525_TRACE off (lab only), HS2_L526_LITEFAST off (Iran) and
-// HS2_L529_SLOWH8 off (exit, SLOWH8_MS 2).
+// HS2_L529_SLOWH8 off (exit, SLOWH8_MS 2). rc15p10 (l534): HS2_L522_SPARECAP
+// on with HS2_L522_SPARECAP_PCT=25 (exit); HS2_L532_TTFB on (Iran, log only, l532);
+// HS2_L536_AVOIDSET on (both, l536). rc15p11: HS2_L539_SKIPFAST on (Iran, l539),
+// HS2_L542_SESSWAKE on (both, l542), HS2_SMUX_SENDBATCH=1 (both, l548);
+// HS2_L540_DUPPRIM stays off (l550: F3, the only copy waits on a cut primary).
+// rc15p12 (l553/l554/l556): HS2_L543_HEAVYKEEP, HS2_L553_KEEPADAPT and
+// HS2_L554_MOVEQ on (sender side); HS2_L546_DUPRATE stays off.
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -77,7 +89,10 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L512_SAMEPATH", "HS2_L512_FRESH_MS", "HS2_L512_ALLDARK", "HS2_L512_LIVEOPEN", "HS2_L513_UPGDIAG",
 		"HS2_L508_RETIRESAFE", "HS2_L508_RETIRESAFE_MS", "HS2_L508_HEDGEFAST", "HS2_L514_H8ADAPT", "HS2_L514_H8ADAPT_MAX_MS", "HS2_L517_CALLDIV",
 		"HS2_L522_SPARECAP", "HS2_L522_SPARECAP_PCT", "HS2_L523_UPGFAST", "HS2_LITE_HEDGE8_MS", "HS2_L508_RETIRESAFE_MAX_MS",
-		"HS2_L528_RSTFLUSH", "HS2_L525_TRACE", "HS2_L526_LITEFAST", "HS2_L529_SLOWH8", "HS2_L529_SLOWH8_MS"} {
+		"HS2_L528_RSTFLUSH", "HS2_L525_TRACE", "HS2_L526_LITEFAST", "HS2_L529_SLOWH8", "HS2_L529_SLOWH8_MS", "HS2_L532_TTFB", "HS2_L536_AVOIDSET",
+		"HS2_L539_SKIPFAST", "HS2_L542_SESSWAKE", "HS2_SMUX_SENDBATCH", "HS2_L540_DUPPRIM",
+		"HS2_L537_LASTSUB", "HS2_L537_IDLEHOLD", "HS2_L540_LASTOPEN", "HS2_L549_LIVEOPEN", "HS2_L550_HSPOOL",
+		"HS2_L543_HEAVYKEEP", "HS2_L553_KEEPADAPT", "HS2_L554_MOVEQ", "HS2_L546_DUPRATE"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -91,9 +106,12 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L507HEDGE": true, "CUTIDLE30": true, "IDLEMOVE": true, "L511PS500": true, "JRNARROW": false,
 		"SAMEPATH": true, "L512FRESH300": true, "ALLDARK": false, "LIVEOPEN": false, "UPGDIAG": true,
 		"RETIRESAFE": true, "RSQUIET3000": true, "HEDGEFAST": true, "H8ADAPT": true, "H8AMAX40": true, "CALLDIV": true,
-		"SPARECAP": false, "SPARECAPPCT0": true, "UPGFAST": false, "H8MS8": true, "RSMAX30000": true,
-		"RSTFLUSH": true, "L525TRACE": false, "LITEFAST": false, "SLOWH8": false, "SLOWH8MS2": true,
-		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false}
+		"SPARECAP": true, "SPARECAPPCT25": true, "UPGFAST": false, "H8MS8": true, "RSMAX30000": true,
+		"RSTFLUSH": true, "L525TRACE": false, "L532TTFB": true, "AVOIDSET": true, "LITEFAST": true, "SLOWH8": true, "SLOWH8MS2": true,
+		"CALLPEND": false, "CALLLIVE": false, "JOINRES": false, "JOINPRIM": false,
+		"SKIPFAST": true, "SESSWAKE": true, "SENDBATCH": true, "L540DUPPRIM": false,
+		"L537LASTSUB": true, "L537IDLEHOLD": true, "L540LASTOPEN": true, "L549LIVEOPEN": true, "L550HSPOOL": true,
+		"L543HEAVYKEEP": true, "L553KEEPADAPT": true, "L554MOVEQ": true, "L546DUPRATE": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
 			t.Errorf("%s default = %v, want %v", k, rc15p1Snap[k], w)

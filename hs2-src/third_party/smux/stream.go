@@ -100,6 +100,9 @@ type Stream struct {
 
 	// hs2 dl76 (trace.go): nil unless Trace
 	tr *streamTrace
+
+	// hs2 l542 (sesswake.go): nil unless SetSessWake(true) at creation
+	sessErr *sessErrWake
 }
 
 // newStream initiates a Stream struct
@@ -118,6 +121,9 @@ func newStream(id uint32, frameSize int, sess *Session) *Stream {
 	s.abandonCh = make(chan struct{})
 	s.peerWindow = initialPeerWindow // set to initial window size
 	s.lastRead.Store(nowNano())
+	if sessWake.Load() {
+		s.sessErr = &sessErrWake{ch: make(chan struct{})}
+	}
 	if sess.config.Version == 2 && sess.config.AutoWindow != nil {
 		s.aw = newStreamAW(sess.config.AutoWindow, sess.config.MaxStreamBuffer)
 	}
@@ -420,6 +426,26 @@ func (s *Stream) waitRead() error {
 		timer = time.NewTimer(time.Until(d))
 		defer timer.Stop()
 		deadline = timer.C
+	}
+
+	if w := s.sessErr; w != nil {
+		select {
+		case <-s.chReadEvent:
+			return nil
+		case <-s.chFinEvent:
+			s.bufferLock.Lock()
+			defer s.bufferLock.Unlock()
+			if len(s.buffers) > 0 {
+				return nil
+			}
+			return io.EOF
+		case <-w.ch:
+			return s.sessErrValue()
+		case <-deadline:
+			return ErrTimeout
+		case <-s.die:
+			return io.ErrClosedPipe
+		}
 	}
 
 	select {
