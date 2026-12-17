@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p13 && chmod 755 /usr/local/bin/hs2-rel69r15p13
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p13 ca6bfba6
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p14 && chmod 755 /usr/local/bin/hs2-rel69r15p14
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p14 d0a8a405
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,15 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p14** (l559 + the probe's link rule; no frame change, ZDU kharej-first safe, a mixed
+  rel69r-rc15p13 / rel69r-rc15p14 pair is safe): **on** `HS2_L559_PROBE` (Iran) and `HS2_L559_RESPONDER` (Kharej,
+  announces ext bit 19). A probe connection and every sub of it (first, hedge, joins, rescue, stripes, end notice)
+  goes only to a link whose own peer announced bit 19 (a mark in the avoid list, like the ZDU pin; a pick of a link
+  without it is refused, `rej=`), so in a ZDU window an old Kharej never sees the 65535 tag (xray would read 32 bad
+  bytes). No such link in the generation new connections go to: the round is skipped (`nobit=`). A probe is never in
+  the user counters (l532, the mconn open/total gauges on both sides); the panel never sees it (the responder is
+  inside hs2, not xray). `=0` on each restores rel69r-rc15p13. Simpler: run the rel69r-rc15p13 binary (Iran first,
+  then Kharej);
 - **before rel69r-rc15p13** (no wire change, a mixed rel69r-rc15p12 / rel69r-rc15p13 pair is safe): **on**
   `HS2_L546_DUPRATE` (sender side, both ends: a long dup window of a busy writer keeps dup off; rc15p12 lab 8 pairs:
   heavy cuts 2 -> 0, Iran RSS ~+83 MB), `HS2_L557_DIVSKIP` (Iran: a CALLDIV widened avoid list that covers the whole
@@ -1589,6 +1598,7 @@ older behaviour.
 | `HS2_L543_HEAVYKEEP` (l543 / l553, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | no wire change: a heavy connection's rescue ring keeps `HS2_L543_KEEP_MB` (6) of sent bytes, charged to a global budget (`HS2_L543_BUDGET_MB`); lab heavy cuts 6 -> 0 in two series, latency / CPU equal, Iran RSS ~+89 MB |
 | `HS2_L553_KEEPADAPT` (l553 / l554, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | needs HEAVYKEEP: the ring cap grows up to `HS2_L553_KEEP_MAX_MB` (16) while under half the global budget is spent; ring-cap kind (darkcall covered=false) 2 -> 0 in 9 pairs |
 | `HS2_L554_MOVEQ` (l554 / l556, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | a b449 hard move of a stuck primary gives its queued chunks to a fresh sub on another link (no reset, no SAFEMOVE hold when covered); r12B kind 5 -> 0 in 10 runs |
+| `HS2_L559_PROBE`, `HS2_L559_PROBE_MS`, `HS2_L559_RESPONDER` (l559, rel69r-rc15p14) | **on** / 2000 / **on** (`=0` off) | Iran / Iran / Kharej | log only, no frame change: Iran sends one tiny light connection every 2 s through the real user path (pick, open, hedge, exit dial) to a responder inside the exit hs2 (127.0.0.1, port tag 65535, only without an own route for it; the exit announces ext bit 19 `capExtL559Probe`, Iran probes only toward it); probes ride only links whose own peer has the bit; one line a minute `l559 probe 60s n ok fail skip nobit rej p50/p90/p99/max \| <200 <500 <1s <3s %` = the tunnel's own light-user latency, no app or target in it. The `l532 ttfb` line also gets `idle` (accept -> first app Write, the client's own wait) and `req<200/<500/<1s/<3s` shares |
 | `HS2_L546_DUPRATE` (l546, rel69r-rc15p13) | **on** (`=0` off) | sender (both) | no wire change: a dup window that ends long counts as quiet (dup back on) only if the writer was really idle (its previous Write returned >= the heavy window before); a busy writer above the dup rate keeps dup off, so its chunks are not left on a single second sub; rc15p12 lab 8 pairs: heavy cuts 2 -> 0, latency / CPU equal, Iran RSS ~+83 MB; counter `held` |
 | `HS2_L557_DIVSKIP` (l557, rel69r-rc15p13) | **on** (`=0` off) | Iran | no wire change: `l517Pick` skips a CALLDIV placement whose widened avoid list (counted under the same lock) covers every link of the pool (it could only return "no link"), so the chosen link is the same; 500-link pick 1.01 -> 0.24 ms; `mem:` line ` · l557 divskip both N iran N` |
 | `HS2_L552_SRCSPREAD` (l552, rel69r-rc15p13) | **16** sources (`=0` off, `=1` = 16, `=N` 2-254) | Kharej (exit) | no wire change: a dial to a loopback IPv4 target (the panel on this server, 127.0.0.1:port) goes out from 127.0.0.1..127.0.0.N in turn, with IP_BIND_ADDRESS_NO_PORT (connect() picks the port by the 4-tuple); in a storm connect() no longer walks the ports held by ESTABLISHED / TIME_WAIT connections to the same target, and the cap per panel port becomes N x the ephemeral range; EADDRNOTAVAIL moves on to the next source; counter `obs_exit_spread`. Cost: the panel sees up to N source IPs (a per-user IP limit would count them); lab1 l552 16k storm with the production port range: connect 40 % -> 2 % of the exit's storm CPU, storm recovery p99 6.9 -> 2.5 s |

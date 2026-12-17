@@ -101,6 +101,9 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 		}
 		l, rel, ok := e.l508HedgePick(hedgeR, p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go); HS2_L508_HEDGEFAST
 		capRel()
+		if ok && !l559PickOK(l, rel, avoid) { // rc15p14: the probe's link rule, last check (l559_probe.go)
+			ok = false
+		}
 		if !ok {
 			if time.Now().After(deadline) || !sleepCtx(e.ctx, mconnPickGap) {
 				break

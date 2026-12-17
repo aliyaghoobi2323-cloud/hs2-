@@ -178,6 +178,9 @@ func avoided(l Link, avoid []any) bool {
 			return true
 		}
 	}
+	if l559MarkAvoids(l, avoid) { // rc15p14: the probe's link rule (l559_probe.go)
+		return true
+	}
 	if zduOn.Load() {
 		return zduPinAvoids(l, avoid) // ZDU generation pin (zdu_pin.go)
 	}
@@ -550,6 +553,9 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 		} else {
 			l, rel, ok = e.l508HedgePick(hedgeR && e.first, p, avoid) // HS2_MCONN_CALL_AVOID (mconn_call.go); HS2_L508_HEDGEFAST
 		}
+		if ok && !l559PickOK(l, rel, avoid) { // rc15p14: the probe's link rule, last check (l559_probe.go)
+			ok = false
+		}
 		if !ok {
 			if time.Now().After(deadline) {
 				break
@@ -657,6 +663,13 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 			if l, rel, ok = e.lm.pickPlaneCall(p, avoid); !ok {
 				return nil, nil, false, false
 			}
+		}
+	}
+	if l559Live.Load() > 0 && l559Marked(avoid) && !linkL559(l) {
+		// rc15p14: pickWait knows no mark; the probe goes to a link with the bit
+		rel()
+		if l, rel, ok = e.lm.pickPlaneCall(p, avoid); !ok {
+			return nil, nil, false, false
 		}
 	}
 	if stripeLog {
@@ -814,9 +827,11 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 			mc.setStripeUp() // HS2_MCONN_STRIPE_UP (mconn_stripe_up.go)
 		}
 	}
-	mconnStat.total.Add(1)
-	mconnStat.open.Add(1)
-	defer mconnStat.open.Add(-1)
+	if !e.l559Probe() { // rc15p14: a probe is no user conn (l559_probe.go)
+		mconnStat.total.Add(1)
+		mconnStat.open.Add(1)
+		defer mconnStat.open.Add(-1)
+	}
 	tOpen := time.Since(t0)
 	if relayStreamHC(user, mc, nil, hcIf(lm.exitInfo.Load().halfClose(), hcEdge)) { // hc183
 		mconnUserRst.Add(1) // fx170: the download was cut; the user got an RST
@@ -1131,7 +1146,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 		if l502TombRefuse(tbl, id, role, st) { // HS2_L502_TOMB (l502_tomb.go): a late sub of an ended conn
 			return
 		}
-		target, ok := cfg.routeTable().Target(port)
+		target, ok := l559ExitTarget(cfg.routeTable(), port) // l559 probe responder (l559_probe.go)
 		if !ok {
 			cfg.noRoute.note(port, "tcp", cfg.Log)
 			st.Close()
@@ -1192,9 +1207,11 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			rtrace("%x exit fresh conn from a rescue join", id)
 		}
 		defer tbl.remove(id, mc)
-		mconnStat.total.Add(1)
-		mconnStat.open.Add(1)
-		defer mconnStat.open.Add(-1)
+		if !l559ExitProbe(port, target) { // rc15p14: a probe is no user conn (l559_probe.go)
+			mconnStat.total.Add(1)
+			mconnStat.open.Add(1)
+			defer mconnStat.open.Add(-1)
+		}
 		if raw {
 			// no watcher goroutine: the sub is closed by the connection
 			c := cfg.traffic.openSub(mtr)

@@ -205,15 +205,16 @@ func TestStripeUpCap(t *testing.T) {
 	// hs133: ext bit10 (capExtMConnKeepStall) follows its own key
 	// xs261: ext bit14 (capExtMConnXS) follows HS2_XS261
 	// zdu350: ext bit15 (capExtZDU) follows HS2_ZDU
-	if infoExt()&^(capExtMConnKeepStall|capExtHalfClose|capExtMConnXS|capExtZDU) != capExtMConnStripe|capExtMConnOverlap {
+	// l559: ext bit19 (capExtL559Probe) follows HS2_L559_RESPONDER
+	if infoExt()&^(capExtMConnKeepStall|capExtHalfClose|capExtMConnXS|capExtZDU|capExtL559Probe) != capExtMConnStripe|capExtMConnOverlap {
 		t.Fatalf("ext %#x with the key off, want only the stripe bit", infoExt())
 	}
 	setStripeUp(t, true)
-	if infoExt()&^(capExtMConnKeepStall|capExtHalfClose|capExtMConnXS|capExtZDU) != capExtMConnStripe|capExtMConnStripeUp|capExtMConnOverlap {
+	if infoExt()&^(capExtMConnKeepStall|capExtHalfClose|capExtMConnXS|capExtZDU|capExtL559Probe) != capExtMConnStripe|capExtMConnStripeUp|capExtMConnOverlap {
 		t.Fatalf("ext %#x with the key on", infoExt())
 	}
 	stripeK.Store(0)
-	if infoExt()&^(capExtHalfClose|capExtMConnXS|capExtZDU) != 0 { // hc183, xs261, zdu350: their own bits
+	if infoExt()&^(capExtHalfClose|capExtMConnXS|capExtZDU|capExtL559Probe) != 0 { // hc183, xs261, zdu350: their own bits
 		t.Fatalf("ext %#x without HS2_MCONN_STRIPE", infoExt())
 	}
 	if mconnCap() != capMConn|capMConnRaw {

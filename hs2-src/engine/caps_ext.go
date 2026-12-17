@@ -27,7 +27,8 @@ package engine
 //	bit 16  capExtMConnHSRescue   b367 (mconn_b367_hsrescue.go, proposals/hsr367.md)
 //	bit 17  capExtLiteH6          mconn_b469n_h6wire.go (b469n)
 //	bit 18  capExtLiteHedge       mconn_rc15_hedgecap.go (rc15)
-//	bit 19+ free
+//	bit 19  capExtL559Probe       l559_probe.go (l559)
+//	bit 20+ free
 type capExtOwner struct {
 	Bit   uint
 	Name  string
@@ -55,4 +56,5 @@ var capExtOwners = []capExtOwner{
 	{16, "capExtMConnHSRescue", "b367 mconn_b367_hsrescue.go", false},
 	{17, "capExtLiteH6", "mconn_b469n_h6wire.go", true},
 	{18, "capExtLiteHedge", "mconn_rc15_hedgecap.go", true},
+	{19, "capExtL559Probe", "l559_probe.go", true},
 }

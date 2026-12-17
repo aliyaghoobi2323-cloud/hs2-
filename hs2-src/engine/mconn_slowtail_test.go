@@ -214,6 +214,11 @@ func TestMConnCloseSlowTailOverLinger(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow link")
 	}
+	// rc15p14: testHookUserMConnClosed fires on every user mConn's close; an
+	// l559 probe (every 2 s) closing mid-upload would darken the path early
+	pOn := l559On
+	l559On = false
+	t.Cleanup(func() { l559On = pOn })
 	withMConn(t, true)
 	const rate = 125000 // 1 Mbit/s
 	got := make(chan tailGot, 64)

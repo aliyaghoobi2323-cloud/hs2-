@@ -156,7 +156,7 @@ func (e *mconnEdge) zduTarget() zduInst {
 	}
 	if t := e.lm.zduCurrent(); t.known() {
 		zduStat.toCurrent.Add(1)
-		if mx := e.lm.zduMixNow(); mx != nil { // review issue 3: gradual shift (zdu_phase.go)
+		if mx := e.lm.zduMixNow(); mx != nil && !e.l559Probe() { // review issue 3: gradual shift (zdu_phase.go); a probe goes to the newest (l559HasLink)
 			return mx.pick()
 		}
 		return t
@@ -167,6 +167,7 @@ func (e *mconnEdge) zduTarget() zduInst {
 // zduAvoid adds the pin mark to an avoid list (a copy: the caller's backing
 // array is never written). Key off: avoid itself, no allocation.
 func (e *mconnEdge) zduAvoid(avoid []any) []any {
+	avoid = e.l559Avoid(avoid) // rc15p14: a probe only on links with capExtL559Probe (l559_probe.go)
 	if !zduOn.Load() {
 		return avoid
 	}
@@ -209,6 +210,9 @@ func zduPinAvoids(l Link, avoid []any) bool {
 // zduPickOK is the pick functions' last check: false (counted, rel run) when
 // a picker returned a link of another instance than the pin.
 func zduPickOK(l Link, rel func(), avoid []any) bool {
+	if !l559PickOK(l, rel, avoid) { // rc15p14: the probe's link rule (l559_probe.go)
+		return false
+	}
 	if !zduOn.Load() {
 		return true
 	}

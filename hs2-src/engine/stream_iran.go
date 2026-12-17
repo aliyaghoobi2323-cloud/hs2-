@@ -280,6 +280,7 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 		go edgeQueue.run(ctx, logf)
 	}
 	go lm.Run(ctx)
+	l559Start(ctx, lm, cfg.Ports) // HS2_L559_PROBE (l559_probe.go)
 	if reverse {
 		go acceptReverseLinks(ctx, cfg.RevListener, cfg.RevServer, lm, logf)
 	}

@@ -22,6 +22,39 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p14 — GitHub release 2026-12-17: rel69r-rc15p13 + built-in light-user latency probe (l559) restricted to links that announce it
+
+Source = branch rel69r-rc15p14 (HEAD `fff28525`). Since rel69r-rc15p13 `7e0626b9`: `843e6758` (l559: active probe on
+Iran `HS2_L559_PROBE`, responder and ext capability bit 19 `capExtL559Probe` on Kharej `HS2_L559_RESPONDER`; `idle`
+and `req<200/<500/<1s/<3s` shares on the `l532 ttfb` line) + `5ba8a742` (a probe and every sub of it ride only links
+whose own peer announced bit 19) + `f1e9840f` (tests only: `TestStripeUpCap` mask includes bit 19,
+`TestMConnCloseSlowTailOverLinger` turns the probe off). The last commit adds only lab notes (gate). 13 files under
+`hs2-src` (3 new, 10 changed); the installer is unchanged. No new frame or record type; the only wire-visible change is
+the new capability bit 19 in kindInfo, which older builds ignore. Mixed rc15p13/rc15p14 pairs were run both ways in the
+lab (an old Kharej never receives a probe; an old Iran sends none), plus a pool with an old and a new Kharej at once
+(ZDU-like window, both generation orders): the 65535 probe tag never reached the old Kharej.
+
+**Why.** Production l532 logs (Iran, 2026-12-15 18:00 .. 12-17 18:52 UTC, 2920 minutes) showed a light-user "full p90"
+of 0.3-13 s at peak, but ~60 % of it is the client's own wait between accept and its first Write (pre-opened sockets),
+and most of the rest does not correlate with any logged tunnel event (darkcall, stallpick, throttle, retiring, the
+hourly xray restart): it is late application replies (long-poll, push, slow targets). Passive logs cannot prove that,
+so the tunnel now measures itself: every 2 s Iran opens one tiny light connection through the real user path (pick,
+open, hedge, exit dial) to a responder inside the exit hs2 (127.0.0.1, port tag 65535; 32-byte request, 16-byte
+reply). One line a minute: `l559 probe 60s n ok fail skip nobit rej p50/p90/p99/max | <200 <500 <1s <3s %`. In the lab
+a 120-connection long-poll load pushed l532 req p90 to ~30 s while the probe stayed at 76-77 / 80-81 ms with 100 %
+under 200 ms; a 60 s path degradation (117 ms, 1 % loss) moved the probe p90 82 -> 242 ms within the same minute.
+Cost: 30 tiny connections a minute, CPU within noise. A probe is not counted in l532 or the mconn open/total gauges on
+either side, and the panel never sees it.
+
+**Link rule (`5ba8a742`).** In a ZDU window the pool can hold links to an old Kharej (no responder: the 65535 tag would
+go to the default route and xray would read 32 bad bytes). A probe connection now marks its avoid list like the ZDU pin
+(`l559OnlyMark`); `avoided()`, `zduPickOK`, `pickFirstLite` and both open loops refuse a link whose own peer did not
+announce bit 19 (`rej=`), and a round with no such link in the generation new connections go to is skipped (`nobit=`).
+
+**Gate (lab3, ABBA 6 vs 6 against rc15p13 `ca6bfba6`).** No significant regression (all p >= 0.33); no failed call, no
+heavy reset (EOF/OPENFAIL), no panic in either arm; the `l559 probe` line in B matches the harness probe (p50 77.1-77.6
+vs 77.5-77.7 ms). In production since 2026-12-17 20:14 UTC on all four units: ok=30 a minute, p50 80-82, p90 86-88 ms.
+
 ## rel69r-rc15p13 — GitHub release 2026-12-17: rel69r-rc15p12 + dup-rate gate on (l546) + CALLDIV doomed-placement skip (l557) + exit source spread over 16 loopback addresses (l552) + l513 crash fix
 
 Source = branch rel69r-rc15p13 (HEAD `7e0626b9`). Since rel69r-rc15p12 `2247b4f9`: `c08428ea` (`HS2_L546_DUPRATE`

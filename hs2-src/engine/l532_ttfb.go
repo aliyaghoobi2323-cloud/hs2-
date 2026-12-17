@@ -54,10 +54,11 @@ const (
 	l532First
 	l532Hedge
 	l532Capw
+	l532Idle // l559: accept -> the first app Write (the client's own wait, not the tunnel)
 	l532N
 )
 
-var l532Name = [l532N]string{"full", "req", "open", "v4", "v6", "first", "hedge", "capw"}
+var l532Name = [l532N]string{"full", "req", "open", "v4", "v6", "first", "hedge", "capw", "idle"}
 
 var l532Stat struct {
 	h     [l532N]l532Hist      // µs
@@ -81,7 +82,7 @@ func l532Obs(k int, us uint64) {
 // l532Start arms the counter for mc: t0 the accept, opened the first sub's
 // open (now). Iran only.
 func (m *mConn) l532Start(t0 time.Time, port int) {
-	if !l532On || m == nil || !m.iran || (l532Port != 0 && port != l532Port) {
+	if !l532On || m == nil || !m.iran || (l532Port != 0 && port != l532Port) || port == l559Port {
 		return
 	}
 	l532Once.Do(func() { go l532Loop() })
@@ -119,6 +120,7 @@ func (m *mConn) l532Rx(s *msub) {
 	l532Obs(l532Full, full)
 	if w := m.l532W.Load(); w != 0 {
 		l532Obs(l532Req, l532Us(now-w))
+		l532Obs(l532Idle, l532Us(w-m.l532A.Load())) // l559
 	}
 	if s == nil || s.idx > 0 {
 		l532Obs(l532Hedge, full)
@@ -192,6 +194,10 @@ func l532Line(last *[l532N]l532Snap, lastHeavy *uint64) string {
 	for k := l532V4; k < l532N; k++ {
 		fmt.Fprintf(&b, " | %s n=%d p50/p90/p99 %s/%s/%s", l532Name[k], d[k].Count(), ms(k, .5), ms(k, .9), ms(k, .99))
 	}
+	// l559: the share of conns whose answer came under each bound (req: from
+	// the request, the client's own wait left out); a tail of long-poll
+	// answers moves it by its own share only, while p90 jumps to their delay
+	fmt.Fprintf(&b, " | req<200/<500/<1s/<3s %s/%s/%s/%s %%", l559Share(d[l532Req], 200e3, 0), l559Share(d[l532Req], 500e3, 0), l559Share(d[l532Req], 1e6, 0), l559Share(d[l532Req], 3e6, 0))
 	fmt.Fprintf(&b, " | heavy %d (ms)", dh)
 	return b.String()
 }

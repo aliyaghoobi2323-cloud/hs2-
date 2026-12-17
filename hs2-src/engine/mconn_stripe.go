@@ -149,7 +149,8 @@ func infoExt() uint32 {
 	if mconnOn.Load() && mconnLite.Load() && liteHedge3 {
 		e |= capExtLiteHedge // rc15 (mconn_rc15_hedgecap.go)
 	}
-	e |= zduInfoExt() // zdu350 (zdu.go): HS2_ZDU=1 only
+	e |= l559InfoExt() // l559 (l559_probe.go): the exit answers probes
+	e |= zduInfoExt()  // zdu350 (zdu.go): HS2_ZDU=1 only
 	return e
 }
 
