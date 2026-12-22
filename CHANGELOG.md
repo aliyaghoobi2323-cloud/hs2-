@@ -22,6 +22,27 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p15 — GitHub release 2026-12-22: rel69r-rc15p14 + the second sub of an idle light connection is kept (l560)
+
+Source = branch rel69r-rc15p15 (HEAD `6e13c81b`, code `8f7d749f`), since rel69r-rc15p14 `fff28525`: **on**
+`HS2_L560_IDLEKEEP` (Iran, `=0` restores rel69r-rc15p14) and the `l560:` counter line. 7 files under `hs2-src` (2 new,
+5 changed); the installer is unchanged. No wire change; mixed rc15p14/rc15p15 pairs were run both ways in the lab.
+
+**Why.** A light connection that moves no byte also passed the "small" rule: it opened a second sub, closed it after
+10 s idle and asked again a second later, for as long as it lived. The process-wide duplication cap lined these
+connections up, so they joined in waves and queued for pick slots (production, 4.6 days: 37.9 M waits, 302 ms on
+average, 5.4 s at most). First subs and calls never queued there. The healthy second sub of an idle connection is now
+kept for 10-12.5 minutes; it is still closed when its link retires, is lowered or dark, at a ZDU drain, and at the first
+bytes while the duplication budget is capped.
+
+**Lab** (lab1). Steady load, 7000 idle connections, 3 pairs: queue waits 10-18 k -> 130-190 a minute, extra joins
+28-30 k -> 7.4-7.9 k, Iran CPU ~161 -> ~127 %. Gate with injected cuts, 5 pairs, rc15p14 -> rc15p15: probe p50/p90/p99
+79/174/787 -> 78/88/486 ms, failed idle connections 870 -> 219 of 20000, call failures 0 / 0, heavy speed equal.
+**Known limits:** one absolute threshold set before the gate was missed by the mixed pairs under injected cuts;
+rc15p14 with itself fails at the same rate there, and the mixed pairs without cuts had no failure. Older gate notes that
+say "heavy reset 0" are not reliable: the load script did not record those resets. RSS growth over many keep rounds was
+slow but not shown to level off. See `RELEASE-rel69r15p15.md`.
+
 ## rel69r-rc15p14 — GitHub release 2026-12-17: rel69r-rc15p13 + built-in light-user latency probe (l559) restricted to links that announce it
 
 Source = branch rel69r-rc15p14 (HEAD `fff28525`). Since rel69r-rc15p13 `7e0626b9`: `843e6758` (l559: active probe on

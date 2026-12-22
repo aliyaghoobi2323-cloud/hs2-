@@ -490,6 +490,7 @@ func (m *mConn) rawTick() {
 		// it ends the connection (lab: 14-30 crowd failures a run).
 		case m.upgradeCappedLocked(now) && !m.rescueRawLocked(now): // HS2_LB_RESCUE_CUT (lb_rescue_cut.go)
 			obs.mconnLiteCapped.Add(1)
+			m.l560AskLocked(false)
 			m.tr.ev("lite: upgrade refused (duplication cap)")
 		case now.Before(m.lightRetryAt):
 		case !m.callUp && !st246Interactive(m.upLo) && !st244UpgradeToken(now): // HS2_ST244_UPG_RATE (mconn_st244.go): stay raw, ask at the next poll; st246: interactive flows not paced
@@ -498,6 +499,7 @@ func (m *mConn) rawTick() {
 				rescueDiagRawUp.Add(1)
 			}
 			m.lightOpening = true
+			m.l560AskLocked(true)
 			m.trLocked(trLiteUp)
 			avoid := m.callAvoidLocked(append([]any{avoidKey(m.raw1.key)}, m.deadAvoidLocked()...)) // HS2_MCONN_CALL_AVOID
 			avoid = m.rescueAvoidLocked(avoid, m.raw1.key)                                          // HS2_LB_RESCUE_CALLFREE

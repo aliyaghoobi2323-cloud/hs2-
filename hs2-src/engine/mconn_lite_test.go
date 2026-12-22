@@ -241,7 +241,11 @@ func TestMConnLiteIdleCloseNoLoss(t *testing.T) {
 		t.Fatalf("exit ended: %v", exit.err)
 	default:
 	}
-	// quiet both ways now: the second sub is closed after mLiteIdle
+	// quiet both ways now: the second sub is closed after mLiteIdle (the rule
+	// without HS2_L560_IDLEKEEP, which would keep it: on since rc15p15)
+	keep := l560On.Load()
+	l560On.Store(false)
+	t.Cleanup(func() { l560On.Store(keep) })
 	mWaitFor(t, "idle second sub closed", mLiteIdle+2*time.Second, func() bool { return liveSubs(iran) == 1 })
 	closeAndWait(t, iran, exit)
 	noLeak(t, before)

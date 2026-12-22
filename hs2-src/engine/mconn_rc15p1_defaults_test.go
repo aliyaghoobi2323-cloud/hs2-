@@ -45,7 +45,7 @@ func init() {
 		"L540DUPPRIM": l540DupPrim.Load(),
 		"L537LASTSUB": l537LastSub.Load(), "L537IDLEHOLD": l537IdleHold.Load(), "L540LASTOPEN": l540LastOpen.Load(), "L549LIVEOPEN": l549LiveOpen.Load(), "L550HSPOOL": l550HSPool.Load(),
 		"L543HEAVYKEEP": l543On.Load(), "L553KEEPADAPT": l553Adapt.Load(), "L554MOVEQ": l554MoveQ.Load(), "L546DUPRATE": l546DupRate.Load(),
-		"L557DIVSKIP": l557DivSkip.Load(), "L552SRCSPREAD16": exitSpreadN == 16,
+		"L557DIVSKIP": l557DivSkip.Load(), "L552SRCSPREAD16": exitSpreadN == 16, "L560IDLEKEEP": l560On.Load(),
 	}
 }
 
@@ -80,6 +80,7 @@ func init() {
 // rc15p13: HS2_L546_DUPRATE on (sender side, rc15p12 8 pairs), HS2_L557_DIVSKIP
 // on (Iran, l557) and HS2_L552_SRCSPREAD=16 (exit, l552); HS2_L557_DUPIDX
 // and HS2_L555_CAPDEFER are not in this release.
+// rc15p15: HS2_L560_IDLEKEEP on (Iran, l560).
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -97,7 +98,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L539_SKIPFAST", "HS2_L542_SESSWAKE", "HS2_SMUX_SENDBATCH", "HS2_L540_DUPPRIM",
 		"HS2_L537_LASTSUB", "HS2_L537_IDLEHOLD", "HS2_L540_LASTOPEN", "HS2_L549_LIVEOPEN", "HS2_L550_HSPOOL",
 		"HS2_L543_HEAVYKEEP", "HS2_L553_KEEPADAPT", "HS2_L554_MOVEQ", "HS2_L546_DUPRATE",
-		"HS2_L557_DIVSKIP", "HS2_L552_SRCSPREAD"} {
+		"HS2_L557_DIVSKIP", "HS2_L552_SRCSPREAD", "HS2_L560_IDLEKEEP"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -117,7 +118,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"SKIPFAST": true, "SESSWAKE": true, "SENDBATCH": true, "L540DUPPRIM": false,
 		"L537LASTSUB": true, "L537IDLEHOLD": true, "L540LASTOPEN": true, "L549LIVEOPEN": true, "L550HSPOOL": true,
 		"L543HEAVYKEEP": true, "L553KEEPADAPT": true, "L554MOVEQ": true, "L546DUPRATE": true,
-		"L557DIVSKIP": true, "L552SRCSPREAD16": true}
+		"L557DIVSKIP": true, "L552SRCSPREAD16": true, "L560IDLEKEEP": true}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
 			t.Errorf("%s default = %v, want %v", k, rc15p1Snap[k], w)

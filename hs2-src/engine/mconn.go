@@ -477,6 +477,7 @@ type msub struct {
 	rwClosed atomic.Bool // mem68: close has finished closing rw
 	u268Idx  atomic.Bool // in ul268's link index (mconn_ul268_scale.go)
 
+	l560Kept  bool   // l560 IDLEKEEP: idle past its limit and kept (under m.mu)
 	b449N     uint32 // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
 	b449B     uint64 // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
 	b449Kill  bool   // b449: ended as a stuck primary (under m.mu)
@@ -618,6 +619,8 @@ type mConn struct {
 	// b458: unix ns of the last call-like sample or call upgrade (callLikeAt,
 	// callUp), read by its edge's picks without mu (mconn_b458_capstat.go)
 	b458LatAt atomic.Int64
+	l560Idle  bool         // l560: the last lite sample moved no byte (under mu)
+	l560End   *l560IdleEnd // l560: the last idle close, HS2_B462_DBG only (under mu)
 	// b311: it striped or moved to bulk; its subs' closes wait for their
 	// streams (mconn_b311.go)
 	b311Heavy atomic.Bool
@@ -876,6 +879,7 @@ func (m *mConn) liteWantDualLocked(now time.Time, recvd uint64) bool {
 		return false
 	}
 	sent, got := m.sendOff-m.liteSent, recvd-m.liteRecvd
+	m.l560Idle = sent == 0 && got == 0 // l560 counters (mconn_l560_idlekeep.go)
 	m.liteSample, m.liteSent, m.liteRecvd = now, m.sendOff, recvd
 	m.upLo = float64(min(sent, got)) / w.Seconds() // st246 (mconn_st244.go)
 	lim := uint64(mDupMaxRate) * uint64(w) / uint64(time.Second)
@@ -2374,6 +2378,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 			m.mu.Unlock()
 			return
 		}
+		m.l560EndDbgLocked(s, cause, "handshake")
 		// A sub died before both sides agreed on the raw boundaries: neither
 		// side can tell what the other reads on the first sub now. End like
 		// the old path's stream on a dead link (no RST: it might be read raw).
@@ -2417,6 +2422,9 @@ func (m *mConn) subGone(s *msub, cause error) {
 		m.noteDeadKeyLocked(s.key)
 	}
 	m.b462SubEndLocked(s, b462sn, cause, endErr, lost, resent) // b462 HS2_B462_DBG
+	if endErr == errMConnSubsDied {
+		m.l560EndDbgLocked(s, cause, "last sub")
+	}
 	m.zsNoteBranchLocked(zsBranchName(len(m.subs), endErr, m.rstHold, !m.graceUntil.IsZero()), cause)
 	if s.noTgt {
 		subNoTargetOutcome(endErr) // b271 Q5 (mconn_sub_resend.go)
@@ -2738,11 +2746,13 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					at(m.lightRetryAt.Sub(now)) // l495 HS2_L495_B274LOOP: no budget pass in the backoff
 				} else if m.upgradeCappedLocked(now) && !m.rescueSingleLocked(live[0], now) && !m.callRescueSingleLocked(live[0], now) {
 					obs.mconnLiteCapped.Add(1)
+					m.l560AskLocked(false)
 					m.tr.ev("lite: upgrade refused (duplication cap)")
 				} else if now.Before(m.lightRetryAt) {
 					at(m.lightRetryAt.Sub(now))
 				} else {
 					m.lightOpening = true
+					m.l560AskLocked(true)
 					obs.mconnLiteUpgrade.Add(1)
 					m.tr.ev("lite: upgrade to dual (sent=%d recvd=%d)", m.sendOff, recvd)
 					avoid := make([]any, 0, 1+len(m.deadKeys))
@@ -2837,6 +2847,12 @@ func (m *mConn) tick(now time.Time) time.Duration {
 						at(mLitePoll)
 						continue
 					}
+					if m.l560KeepLocked(s, p, now) { // l560 HS2_L560_IDLEKEEP (mconn_l560_idlekeep.go)
+						at(mLitePoll)
+						continue
+					}
+					l560Stat.idleEnd.Add(1)
+					m.l560NoteIdleEndLocked(s, p, now)
 					if liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load() {
 						hedge3Stat.dropped.Add(1)
 						m.b462DropLocked(s, mconnCloseHS.Load() && subCloseHS(s.rw)) // b462 HS2_B462_DBG
@@ -2850,6 +2866,9 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					s.retired = true
 					retire = append(retire, s)
 					m.tr.ev("lite: close idle second sub %d (idle %v)", s.idx, idle.Round(time.Second))
+				} else if m.l560ResumeLocked(s, p, now) { // l560: a kept sub, bytes again, budget capped
+					m.closeReqLocked(s)
+					hs = true
 				} else {
 					at(lim - idle)
 				}
