@@ -133,12 +133,20 @@ func TestL560NotKept(t *testing.T) {
 		t.Fatal("kept beside an active primary")
 	}
 	age(p, time.Minute)
-	rescueLow.Store(s.key, true)
-	low := iran.l560KeepLocked(s, p, now)
-	rescueLow.Delete(s.key)
-	if low {
-		t.Fatal("kept on a lowered link")
+	// a lowered link: not kept without HS2_L568_CUTLOOP, kept with it (on since
+	// rc15p16: moving that copy is the rescue's business, not the idle close's)
+	l568 := l568On.Load()
+	defer l568On.Store(l568)
+	for _, on := range []bool{false, true} {
+		l568On.Store(on)
+		rescueLow.Store(s.key, true)
+		low := iran.l560KeepLocked(s, p, now)
+		rescueLow.Delete(s.key)
+		if low != on {
+			t.Fatalf("on a lowered link, HS2_L568_CUTLOOP=%v: kept %v", on, low)
+		}
 	}
+	l568On.Store(l568)
 	age(s, 2*l560KeepMax)
 	if iran.l560KeepLocked(s, p, now) {
 		t.Fatal("kept past the limit")
@@ -181,6 +189,12 @@ func TestL560DarkPrimary(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		t.Run(map[bool]string{true: "on", false: "off"}[on], func(t *testing.T) {
 			setL560(t, on, 2500*time.Millisecond)
+			// HS2_L568_CUTLOOP (on since rc15p16) alone also keeps the good sub
+			// (l568ShakyLocked: the primary's link is silent): off, so that this
+			// is l560's own difference
+			o568 := l568On.Load()
+			l568On.Store(false)
+			t.Cleanup(func() { l568On.Store(o568) })
 			o1, o2, o3 := mconnSubResend.Load(), stripeResend.Load(), keepStallOn.Load()
 			t.Cleanup(func() { mconnSubResend.Store(o1); stripeResend.Store(o2); keepStallOn.Store(o3) })
 			mconnSubResend.Store(true) // prod (envdef)

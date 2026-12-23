@@ -235,12 +235,19 @@ func (m *mConn) rescueCutDropLocked(live []*msub, now time.Time) bool {
 	if bad == nil || good == nil {
 		return false
 	}
+	if m.l568ShakyLocked(good, now) { // HS2_L568_CUTLOOP
+		return false
+	}
+	m.l568PrimaryLocked(good) // HS2_L568_CUTLOOP (lb_l568_cutloop.go)
 	if rcGap0 > 0 && now.Before(m.rcNext) {
 		// b338 (lab/rb337 CY2): a call with one good copy while most links
 		// sit on cut paths had each replacement placed on a cut link again
 		// and given up at once: ~145 subs a second for 13 s on one call.
 		// The bad copy waits (the good one carries the call).
 		rescueCutDamped.Add(1)
+		return false
+	}
+	if m.l568HoldLocked(good, bad, live, now) {
 		return false
 	}
 	if !rescueCutAllow(now) {

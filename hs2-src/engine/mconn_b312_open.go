@@ -142,6 +142,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 				}
 				e.zduPinTo(l)
 				joined = true
+				l568JoinNote(time.Now().Unix()) // lb_l568_cutloop.go
 				return s, l, nil
 			}
 			st.Close()

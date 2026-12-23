@@ -119,6 +119,8 @@ type LinkManager struct {
 	hf       atomic.Pointer[hfView] // l508f HS2_L508_HEDGEFAST (lb_l508f_hedgefast.go)
 	// l560Going: links that take no new users (HS2_L560_IDLEKEEP, mconn_l560_idlekeep.go)
 	l560Going atomic.Pointer[map[Link]bool]
+	// l568View: the good and the going links while some are cut (lb_l568_cutloop.go)
+	l568View atomic.Pointer[l568Pool]
 	// rjEp: b313's rescue-join memo epoch (under mu's write lock).
 	rjEp uint64
 

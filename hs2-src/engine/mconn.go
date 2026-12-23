@@ -477,11 +477,12 @@ type msub struct {
 	rwClosed atomic.Bool // mem68: close has finished closing rw
 	u268Idx  atomic.Bool // in ul268's link index (mconn_ul268_scale.go)
 
-	l560Kept  bool   // l560 IDLEKEEP: idle past its limit and kept (under m.mu)
-	b449N     uint32 // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
-	b449B     uint64 // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
-	b449Kill  bool   // b449: ended as a stuck primary (under m.mu)
-	l554Moved bool   // l554 MOVEQ: its chunks were given to the sub that took over, the peer lacks nothing below them (under m.mu)
+	l560Kept  bool      // l560 IDLEKEEP: idle past its limit and kept (under m.mu)
+	l568Sil   time.Time // l568: its link was last seen silent (under m.mu)
+	b449N     uint32    // b449: dequeues by its writer (under m.mu, mconn_b449_pstuck.go)
+	b449B     uint64    // l493e: bytes dequeued by its writer (under m.mu, SLOWPRI)
+	b449Kill  bool      // b449: ended as a stuck primary (under m.mu)
+	l554Moved bool      // l554 MOVEQ: its chunks were given to the sub that took over, the peer lacks nothing below them (under m.mu)
 }
 
 func (s *msub) close() {
@@ -648,6 +649,15 @@ type mConn struct {
 	rcNext time.Time // no cut drop before
 	rcLast time.Time // the last cut drop
 	rcN    int       // drops in a row (each within rcReset of the previous)
+	// l568 HS2_L568_CUTLOOP (lb_l568_cutloop.go), under mu
+	l568Gave  bool      // gave its bad copy up: the next one only on a good link
+	l568Down  bool      // the last receive sample was past mDupMaxRate
+	l568Recvd uint64    // the receive offset at l568At
+	l568At    time.Time // the last receive sample
+	l568Mv    time.Time // moving bytes since
+	l568MvAt  time.Time // ... last seen
+	l568GoSub *msub     // the copy whose link is going
+	l568GoAt  time.Time // when it is given up
 
 	open mOpener
 
@@ -2750,6 +2760,8 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					m.tr.ev("lite: upgrade refused (duplication cap)")
 				} else if now.Before(m.lightRetryAt) {
 					at(m.lightRetryAt.Sub(now))
+				} else if m.l568WaitLocked(live[0], now) { // l568 HS2_L568_CUTLOOP (lb_l568_cutloop.go)
+					m.tr.ev("l568: no good link for a second sub yet")
 				} else {
 					m.lightOpening = true
 					m.l560AskLocked(true)
@@ -2847,11 +2859,16 @@ func (m *mConn) tick(now time.Time) time.Duration {
 						at(mLitePoll)
 						continue
 					}
+					if m.l568ShakyLocked(p, now) { // l568: p may be about to die (lb_l568_cutloop.go)
+						at(mLitePoll)
+						continue
+					}
 					if m.l560KeepLocked(s, p, now) { // l560 HS2_L560_IDLEKEEP (mconn_l560_idlekeep.go)
 						at(mLitePoll)
 						continue
 					}
 					l560Stat.idleEnd.Add(1)
+					m.l568GaveLocked(s, p) // l568
 					m.l560NoteIdleEndLocked(s, p, now)
 					if liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load() {
 						hedge3Stat.dropped.Add(1)

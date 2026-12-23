@@ -221,10 +221,11 @@ func (m *LinkManager) steerRescueLocked(byPath map[string][]*managedLink) {
 			cut = nil
 		}
 		st.rescuedCut = rescueCutMark(st.rescuedCut, cut)
+		m.l568NoteLocked() // HS2_L568_CUTLOOP (lb_l568_cutloop.go)
 	}
-	if d := rescueDiagRawCapped.Load() + rescueDiagRawUp.Load() + rescueCutRefused.Load(); len(low) > 0 && d != st.rescueCutLogged {
+	if d := rescueDiagRawCapped.Load() + rescueDiagRawUp.Load() + rescueCutRefused.Load() + rescueCutDrop.Load() + b340Fallback.Load() + l568Stat.noLink.Load(); len(low) > 0 && d != st.rescueCutLogged {
 		st.rescueCutLogged = d
-		st.logs = append(st.logs, fmt.Sprintf("lb rescue cut: %d of %d marked link(s) on cut paths; light raw conn checks on marked links: budget-capped %d (on cut paths %d), upgraded with the budget %d; cut copies raw %d, other %d, bad subs given up %d (refused by the cut bound %d, held by the per-connection backoff %d); light placements while marked: on a cut link %d, kept off %d, no unmarked link %d (skipcut %v); cut paths read clean again %d", len(cut), len(low), rescueDiagRawCapped.Load(), rescueDiagRawCappedCut.Load(), rescueDiagRawUp.Load(), rescueCutRaw.Load(), rescueCutOther.Load(), rescueCutDrop.Load(), rescueCutRefused.Load(), rescueCutDamped.Load(), b340OnCut.Load(), b340Skipped.Load(), b340Fallback.Load(), b340SkipCut.Load(), clean))
+		st.logs = append(st.logs, fmt.Sprintf("lb rescue cut: %d of %d marked link(s) on cut paths; light raw conn checks on marked links: budget-capped %d (on cut paths %d), upgraded with the budget %d; cut copies raw %d, other %d, bad subs given up %d (refused by the cut bound %d, held by the per-connection backoff %d); light placements while marked: on a cut link %d, kept off %d, no unmarked link %d (skipcut %v); cut paths read clean again %d%s", len(cut), len(low), rescueDiagRawCapped.Load(), rescueDiagRawCappedCut.Load(), rescueDiagRawUp.Load(), rescueCutRaw.Load(), rescueCutOther.Load(), rescueCutDrop.Load(), rescueCutRefused.Load(), rescueCutDamped.Load(), b340OnCut.Load(), b340Skipped.Load(), b340Fallback.Load(), b340SkipCut.Load(), clean, l568LogPart()))
 	}
 	if s := time.Now().Unix(); len(low) > 0 && s-censusLogged.Load() >= 10 {
 		censusLogged.Store(s)

@@ -85,17 +85,25 @@ func (m *mConn) l560KeepLocked(s, p *msub, now time.Time) bool {
 	if !l560On.Load() || !m.iran || p == nil || p == s || p.dead || s.dead ||
 		s == m.hedgeSub.Load() && (m.h3Heavy || m.hedgeBulkyLocked()) ||
 		!mconnCloseHS.Load() || !subCloseHS(s.rw) || ZDUDraining() ||
-		l560IdleFor(p, now) < mLiteIdle ||
-		rescueLowKey(s.key) || b262DarkLocked(s) || l560LinkGoing(s) {
+		b262DarkLocked(s) {
+		return false
+	}
+	held := l568On.Load() && rescueCutKey(s.key) && !rescueLowKey(p.key) // HS2_L568_CUTLOOP: the cut drop holds it or gives it up
+	// (held: also beside a primary not idle that long, one joined 7 s ago when
+	// the paths went bad: lab, 2589 of 3000 idle connections lost their copy so)
+	if !held && (l560IdleFor(p, now) < mLiteIdle || rescueLowKey(s.key) && !l568On.Load() || l560LinkGoing(s)) {
 		return false
 	}
 	lim := l560KeepMax + time.Duration(m.id%256)*l560KeepMax/1024
-	if l560IdleFor(s, now) >= lim {
+	if !held && l560IdleFor(s, now) >= lim { // a held one: no join would follow
 		return false
 	}
 	if !s.l560Kept {
 		s.l560Kept = true
 		l560Stat.kept.Add(1)
+		if rescueLowKey(s.key) {
+			l568Stat.kept.Add(1) // HS2_L568_CUTLOOP
+		}
 		m.tr.ev("l560: idle second sub %d kept", s.idx)
 	}
 	return true
@@ -108,14 +116,18 @@ func (m *mConn) l560ResumeLocked(s, p *msub, now time.Time) bool {
 		return false
 	}
 	s.l560Kept = false
-	if m.callOn || m.callUp || p == nil || rescueLowKey(p.key) || b262DarkLocked(p) ||
+	if m.callOn || m.callUp || p == nil || rescueLowKey(p.key) || b262DarkLocked(p) || m.l568ShakyLocked(p, now) ||
 		!mconnCloseHS.Load() || !subCloseHS(s.rw) || !liteBud.capped(now.Unix()) {
 		return false
+	}
+	if l568On.Load() && rescueCutKey(s.key) {
+		return false // HS2_L568_CUTLOOP: held; l568HoldLocked gives it up if the bytes go on
 	}
 	if at := m.b458LatAt.Load(); at != 0 && now.Sub(monoTime(at)) < callRescueTTL {
 		return false // latency class (b458)
 	}
 	l560Stat.keptBud.Add(1)
+	m.l568GaveLocked(s, p)
 	m.tr.ev("l560: kept sub %d closed: bytes again, budget capped", s.idx)
 	return true
 }
@@ -163,8 +175,8 @@ func l560LogLoop() {
 				continue
 			}
 			last = v
-			log.Printf("l560: second sub asked idle=%d live=%d · capped looks idle=%d live=%d · idle closes=%d · keep on=%v kept=%d budget-closed=%d",
-				s.idleAsk.Load(), s.liveAsk.Load(), s.idleCap.Load(), s.liveCap.Load(), s.idleEnd.Load(), l560On.Load(), s.kept.Load(), s.keptBud.Load())
+			log.Printf("l560: second sub asked idle=%d live=%d · capped looks idle=%d live=%d · idle closes=%d · keep on=%v kept=%d budget-closed=%d · joins peak/s=%d",
+				s.idleAsk.Load(), s.liveAsk.Load(), s.idleCap.Load(), s.liveCap.Load(), s.idleEnd.Load(), l560On.Load(), s.kept.Load(), s.keptBud.Load(), l568JoinPeak())
 		}
 	})
 }

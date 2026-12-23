@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p14 && chmod 755 /usr/local/bin/hs2-rel69r15p14
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p15 12a4d33e
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p16 && chmod 755 /usr/local/bin/hs2-rel69r15p16
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p16 946ef65c
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,10 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p16** (no wire change, a mixed rc15p15/rc15p16 pair is safe): **on** `HS2_L568_CUTLOOP` (Iran: with most Iran
+  paths cut, a light connection's copy on a cut link is held until a good link off both IPs of its good copy is free, instead of
+  being given up and rejoined on a cut link again). `HS2_L568_CUTLOOP=0` restores rc15p15; `joins peak/s` on the `l560:` line and
+  the counters of the `lb rescue cut:` line stay.
 - **before rel69r-rc15p15** (l560; no wire change, a mixed rel69r-rc15p14 / rel69r-rc15p15 pair is safe): **on**
   `HS2_L560_IDLEKEEP` (Iran: the good second sub of an idle light connection is kept up to 10-12.5 min instead of
   being closed after 10 s and reopened a second later). `HS2_L560_IDLEKEEP=0` restores rel69r-rc15p14; the counters
@@ -1603,6 +1607,7 @@ older behaviour.
 | `HS2_L553_KEEPADAPT` (l553 / l554, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | needs HEAVYKEEP: the ring cap grows up to `HS2_L553_KEEP_MAX_MB` (16) while under half the global budget is spent; ring-cap kind (darkcall covered=false) 2 -> 0 in 9 pairs |
 | `HS2_L554_MOVEQ` (l554 / l556, rel69r-rc15p12) | **on** (`=0` off) | sender (both) | a b449 hard move of a stuck primary gives its queued chunks to a fresh sub on another link (no reset, no SAFEMOVE hold when covered); r12B kind 5 -> 0 in 10 runs |
 | `HS2_L560_IDLEKEEP`, `HS2_L560_KEEP_S` (rc15p15, l560) | **on** since rc15p15 (`=0` off) / 600 | Iran | no wire change: an idle light connection keeps its good second sub instead of the close (10 s idle) / rejoin (1 s later) cycle; closed after KEEP_S (+ up to 25 %, by connection id), when its link retires, is lowered, dark or of an old generation, when only this sub is idle, at a ZDU drain, or at the first bytes while the duplication budget is capped (not for calls); lab1, 7000 idle conns: slot waits 16630 -> 151 a minute, Iran CPU 161 % -> 127 %; line every 30 s `l560: second sub asked idle live · capped looks · idle closes · keep on kept budget-closed` |
+| `HS2_L568_CUTLOOP` (rc15p16, l568) | **on** since rc15p16 (`=0` off) | Iran | no wire change: ends the rescue-cut loop. With most Iran IPs cut, every free unmarked link sits on the primary's Iran IP, which l517 CALLDIV leaves out, so each replacement of a given-up copy landed on a cut link again. With the key a light connection's copy on a cut link is held (the good copy is its primary) until a link neither lowered nor cut, off both IPs of the good copy, would take the replacement. It is given up earlier when the connection sends one copy a chunk, when its link is retiring or draining (spread over 40 s; replaced once), or while the duplication budget is capped and the connection has moved bytes for 10 s (a 16th of them a second; calls never). No copy is closed while the good one's link is silent or was in the last 10 s. IDLEKEEP keeps idle copies on cut links. Counters at the end of the `lb rescue cut:` line, `joins peak/s` on the `l560:` line |
 | `HS2_L559_PROBE`, `HS2_L559_PROBE_MS`, `HS2_L559_RESPONDER` (l559, rel69r-rc15p14) | **on** / 2000 / **on** (`=0` off) | Iran / Iran / Kharej | log only, no frame change: Iran sends one tiny light connection every 2 s through the real user path (pick, open, hedge, exit dial) to a responder inside the exit hs2 (127.0.0.1, port tag 65535, only without an own route for it; the exit announces ext bit 19 `capExtL559Probe`, Iran probes only toward it); probes ride only links whose own peer has the bit; one line a minute `l559 probe 60s n ok fail skip nobit rej p50/p90/p99/max \| <200 <500 <1s <3s %` = the tunnel's own light-user latency, no app or target in it. The `l532 ttfb` line also gets `idle` (accept -> first app Write, the client's own wait) and `req<200/<500/<1s/<3s` shares |
 | `HS2_L546_DUPRATE` (l546, rel69r-rc15p13) | **on** (`=0` off) | sender (both) | no wire change: a dup window that ends long counts as quiet (dup back on) only if the writer was really idle (its previous Write returned >= the heavy window before); a busy writer above the dup rate keeps dup off, so its chunks are not left on a single second sub; rc15p12 lab 8 pairs: heavy cuts 2 -> 0, latency / CPU equal, Iran RSS ~+83 MB; counter `held` |
 | `HS2_L557_DIVSKIP` (l557, rel69r-rc15p13) | **on** (`=0` off) | Iran | no wire change: `l517Pick` skips a CALLDIV placement whose widened avoid list (counted under the same lock) covers every link of the pool (it could only return "no link"), so the chosen link is the same; 500-link pick 1.01 -> 0.24 ms; `mem:` line ` · l557 divskip both N iran N` |

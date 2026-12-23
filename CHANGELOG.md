@@ -22,6 +22,20 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p16 — GitHub release 2026-12-23: rel69r-rc15p15 + the rescue-cut loop ends (l568)
+
+Source = branch rc15p16 (HEAD `e2ecffff`, code `922e547d`), since rel69r-rc15p15 `6e13c81b`: **on**
+`HS2_L568_CUTLOOP` (Iran side; `=0` restores rc15p15). No wire change; mixed rc15p15/rc15p16 pairs were run
+both ways in the lab; the installer is unchanged.
+
+- Before: with most Iran IPs cut, a light connection gave its copy on a cut link up, and the replacement landed on
+  a cut link again (production: about 470 a second, for hours at night).
+- Now the copy is held, with the good one as primary, until a good link off both IPs of the good copy is free. No
+  copy is closed on the word of a link that was silent in the last 10 s.
+- Lab, most paths cut, 2 pairs against rc15p15: joins a minute ~20 k -> ~1.6 k, Iran CPU ~199 -> ~155 %, breaks 0
+  and 0. Good IP dark for 20 s, 6 pairs: breaks 265 -> 144 (one pair 11 -> 68). Worse: p99 of active light
+  connections in the 60 s after the paths recover, 101 -> 123 ms. See `RELEASE-rel69r15p16.md`.
+
 ## rel69r-rc15p15 — GitHub release 2026-12-22: rel69r-rc15p14 + the second sub of an idle light connection is kept (l560)
 
 Source = branch rel69r-rc15p15 (HEAD `6e13c81b`, code `8f7d749f`), since rel69r-rc15p14 `fff28525`: **on**
