@@ -46,7 +46,10 @@ func init() {
 		"L537LASTSUB": l537LastSub.Load(), "L537IDLEHOLD": l537IdleHold.Load(), "L540LASTOPEN": l540LastOpen.Load(), "L549LIVEOPEN": l549LiveOpen.Load(), "L550HSPOOL": l550HSPool.Load(),
 		"L543HEAVYKEEP": l543On.Load(), "L553KEEPADAPT": l553Adapt.Load(), "L554MOVEQ": l554MoveQ.Load(), "L546DUPRATE": l546DupRate.Load(),
 		"L557DIVSKIP": l557DivSkip.Load(), "L552SRCSPREAD16": exitSpreadN == 16, "L560IDLEKEEP": l560On.Load(),
-		"L568CUTLOOP": l568On.Load(),
+		"L568CUTLOOP": l568On.Load(), "L562RAWUP": l562RawUp.Load(), "L577TOMBRECHECK": l577On.Load(),
+		"L573NEWRESCUE": l573On.Load(), "L578SWITCHALL": l578SwitchAll.Load(), "L580CALLSOON": l580On.Load(),
+		"L574CALLFREEZE": l574On.Load(), "L576OPENMOVE": l576On.Load(), "L578UPGRESCUE": l578On.Load(), "L579LIVEDIV": l579On.Load(),
+		"L585RRGAP": l585RRGap.Load(),
 	}
 }
 
@@ -83,6 +86,11 @@ func init() {
 // and HS2_L555_CAPDEFER are not in this release.
 // rc15p15: HS2_L560_IDLEKEEP on (Iran, l560).
 // rc15p16: HS2_L568_CUTLOOP on (Iran, l568).
+// rc15p17: HS2_L562_RAWUP on (both sides, l562/l569).
+// rc15p18: HS2_L577_TOMBRECHECK on (exit, l577), HS2_L573_NEWRESCUE and
+// HS2_L580_CALLSOON and HS2_L585_RRGAP on (Iran), HS2_L578_SWITCHALL on (both sides);
+// HS2_L574_CALLFREEZE, HS2_L576_OPENMOVE, HS2_L578_UPGRESCUE and
+// HS2_L579_LIVEDIV stay off.
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -101,7 +109,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L537_LASTSUB", "HS2_L537_IDLEHOLD", "HS2_L540_LASTOPEN", "HS2_L549_LIVEOPEN", "HS2_L550_HSPOOL",
 		"HS2_L543_HEAVYKEEP", "HS2_L553_KEEPADAPT", "HS2_L554_MOVEQ", "HS2_L546_DUPRATE",
 		"HS2_L557_DIVSKIP", "HS2_L552_SRCSPREAD", "HS2_L560_IDLEKEEP",
-		"HS2_L568_CUTLOOP"} {
+		"HS2_L568_CUTLOOP", "HS2_L562_RAWUP", "HS2_L577_TOMBRECHECK",
+		"HS2_L573_NEWRESCUE", "HS2_L578_SWITCHALL", "HS2_L580_CALLSOON",
+		"HS2_L574_CALLFREEZE", "HS2_L576_OPENMOVE", "HS2_L578_UPGRESCUE", "HS2_L579_LIVEDIV", "HS2_L585_RRGAP"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -121,7 +131,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"SKIPFAST": true, "SESSWAKE": true, "SENDBATCH": true, "L540DUPPRIM": false,
 		"L537LASTSUB": true, "L537IDLEHOLD": true, "L540LASTOPEN": true, "L549LIVEOPEN": true, "L550HSPOOL": true,
 		"L543HEAVYKEEP": true, "L553KEEPADAPT": true, "L554MOVEQ": true, "L546DUPRATE": true,
-		"L557DIVSKIP": true, "L552SRCSPREAD16": true, "L560IDLEKEEP": true, "L568CUTLOOP": true}
+		"L557DIVSKIP": true, "L552SRCSPREAD16": true, "L560IDLEKEEP": true, "L568CUTLOOP": true, "L562RAWUP": true, "L577TOMBRECHECK": true,
+		"L573NEWRESCUE": true, "L578SWITCHALL": true, "L580CALLSOON": true, "L585RRGAP": true,
+		"L574CALLFREEZE": false, "L576OPENMOVE": false, "L578UPGRESCUE": false, "L579LIVEDIV": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
 			t.Errorf("%s default = %v, want %v", k, rc15p1Snap[k], w)

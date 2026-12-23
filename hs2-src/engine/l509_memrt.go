@@ -66,5 +66,5 @@ func l509RTLine() string {
 	if a, b := v(0), v(1); a >= 0 && b >= 0 {
 		inuse = a + b
 	}
-	return l509FormatRT(l509RSS(), inuse, v(2), runtime.NumGoroutine())
+	return l509FormatRT(l509RSS(), inuse, v(2), runtime.NumGoroutine()) + l574GCLine()
 }

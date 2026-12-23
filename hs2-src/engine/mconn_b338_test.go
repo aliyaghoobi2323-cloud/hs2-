@@ -159,6 +159,7 @@ func TestB338RescueCutNoChurn(t *testing.T) {
 	}()
 	m := &mConn{iran: true, lite: true}
 	m.mode = planeLight
+	m.r.next = 1 // bytes came: HS2_L573_NEWRESCUE keeps the cut copy before that
 	good := &msub{key: cutKey{-1}, idx: 0, rw: hsTestSub{}}
 	good.lastRecv.Store(monoNano(time.Now()))
 	idx := 1

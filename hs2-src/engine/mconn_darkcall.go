@@ -120,7 +120,7 @@ func darkcallLogLine() string {
 		s.switched.Load(), s.covered.Load(), s.short.Load(), s.noCand.Load(), s.rrec.Load(), s.rrRx.Load(), s.rrNo.Load(), s.rearm.Load(),
 		s.okAfter.Load(), s.badAfter.Load(), s.capped.Load(), s.resent.Load()>>10, s.moved.Load()>>10, s.again.Load(), s.uncapAll.Load(),
 		cs221Stat.held.Load(), cs221Stat.heldB.Load()>>10, cs221Stat.skipQ.Load(), cs221Stat.rxLive.Load(), cs221Stat.samePair.Load(), dcOverLog.drop.Load()) +
-		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart()
+		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart() + l562RawLogPart()
 }
 
 // dcSub: a sub's link evidence (under m.mu).
@@ -147,6 +147,7 @@ func (d *dcSub) fullFresh() bool { return monoNano(time.Now())-d.fullAt < int64(
 // dcConn: per connection (under m.mu).
 type dcConn struct {
 	last     time.Time // last action
+	rrNoAt   time.Time // l585: last refused rescue
 	lastTo   *msub     // the sub the last switch made primary (nil: rescue)
 	trAt     time.Time // last trace line
 	trNext   uint64    // r.next at trAt
@@ -393,7 +394,7 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 		// one bypass per switch (a no-candidate try must not lift the
 		// gap every tick); counted only when it did bypass the gap
 		d.lastTo = nil
-		if now.Sub(d.last) < darkcallGap() {
+		if now.Sub(d.last) < darkcallGap() && !d.l585HeldLocked(now) {
 			darkcallStat.again.Add(1)
 		}
 	}
@@ -436,12 +437,21 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 			if lite {
 				cs226Stat.sw.Add(1)
 			}
+			if d.l585HeldLocked(now) {
+				l585Stat.sw.Add(1)
+			}
 			if !p.dc.isDark {
 				dc254Stat.txDarkSw.Add(1)
 			}
 			m.dcSwitchLocked(p, to, now, next)
 			if isCall {
 				m.xsSendLocked(to, now, false) // xs261: the peer leaves p too
+			}
+			return false
+		}
+		if d.l585HeldLocked(now) {
+			if again {
+				d.lastTo = p // l585: the bypass stays for a switch
 			}
 			return false
 		}
@@ -454,6 +464,9 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 			cs226Stat.noCand.Add(1)
 		}
 		rr := m.dcRescueLocked(now, next, false)
+		if again && d.l585HeldLocked(now) {
+			d.lastTo = p // l585
+		}
 		if rr && lite {
 			cs226Stat.rrec.Add(1)
 		}
@@ -625,7 +638,7 @@ func (m *mConn) dcArmCheck(now time.Time, next uint64, to *msub) {
 // dcRescueLocked (Iran): a records rescue on a dark link; rx: started by
 // "a live sub dark and the receive stalled".
 func (m *mConn) dcRescueLocked(now time.Time, next uint64, rx bool) bool {
-	if !m.iran {
+	if !m.iran || m.dc.l585HeldLocked(now) {
 		return false
 	}
 	if m.rrPhase == 2 && now.Sub(m.rrT0) >= darkcallGap() {
@@ -638,10 +651,16 @@ func (m *mConn) dcRescueLocked(now time.Time, next uint64, rx bool) bool {
 	}
 	if !m.rrEligibleLocked(now, set) {
 		darkcallStat.rrNo.Add(1)
-		m.dc.last = now // do not retry every tick
+		// do not retry every tick
+		if l585RRGap.Load() {
+			m.dc.rrNoAt = now // l585: the switch is not held
+			l585Stat.no.Add(1)
+		} else {
+			m.dc.last = now
+		}
 		return false
 	}
-	if !rescueAllowNow(now) {
+	if !rescueAllowKind(now, l578Call) {
 		darkcallStat.rrNo.Add(1)
 		return false
 	}
@@ -758,6 +777,11 @@ func (m *mConn) dcSwitchLocked(p, to *msub, now time.Time, next uint64) {
 			to.push(c)
 			moved += c.n
 		}
+	}
+	if !covered { // also a stale switch: the left primary may hold what only it was given
+		m.l574SwitchResLocked(to, now) // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
+	} else {
+		m.l578SwitchAllLocked(p, to, now) // HS2_L578_SWITCHALL (mconn_l578_switchall.go)
 	}
 	if covered {
 		to.lastHole = time.Time{}

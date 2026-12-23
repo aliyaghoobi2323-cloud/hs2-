@@ -274,6 +274,7 @@ func TestMConnPickPlane(t *testing.T) {
 func TestMConnOpenerCountsSubs(t *testing.T) {
 	setLite(t, false) // v3 placement (lite puts the first sub with pickWait)
 	m, ls := pickLinks([]int{0, 0, 1}, []bool{false, false, false})
+	light0, bulk0 := mconnStat.light.Load(), mconnStat.bulk.Load() // an earlier test may leave the gauges off zero (l578)
 	e := &mconnEdge{ctx: context.Background(), lm: m, port: 443, id: 7}
 	a, ka, err := e.open(planeLight, nil)
 	if err != nil {
@@ -287,7 +288,7 @@ func TestMConnOpenerCountsSubs(t *testing.T) {
 	if err != nil || linkIndex(ls, kc.(Link)) != 2 {
 		t.Fatalf("bulk sub on %v, %v", kc, err)
 	}
-	if m.users.Load() != 3 || mconnStat.light.Load() < 2 || mconnStat.bulk.Load() < 1 {
+	if m.users.Load() != 3 || mconnStat.light.Load() < light0+2 || mconnStat.bulk.Load() < bulk0+1 {
 		t.Fatalf("users %d light %d bulk %d", m.users.Load(), mconnStat.light.Load(), mconnStat.bulk.Load())
 	}
 	roles := []byte{}

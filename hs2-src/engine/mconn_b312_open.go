@@ -110,7 +110,39 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 			}
 			continue
 		}
-		tries++ // a link can die between the pick and the open: try another
+		tries++      // a link can die between the pick and the open: try another
+		if l576Dbg { // lab (mconn_l576_openmove.go)
+			pre, tp, pl := l576Pre(e, l, avoid), time.Now(), l
+			defer func() {
+				if d := time.Since(tp); d > time.Second {
+					l576DbgLine(e, fmt.Sprintf("slow open, joined %v,", joined), pl, nil, d, pre)
+				}
+			}()
+		}
+		if l576On.Load() && p == planeLight && !hedgeR && !h6R { // HS2_L576_OPENMOVE (mconn_l576_openmove.go)
+			st, nl, nrel := e.l576Open(p, avoid, l, rel, func(l Link) byte {
+				switch {
+				case rstJ && rstLinkOK(l):
+					return mconnRoleRstJoin
+				case fresh:
+					return mconnRoleRescueJoin
+				}
+				return mconnRoleJoin
+			})
+			if st == nil {
+				continue
+			}
+			s := e.l576Sub(p, st, nl, nrel)
+			if !e.install(s) {
+				st.Close()
+				nrel()
+				return nil, nil, errMConnNoLink
+			}
+			e.zduPinTo(nl)
+			joined = true
+			l568JoinNote(time.Now().Unix())
+			return s, nl, nil
+		}
 		st, err := l.OpenStream()
 		if err == nil {
 			autoWinOffForStripe(e.lm, st) // HS2_SMUX_AUTOWIN (smux_autowin.go)

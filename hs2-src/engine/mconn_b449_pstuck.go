@@ -307,12 +307,18 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 
 func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Duration {
 	if !b449On.Load() || !b449DarkOn.Load() || !m.iran || !m.lite || m.mode != planeLight || m.ended || m.closing ||
-		m.handshaking || m.peerFin || len(live) == 0 || len(live) > 3 {
+		m.handshaking || m.peerFin || len(live) == 0 {
+		return 0
+	}
+	l574 := l574Part(1) && m.l574CallLocked(now) // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
+	young := !l574 && l574Part(1) && m.l574YoungLocked(live, now)
+	l574 = l574 || young
+	if len(live) > 3 && !(l574 && len(live) <= l574MaxLive) {
 		return 0
 	}
 	// l478 HS2_L478_FASTOPEN (mconn_l478_fastopen.go): non-call lite only
-	fast := l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
-	if len(live) > 2 && !fast && !(m.l502Opened && len(live) == 3) { // l502: the early sub is a third
+	fast := !young && l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
+	if len(live) > 2 && !fast && !l574 && !(m.l502Opened && len(live) == 3) { // l502: the early sub is a third
 		return 0
 	}
 	var last int64
@@ -346,7 +352,7 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 		if s.dead {
 			continue
 		}
-		if b449DarkSilent(s) || fast && l478Silent(s, nowc) {
+		if b449DarkSilent(s) || fast && l478Silent(s, nowc) || l574 && (s.dc.isDark || s.dc.txDark) {
 			pend = true
 		} else {
 			dark = false
@@ -363,14 +369,21 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 	if m.b449DarkRx == last {
 		// one open per silence (an older exit never moves to it); l478: one
 		// more once the fresh sub's own link is silent too (dark above)
-		if !fast || m.l478N >= l478MaxOpens {
+		if l574 {
+			if !m.l574AgainLocked(now) {
+				return b449DarkFast
+			}
+		} else if !fast || m.l478N >= l478MaxOpens {
 			return 0
 		}
 		second = true
 	} else {
-		m.l478N = 0
+		m.l478N, m.l574N = 0, 0
 	}
 	if m.lightOpening || m.stOpening || now.Before(m.lightRetryAt) {
+		if l574 {
+			m.l574SecondOpenLocked(live, now)
+		}
 		return b449DarkFast
 	}
 	if fast && !l478OpenOK() {
@@ -384,6 +397,16 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 				m.l493XsOld = append(m.l493XsOld[:0], m.subs...)
 				break
 			}
+		}
+	}
+	if l574 {
+		m.l574PendAt = time.Time{}
+		m.b458Stamp(now) // a latency-class open: no wait in the pick queue
+		m.l574N++
+		m.l574At = now
+		if second || len(live) > 2 {
+			l574Stat.opens.Add(1)
+			l574Log()
 		}
 	}
 	if fast {

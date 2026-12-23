@@ -22,6 +22,31 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p18 — GitHub release 2026-12-23: rel69r-rc15p16 + earlier rescue of new connections and calls (l562, l573, l577, l578, l580, l585)
+
+Source = branch l585 (code `453667ca`), since rel69r-rc15p16 `e2ecffff`; rc15p17 was a candidate and was never
+published, so its change (l562) is listed here. No wire change; the installer is unchanged. `=0` on a key turns it off.
+
+- **on** `HS2_L562_RAWUP` (both sides): a connection whose raw -> records upgrade meets a cut lives on. Iran asks again
+  on a link heard lately when no answer came within 20 srtt (1-4 s, at most twice); the exit keeps a connection whose
+  raw sub died before the last ack.
+- **on** `HS2_L573_NEWRESCUE` (Iran): a new connection with no byte within 300 ms on a silent link is rescued at once,
+  off the whole Iran IP it came from; at most 300 a second, or one for each 13 open connections when that is more.
+- **on** `HS2_L580_CALLSOON` (Iran): a call on one raw sub is rescued after 500 ms (3 x srtt when that is more) of
+  silence with a write pending, while another Iran IP is heard. It never fired in the candidate runs or the gate.
+- **on** `HS2_L578_SWITCHALL` (both sides): a call that moves off a dark sub also takes every chunk that sub still
+  holds; before, one chunk could stay behind and freeze the call for ~20 s (bug also in rc15p16).
+- **on** `HS2_L585_RRGAP` (Iran): a refused rescue no longer starts the 3 s gap that holds a call's switch to a sound
+  sub (bug also in rc15p16).
+- **on** `HS2_L577_TOMBRECHECK` (exit): the tombstone look is repeated under the lock that registers a connection, so
+  a late sub does not send the request to the destination a second time.
+- The minute's `mem:` line also shows the garbage collector: cycles, mark and assist CPU, longest stop, scheduler wait.
+- **off**: `HS2_L576_OPENMOVE`, `HS2_L574_CALLFREEZE`, `HS2_L579_LIVEDIV`, `HS2_L578_UPGRESCUE`.
+- Lab gate against rc15p16: failed probes in the window with a path dark 36 -> 8 (2 pairs), with paths cut 0 -> 1
+  (3 pairs); hand-over under load 8 of 8. Worse: joins under a cut +18 %, failed joins 1673 -> 2923. Two criteria of
+  the candidate run before it failed as written. Do not upgrade while many paths are cut, and keep the time between
+  the two sides short. See `RELEASE-rel69r15p18.md`.
+
 ## rel69r-rc15p16 — GitHub release 2026-12-23: rel69r-rc15p15 + the rescue-cut loop ends (l568)
 
 Source = branch rc15p16 (HEAD `e2ecffff`, code `922e547d`), since rel69r-rc15p15 `6e13c81b`: **on**

@@ -47,8 +47,8 @@ func l502TombKeep() bool { return l502TombOn.Load() || l502TombCount.Load() }
 
 // l502Tombs: one shard's tombstones (under the shard's lock).
 type l502Tombs struct {
-	cur, old map[uint64]struct{}
-	at       time.Time // cur's start
+	cur, old map[uint64]bool // false: the conn ended without a byte either way (l577)
+	at       time.Time       // cur's start
 }
 
 func (tb *l502Tombs) rotate(now time.Time) {
@@ -58,13 +58,13 @@ func (tb *l502Tombs) rotate(now time.Time) {
 		} else {
 			tb.old = nil
 		}
-		tb.cur, tb.at = map[uint64]struct{}{}, now
+		tb.cur, tb.at = map[uint64]bool{}, now
 	}
 }
 
-func (tb *l502Tombs) add(id uint64, now time.Time) {
+func (tb *l502Tombs) add(id uint64, now time.Time, used bool) {
 	tb.rotate(now)
-	tb.cur[id] = struct{}{}
+	tb.cur[id] = used
 }
 
 func (tb *l502Tombs) has(id uint64, now time.Time) bool {
@@ -77,6 +77,11 @@ func (tb *l502Tombs) has(id uint64, now time.Time) bool {
 	}
 	_, ok := tb.old[id]
 	return ok
+}
+
+// used (l577): has, and bytes went to or came from its destination.
+func (tb *l502Tombs) used(id uint64, now time.Time) bool {
+	return tb.has(id, now) && (tb.cur[id] || tb.old[id])
 }
 
 // tombed: id ended here within the tombstone window.

@@ -643,6 +643,7 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	}
 	l, rel = e.l480FirstPick(l, rel)           // l480b NEWPICK (mconn_l480_stick.go)
 	l, rel = e.l499FirstPick(l, rel)           // HS2_L499_WAITMS (l499_waitskip.go)
+	l, rel = e.l573FirstPick(l, rel)           // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	l, rel = e.l526FirstPick(p, avoid, l, rel) // HS2_L526_LITEFAST (mconn_l526_litefast.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
@@ -933,6 +934,10 @@ func (t *mconnTable) reserve(id uint64, mc *mConn) bool {
 	sh := t.shard(id)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
+	return sh.reserveLocked(id, mc)
+}
+
+func (sh *mconnShard) reserveLocked(id uint64, mc *mConn) bool {
 	s := sh.m[id]
 	if s == nil {
 		s = &mconnSlot{ready: make(chan struct{})}
@@ -1020,12 +1025,13 @@ func (t *mconnTable) peek(id uint64) *mConn {
 
 // remove forgets connection id if it is still mc.
 func (t *mconnTable) remove(id uint64, mc *mConn) {
+	used := mc.l577Used() // HS2_L577_TOMBRECHECK (mconn_l577_tombrecheck.go)
 	sh := t.shard(id)
 	sh.mu.Lock()
 	if s := sh.m[id]; s != nil && s.mc == mc {
 		delete(sh.m, id)
 		if s.pub && l502TombKeep() { // HS2_L502_TOMB (l502_tomb.go)
-			sh.tomb.add(id, time.Now())
+			sh.tomb.add(id, time.Now(), used)
 			l502TombStat.kept.Add(1)
 		}
 		if !s.pub {
@@ -1174,7 +1180,16 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			return
 		}
 		mc.l525Start(port, l5s, role) // HS2_L525_TRACE (before any sub reads)
-		if !tbl.reserve(id, mc) {     // ul173: joins attach only after the first sub (publish below)
+		if h := l577Hook.Load(); h != nil {
+			(*h)(id)
+		}
+		ok, ended := tbl.l577Reserve(id, mc) // ul173: joins attach only after the first sub (publish below)
+		if ended {                           // HS2_L577_TOMBRECHECK: id ended since the look above
+			mc.Close()
+			l577Refuse(id, role, st)
+			return
+		}
+		if !ok {
 			// mem64: mc's manage goroutine already runs; close it too.
 			// zs291: Close ends it at once (no sub ever joined), raw or not.
 			zsReserveLost[role&7].Add(1)

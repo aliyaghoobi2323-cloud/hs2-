@@ -78,7 +78,7 @@ func (m *mConn) upgSafeKeepLocked(s *msub, lost, resent bool) bool {
 	if !m.upgSafeOn() {
 		return false
 	}
-	if m.raw1 == nil || s == m.raw1 || m.raw1.dead || m.closing || (lost && !resent) {
+	if m.raw1 == nil || (s == m.raw1 || m.raw1.dead) && !m.l562RawGoneOKLocked() || m.closing || (lost && !resent) {
 		b449jStat.refused.Add(1)
 		why := "lost" // l513 (l513_upgdiag.go)
 		if m.raw1 == nil || s == m.raw1 || m.raw1.dead {
@@ -110,7 +110,7 @@ func (m *mConn) upgSafeKeepLocked(s *msub, lost, resent bool) bool {
 			}
 		}
 		log.Printf("b449j upgsafe %x: iran kept (sub %d died), UPGRADE(%d) again on a fresh sub try %d", m.id&0xffffff, s.idx, m.hsBi, m.hsTries)
-		go m.upgSafeReopen()
+		go m.upgSafeReopen(false)
 		return true
 	}
 	b449jStat.exitKept.Add(1)
@@ -153,8 +153,9 @@ func (m *mConn) upgSafeDoneLocked() {
 	}
 }
 
-// upgSafeReopen (Iran): a fresh sub carrying UPGRADE(Bi) again.
-func (m *mConn) upgSafeReopen() {
+// upgSafeReopen (Iran): a fresh sub carrying UPGRADE(Bi) again. soft (l562):
+// the first UPGRADE may only be late, so a failed open ends nothing.
+func (m *mConn) upgSafeReopen(soft bool) {
 	m.mu.Lock()
 	if m.ended || m.closing || !m.handshaking {
 		m.mu.Unlock()
@@ -162,12 +163,24 @@ func (m *mConn) upgSafeReopen() {
 	}
 	p := m.hsPlane
 	avoid := append([]any{avoidKey(m.raw1.key)}, m.deadAvoidLocked()...)
+	if l562RawUp.Load() {
+		for _, x := range m.subs {
+			if x != m.raw1 && x.key != nil {
+				avoid = append(avoid, avoidKey(x.key)) // l562: the links that already carry this UPGRADE
+			}
+		}
+		avoid = l480WithLiveAlways(avoid) // l562 HS2_L562_RAWUP: not onto another silent link (mconn_l562_rawup.go)
+	}
 	m.mu.Unlock()
 	sub, key, err := m.open(p, avoid)
 	m.mu.Lock()
 	if err != nil {
 		hs := m.handshaking && !m.ended
 		m.mu.Unlock()
+		if soft {
+			l562RawStat.askNo.Add(1)
+			return
+		}
 		if hs {
 			b449jStat.reopenNo.Add(1)
 			log.Printf("b449j upgsafe %x: reopen failed (%v), ending", m.id&0xffffff, err)
@@ -190,16 +203,22 @@ func (m *mConn) upgSafeReopen() {
 	m.tr.ev("b449j: UPGRADE(%d) again on fresh sub %d", m.hsBi, s.idx)
 	m.mu.Unlock()
 	m.startSub(s)
+	if l562RawUp.Load() {
+		m.kickMgr() // l569: a raw upgrade starts no ticks by itself, and l562ExtraLocked needs them
+	}
 }
 
 // upgSafeRepeatLocked (Kharej, onUpgrade with m.upgraded): Iran's repeated
 // UPGRADE(off) on s. true: the caller must run upgradeSendExit (the first
 // reply never went out). Caller holds m.mu.
 func (m *mConn) upgSafeRepeatLocked(s *msub, off uint64) bool {
-	if !m.upgSafeOn() || !m.handshaking || off != m.hsBi || s.dead {
+	if !m.upgSafeOn() || !m.handshaking && !m.hsRawDead || off != m.hsBi || s.dead {
 		return false
 	}
 	b449jStat.reply.Add(1)
+	if m.hsRawDead {
+		l562RawStat.reply.Add(1)
+	}
 	if m.rawW.Load() {
 		log.Printf("b449j upgsafe %x: exit got UPGRADE(%d) again on sub %d, first reply", m.id&0xffffff, off, s.idx)
 		return true

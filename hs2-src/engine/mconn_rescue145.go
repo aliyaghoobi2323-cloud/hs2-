@@ -249,6 +249,7 @@ func (m *mConn) rescueRetry(s *msub) {
 		avoid = append(avoid, rescueFreshMark{})
 	}
 	m.mu.Unlock()
+	avoid = m.l573OffIP(avoid, dead, m.rscOld.key) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	sub, key, err := m.open(planeLight, avoid)
 	m.mu.Lock()
 	if err != nil || m.ended || m.closing || m.rscPhase != 1 {

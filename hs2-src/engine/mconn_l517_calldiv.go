@@ -40,7 +40,7 @@ func l517LogPart() string {
 		return ""
 	}
 	return fmt.Sprintf(" · l517 div marks %d both %d iran %d fall %d none %d",
-		l517Stat.marks.Load(), l517Stat.both.Load(), l517Stat.iran.Load(), l517Stat.fall.Load(), l517Stat.none.Load())
+		l517Stat.marks.Load(), l517Stat.both.Load(), l517Stat.iran.Load(), l517Stat.fall.Load(), l517Stat.none.Load()) + l579LogPart()
 }
 
 // l517DivMark in an avoid list: the avoid keys of the conn's live subs.
@@ -146,12 +146,14 @@ func (m *LinkManager) l517Pick(avoid []any, mk *l517DivMark, pick func([]any) (L
 	}
 	if skipB {
 		l557Stat.both.Add(1)
+	} else if m.l579DarkStep(wb, avoid) { // l579 HS2_L579_LIVEDIV (mconn_l579_livediv.go)
 	} else if l, rel, ok := pick(wb); ok {
 		l517Stat.both.Add(1)
 		return l, rel, true
 	}
 	if skipI {
 		l557Stat.iran.Add(1)
+	} else if m.l579DarkStep(wi, avoid) { // l579
 	} else if l, rel, ok := pick(wi); ok {
 		l517Stat.iran.Add(1)
 		return l, rel, true

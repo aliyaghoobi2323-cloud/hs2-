@@ -79,6 +79,10 @@ type rawState struct {
 	hsPlane    mPlane
 	hsTries    int
 	hsKept     bool
+	hsRawDead  bool      // l562 HS2_L562_RAWUP: Kharej's first sub died before UPACK, the connection lives
+	hsRawGone  bool      // l562 HS2_L562_RAWUP (Iran): the raw first sub ended in the handshake, its reader waits for Bk
+	hsAsks     int       // l562 HS2_L562_RAWUP (Iran): early repeats of UPGRADE sent (l562AskEarly)
+	hsExtraOff bool      // l569 (Iran): down to two live subs once since the handshake, l562ExtraLocked is over
 	hsKeptAt   time.Time // l513: the first kept death (l513_upgdiag.go)
 	upgOld     bool
 
@@ -265,6 +269,9 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 		if err == io.EOF && m.rawHalfFin() {
 			return 0, io.EOF, true // hc183: the peer half-closed; this side writes on
 		}
+		if m.l562RawWait(err) { // l562 HS2_L562_RAWUP: Bk is known now, or the wait is over
+			continue
+		}
 		if !m.rawStop() {
 			return 0, nil, false // Close took the reader off raw
 		}
@@ -450,12 +457,27 @@ func (m *mConn) rawTick() {
 	if m.ended || m.closing || !m.rawW.Load() || m.lightOpening || m.wclosed || m.peerFin { // hc183: no upgrade once half-closed
 		if m.lightOpening {
 			m.trLocked(trLightOp)
+			if l578On.Load() && !m.ended && !m.closing && m.rawW.Load() {
+				m.rawTimer.Reset(mLitePoll) // a RESCUE is opening (l573, er92): if it fails the ticks go on
+			}
 		}
 		m.mu.Unlock()
 		return
 	}
+	if rescue, wait := m.l578TickLocked(now); rescue { // HS2_L578_UPGRESCUE (mconn_l578_upgrescue.go)
+		m.lightOpening = true
+		m.tr.ev("l578: nothing received, link silent: RESCUE, no upgrade")
+		m.mu.Unlock()
+		m.l578Rescue() // in the timer's own goroutine
+		return
+	} else if wait {
+		m.rawTimer.Reset(l573Poll)
+		m.mu.Unlock()
+		return
+	}
 	m.sendOff = uint64(m.rawSent.Load())
-	early := m.stripeEarlyLocked(now) // HS2_MCONN_STRIPE_FAST_EARLY_MS (mconn_stripe_early.go)
+	m.l580NoteLocked(now, uint64(m.rawRecvd.Load())) // HS2_L580_CALLSOON (mconn_l580_callsoon.go)
+	early := m.stripeEarlyLocked(now)                // HS2_MCONN_STRIPE_FAST_EARLY_MS (mconn_stripe_early.go)
 	m.stEarlyW = early
 	grow := m.stK > 0 && m.stripeTickLocked(now, m.sendOff, uint64(m.rawRecvd.Load()))
 	m.stEarlyW = 0
@@ -558,6 +580,10 @@ func (m *mConn) upgradeRawPlane(p mPlane, avoid []any) error {
 	m.rawW.Store(false)
 	m.setStateLocked(mStateDual)
 	m.tr.ev("raw: upgrade, UPGRADE(%d) on sub %d (recvd=%d)", bi, s2.idx, m.rawRecvd.Load())
+	if m.rawRecvd.Load() == 0 {
+		l578Stat.upg.Add(1)
+	}
+	m.l562AskArmLocked() // l562 HS2_L562_RAWUP: ask again early if no answer comes
 	stUp := m.stUp
 	m.mu.Unlock()
 	m.wmu.Unlock()

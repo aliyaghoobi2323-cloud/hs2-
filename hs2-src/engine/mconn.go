@@ -248,6 +248,9 @@ func (b *liteBudget) add(now int64, all, dup int) {
 // capped: duplicates exceed mLiteCapPct of all bytes over the last
 // mLiteCapWindow seconds (an idle process is never capped).
 func (b *liteBudget) capped(now int64) bool {
+	if l573LabCap { // lab only (mconn_l573_newrescue.go)
+		return true
+	}
 	var all, dup uint64
 	for i := range b.slots {
 		s := &b.slots[i]
@@ -735,17 +738,21 @@ type mConn struct {
 	l493SlowB0  uint64
 	l493SlowW   uint32 // writer waits on a full primary (b449ArmLocked calls)
 	l493SlowW0  uint32
-	l493SlowT0  int64 // monoNano: the watch of l493SlowP began
-	l478N       int   // l478: dark opens in the current silence (b449DarkOpenLocked)
-	l501Done    bool  // l501 HS2_L501_FIRSTBYTE: the first-byte rescue was decided (mconn_l501_firstbyte.go)
-	l480Old     *msub // l480 STICK: the dark primary l478 moved off (mconn_l480_stick.go)
-	l480New     *msub // ... and the live sub that took its place
-	l480Rd      int64 // ... the old link's lastRd at the move
-	l480TrN     int   // l480 trace: sends still to trace after a move
-	l480ReAt    int64 // l480 STICK: when the old link read again (ctrlNow; 0: not yet)
-	l493Rx      int64 // l493: the receive time whose silence had its open (mconn_l493_rxstall.go)
-	l493Held    int64 // l493: the receive time whose open was held (stat once)
-	l493XsFrom  *msub // l493b: the silent sub of the last open (XS pending; nil: none)
+	l493SlowT0  int64     // monoNano: the watch of l493SlowP began
+	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
+	l574N       int       // l574: a call's dark opens in the current silence
+	l574At      time.Time // l574: the last of them
+	l574TrimAt  time.Time // l574: an extra sub was closed
+	l574PendAt  time.Time // l574: an open was seen pending with every link dark
+	l501Done    bool      // l501 HS2_L501_FIRSTBYTE: the first-byte rescue was decided (mconn_l501_firstbyte.go)
+	l480Old     *msub     // l480 STICK: the dark primary l478 moved off (mconn_l480_stick.go)
+	l480New     *msub     // ... and the live sub that took its place
+	l480Rd      int64     // ... the old link's lastRd at the move
+	l480TrN     int       // l480 trace: sends still to trace after a move
+	l480ReAt    int64     // l480 STICK: when the old link read again (ctrlNow; 0: not yet)
+	l493Rx      int64     // l493: the receive time whose silence had its open (mconn_l493_rxstall.go)
+	l493Held    int64     // l493: the receive time whose open was held (stat once)
+	l493XsFrom  *msub     // l493b: the silent sub of the last open (XS pending; nil: none)
 	l493XsAt    time.Time
 	l493XsOld   []*msub // l493b: the subs at that open (the fresh one is not among them)
 	l502Done    bool    // Iran: HS2_L502_EARLY done (l502_early.go)
@@ -948,6 +955,7 @@ func newMConnIran(id uint64, open mOpener) (*mConn, error) {
 				m.rrPeer = true // er97 (mconn_rescue_rec.go)
 				m.mu.Unlock()
 			}
+			m.l573Arm() // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 		}
 		return m, nil
 	}
@@ -1015,6 +1023,7 @@ func (m *mConn) attachWith(sub mSub, role byte, onClose func()) {
 func (m *mConn) GetDieCh() <-chan struct{} { return m.die }
 
 func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
+	m.l562ExtraAddLocked() // l569: a later third sub is no handshake extra
 	s := &msub{m: m, rw: rw, key: key, kick: make(chan struct{}, 1), done: make(chan struct{})}
 	obs.msubsLive.Add(1)
 	memTrack(s, &memObjMSubs)
@@ -1049,6 +1058,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.l485TraceOpenLocked(s, key) // l485 trace (mconn_l485_trace.go)
 	m.rc15fJoinResLocked(s, now)  // rc15f HS2_RC15F_JOINRES (mconn_rc15f_joinres.go)
 	m.l476JoinResLocked(s, now)   // l476 HS2_L476_JOINRES (mconn_l476_joinres.go)
+	m.l574JoinResLocked(s, now)   // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
 	if !bulk {
 		m.l477TailResLocked(s, now, ctrlNow()) // l477 HS2_L477_TAILRES (mconn_l477_tailres.go)
 	}
@@ -2378,7 +2388,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 		m.mu.Unlock()
 		return
 	}
-	if m.handshaking {
+	if m.handshaking && !m.l562RawUpLocked(s) { // l562 HS2_L562_RAWUP (mconn_l562_rawup.go)
 		if m.l523RefusedLocked(s) { // HS2_L523_UPGFAST (l523_upgfast.go): the peer has no conn
 			m.mu.Unlock()
 			m.end(errL523UpgNoConn, false)
@@ -2863,12 +2873,15 @@ func (m *mConn) tick(now time.Time) time.Duration {
 						at(mLitePoll)
 						continue
 					}
-					if m.l560KeepLocked(s, p, now) { // l560 HS2_L560_IDLEKEEP (mconn_l560_idlekeep.go)
+					extra := m.l562ExtraLocked(s, p)           // l569: a third sub left by an early UPGRADE repeat goes
+					if !extra && m.l560KeepLocked(s, p, now) { // l560 HS2_L560_IDLEKEEP (mconn_l560_idlekeep.go)
 						at(mLitePoll)
 						continue
 					}
 					l560Stat.idleEnd.Add(1)
-					m.l568GaveLocked(s, p) // l568
+					if !extra {
+						m.l568GaveLocked(s, p) // l568
+					}
 					m.l560NoteIdleEndLocked(s, p, now)
 					if liteHedge3 && m.h3Heavy && s == m.hedgeSub.Load() {
 						hedge3Stat.dropped.Add(1)
@@ -2883,6 +2896,12 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					s.retired = true
 					retire = append(retire, s)
 					m.tr.ev("lite: close idle second sub %d (idle %v)", s.idx, idle.Round(time.Second))
+				} else if m.l562ExtraBusyLocked(s, p, now) { // l569: ... also from a connection that never pauses
+					m.closeReqLocked(s)
+					hs = true
+				} else if m.l574TrimLocked(live, s, p, now) { // l574: a call's extra subs go once two are good again
+					m.closeReqLocked(s)
+					hs = true
 				} else if m.l560ResumeLocked(s, p, now) { // l560: a kept sub, bytes again, budget capped
 					m.closeReqLocked(s)
 					hs = true

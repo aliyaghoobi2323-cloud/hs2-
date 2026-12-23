@@ -395,6 +395,7 @@ type rescueState struct {
 	rscFreshI  bool          // Iran: the RESCUE went on a role-4 join (rs169: so does its retry)
 	rrState                  // er97: records-mode rescue (mconn_rescue_rec.go)
 	rstState                 // rr155: unclean sub death (mconn_rescue_rst.go)
+	l580State                // l580: a raw call watched by its own link (mconn_l580_callsoon.go)
 }
 
 // linkName: a link key for the trace.
@@ -544,12 +545,21 @@ func rescueSweep(now time.Time) {
 	})
 }
 
-func rescueAllowNow(now time.Time) bool {
+func rescueAllowNow(now time.Time) bool { return rescueAllowKind(now, l578Old) }
+
+func rescueAllowKind(now time.Time, kind int) bool {
+	if l573On.Load() || l578On.Load() { // one bound for er92's rescues and l573's (mconn_l578_upgrescue.go)
+		if l578Take(now, kind) {
+			return true
+		}
+		rescueStat.limited.Add(1)
+		return false
+	}
 	sec := now.Unix()
 	if old := rescSec.Load(); old != sec && rescSec.CompareAndSwap(old, sec) {
 		rescSecN.Store(0)
 	}
-	if rescSecN.Add(1) > rescMaxPerSec {
+	if rescSecN.Add(1) > l573PerSec(rescMaxPerSec) {
 		rescueStat.limited.Add(1)
 		return false
 	}
@@ -805,6 +815,7 @@ func (m *mConn) rescueStart() {
 		avoid = rescueJoinAvoid(avoid, []any{m.raw1.key}, nil)
 	}
 	m.mu.Unlock()
+	avoid = m.l573OffIP(avoid, m.raw1.key) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	// er94: nothing read yet and the ring holds every byte written: the exit
 	// may never have seen the first sub, so the join can open the conn too
 	fresh := false

@@ -360,6 +360,7 @@ func (m *mConn) rrStart() {
 	avoid = rescueJoinAvoid(avoid, left, silent) // rs145
 	avoid = l480dCallLive(l480dCallPend(avoid))  // l480d CALLPEND + CALLLIVE (mconn_l480d_callpend.go)
 	m.mu.Unlock()
+	avoid = m.l573OffIP(avoid, left...) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	sub, key, err := m.open(planeLight, avoid)
 	m.mu.Lock()
 	if err != nil || m.ended || m.closing || m.handshaking || m.rawW.Load() || m.rrPhase != 0 || m.mode != planeLight || m.stN > 0 {

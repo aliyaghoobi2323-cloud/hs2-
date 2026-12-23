@@ -553,6 +553,7 @@ func TestL568HeldPrimary(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		withL568(t, on)
 		c, bad, good := l568DropRig(t)
+		c.r.next = 1 // bytes came (HS2_L573_NEWRESCUE)
 		c.mu.Lock()
 		now := time.Now()
 		c.rcNext = now.Add(time.Minute)
@@ -573,6 +574,7 @@ func TestL568ShakyGood(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		withL568(t, on)
 		c, bad, good := l568DropRig(t)
+		c.r.next = 1 // bytes came (HS2_L573_NEWRESCUE)
 		var sil atomic.Bool
 		h := func(s *msub, _ int64) bool { return s == good && sil.Load() }
 		l511SilentHook.Store(&h)

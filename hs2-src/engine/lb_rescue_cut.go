@@ -235,6 +235,9 @@ func (m *mConn) rescueCutDropLocked(live []*msub, now time.Time) bool {
 	if bad == nil || good == nil {
 		return false
 	}
+	if m.l573KeepCutLocked(good) { // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+		return false
+	}
 	if m.l568ShakyLocked(good, now) { // HS2_L568_CUTLOOP
 		return false
 	}
