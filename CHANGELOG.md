@@ -22,6 +22,22 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p20 — GitHub release 2026-12-24: rel69r-rc15p19 + uploads, idle messages, replies and calls that go on after a path cut (l595, l596, l598, l599)
+
+Source = branch l601 (code `a6702422`), since rel69r-rc15p19 `8bc49b05`. No wire change; the installer is unchanged. `=0` on a key
+turns it off.
+
+- **on** `HS2_L595_UPKEEP` (Iran): an upload whose links went dark goes on on a live sub instead of standing still until the user
+  gives up. At most 4 MB kept per connection and one budget for the process (RAM/20, 32-512 MB).
+- **on** `HS2_L596_IDLEDARK` (both sides): an idle connection's next message no longer waits 10 s on a dark sub while its other sub
+  is live.
+- **on** `HS2_L599_JOINWATCH` (both sides): a reply left on two dark subs goes to the sub that Iran opens after the cut.
+- **on** `HS2_L598_SECONDSW` (both sides): a call whose last switch went to a sub that is itself dead switches again after 1 s, not after
+  the 3 s gap; at most 2 such switches in 10 s.
+- Lab gate against rc15p19, seven of eight Iran IPs cut, 6 rounds: light connections broken 86 -> 7, idle unanswered 29 -> 5, uploads
+  failed 64 -> 0. Healthy and 4 % loss: no failure in either. One-path tunnel: failed probes 184 -> 189 (no gain).
+  See `RELEASE-rel69r15p20.md` for the limits.
+
 ## rel69r-rc15p19 — GitHub release 2026-12-24: rel69r-rc15p18 + opens and rescues that leave a silent link, idle-link close by agreement, hand-over under a cut (l584, l587, l590, l591, l592)
 
 Source = branch l594 (code `8bc49b05`), since rel69r-rc15p18 `453667ca`. Two new kindInfo ext bits (20, 21) and a flag in the

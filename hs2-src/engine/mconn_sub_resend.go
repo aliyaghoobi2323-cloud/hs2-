@@ -129,7 +129,7 @@ func (m *mConn) subKeepLocked() bool {
 		m.stN == 0 && m.mode == planeLight && !m.handshaking) {
 		return false
 	}
-	if m.sendOff > subResendScope {
+	if m.sendOff > subResendScope && !m.l595UpLocked() {
 		if !m.subScoped {
 			m.subScoped = true
 			subResendStat.scoped.Add(1)
@@ -154,6 +154,15 @@ func (m *mConn) anyKeepLocked() bool {
 func (m *mConn) subKeepRoomLocked(s *msub) bool {
 	if m.stN > 0 || m.callKeepLocked() {
 		return true
+	}
+	if m.l595UpLocked() { // l595: an upload has its own budget
+		if l595Stat.kept.Load() <= l595Max.Load() {
+			return true
+		}
+		l595Stat.capped.Add(1)
+		subGapLocked(s, time.Now())
+		m.keepIdleArmLocked()
+		return false
 	}
 	if subResendStat.kept.Load() > subKeepGlobalMax && !m.b449FloorKeepLocked() { // b449c: the floor (mconn_b449_floor.go)
 		subResendStat.capped.Add(1)
@@ -210,11 +219,18 @@ func (m *mConn) subAgeTrimLocked(now time.Time, sys bool) {
 
 // subAgeTrimLookLocked: subAgeTrimLocked with the link evidence from look.
 func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (linkAck, bool)) {
+	up := m.l595UpLocked()
+	if up && !sys {
+		return // l595: an upload's chunks go by the consumed marks
+	}
 	for _, x := range m.subs {
 		if x.dead || len(x.sent) == 0 && x.subGapT.IsZero() {
 			continue
 		}
 		age := subKeepAgeOf(x)
+		if up {
+			age = max(age, l595Age) // l595: they may wait in the link's send buffer
+		}
 		oldest := x.subGapT
 		if len(x.sent) > 0 && (oldest.IsZero() || x.sent[0].t.Before(oldest)) {
 			oldest = x.sent[0].t
@@ -232,7 +248,10 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			la, ok := look(x)
 			if ok && la.srtt > 0 {
 				x.subSrtt = la.srtt
-				age = subKeepAgeOf(x)
+				age = max(age, subKeepAgeOf(x))
+				if !up {
+					age = subKeepAgeOf(x)
+				}
 			}
 			switch {
 			case ok && la.rtoLoss:
@@ -302,7 +321,11 @@ func (m *mConn) subKeepBoundAtLocked(now time.Time) {
 		return
 	}
 	m.subAgeTrimLocked(now, false)
-	for m.keptBytes > subKeepConnMax {
+	lim := subKeepConnMax
+	if m.l595UpLocked() {
+		lim = l595ConnMax
+	}
+	for m.keptBytes > lim {
 		var o *msub
 		for _, x := range m.subs {
 			if len(x.sent) > 0 && (o == nil || x.sent[0].t.Before(o.sent[0].t)) {

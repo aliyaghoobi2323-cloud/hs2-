@@ -21,4 +21,6 @@ func tcpDarkInfo(*net.TCPConn) (acked uint64, unacked uint32, backoff uint8, ret
 	return 0, 0, 0, 0, false
 }
 
+func tcpAckAge(*net.TCPConn) (uint32, time.Duration, bool) { return 0, 0, false }
+
 func tcpOutq(*net.TCPConn) (uint64, bool) { return 0, false }

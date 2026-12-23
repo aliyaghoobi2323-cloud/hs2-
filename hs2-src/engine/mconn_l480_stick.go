@@ -88,6 +88,7 @@ func (m *mConn) l480ArmLocked(s, b *msub) {
 	}
 	m.l480Old, m.l480New, m.l480Rd, m.l480ReAt = s, b, rd, 0
 	m.l480TrN = 20
+	m.l596At = ctrlNow()
 	l480Stat.sticks.Add(1)
 }
 
@@ -111,8 +112,9 @@ func (m *mConn) l480SkipSubLocked() *msub {
 			if m.l480ReAt == 0 {
 				m.l480ReAt = now
 			}
-			ok = time.Duration(now-m.l480ReAt) < l480Hold
+			ok = time.Duration(now-m.l480ReAt) < l480Hold && !m.l596StickOverLocked(now)
 		}
+		m.l596At = ctrlNow()
 	}
 	if !ok {
 		m.l480Old, m.l480New, m.l480ReAt = nil, nil, 0
@@ -256,6 +258,7 @@ func (m *mConn) l480TxTraceLocked(c *mchunk, path string) {
 	if p := m.primary.Load(); p != nil {
 		pi = p.idx
 	}
+	m.l596DbgLocked(c)
 	m.tr.ev("l480 tx: [%d,%d) %s on subs %v (primary %d, dupOff %v)", c.off, c.off+uint64(c.n), path, on, pi, m.dupOff)
 }
 

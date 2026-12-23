@@ -118,7 +118,7 @@ func (m *mConn) l477TailResLocked(nw *msub, now time.Time, nowc int64) {
 			continue
 		}
 		same := s.l477Rd != 0 && s.l477Rd == max(rd, 1)
-		if !early && d < l477DarkAfter(s) || !cs228InFlight(s) {
+		if !early && d < l477DarkAfter(s) || !l596InFlight(s) {
 			continue
 		}
 		b := nw

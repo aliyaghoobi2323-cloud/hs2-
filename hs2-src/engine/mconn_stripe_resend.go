@@ -71,6 +71,7 @@ type sentRec struct {
 	w      uint32 // HS2_MCONN_STRIPE_KEEPSTALL: the stream's written mark after it
 	marked bool   // ... w is set
 	sub    bool   // r68fix3: kept by a sub-resend-only connection (subResendStat.kept)
+	up     bool   // l595: ... of an upload (l595Stat.kept instead)
 }
 
 // stripeKeepOnLocked: chunks written on s are kept (under m.mu).
@@ -83,7 +84,8 @@ func (m *mConn) stripeKeepOnLocked(s *msub) bool {
 func (m *mConn) keepSentLocked(s *msub, now time.Time, cs ...*mchunk) {
 	w, marked := m.keepStallMarkLocked(s) // HS2_MCONN_STRIPE_KEEPSTALL
 	added := 0
-	subOnly := m.subOnlyLocked() // r68fix3
+	subOnly := m.subOnlyLocked()      // r68fix3
+	up := subOnly && m.l595UpLocked() // l595 HS2_L595_UPKEEP
 	for _, c := range cs {
 		if c == nil {
 			continue
@@ -92,13 +94,19 @@ func (m *mConn) keepSentLocked(s *msub, now time.Time, cs ...*mchunk) {
 			c.unref()
 			continue
 		}
-		s.sent = append(s.sent, sentRec{c: c, t: now, w: w, marked: marked, sub: subOnly})
+		s.sent = append(s.sent, sentRec{c: c, t: now, w: w, marked: marked, sub: subOnly, up: up})
 		m.keptBytes += c.n
 		added += c.n
 	}
 	keepStallStat.kept.Add(int64(added)) // hs123: once per write, not per chunk (a shared cache line)
-	if subOnly && added > 0 {
+	if up && added > 0 {
+		l595Stat.kept.Add(int64(added))
+		m.l595RegLocked()
+	} else if subOnly && added > 0 {
 		subKeptAdd(int64(added))
+	}
+	if added > 0 && m.stN > 0 && m.iran && l595On.Load() {
+		m.l595RegLocked() // an upload stripe: its visit may have ended while nothing was kept
 	}
 	if keepStallOn.Load() {
 		if marked {
@@ -151,13 +159,18 @@ func (m *mConn) dropSentLocked(s *msub, k int) {
 // dropSentRawLocked releases s's k oldest kept chunks; the caller noted
 // those without proof of delivery.
 func (m *mConn) dropSentRawLocked(s *msub, k int) {
-	gone, subGone := 0, 0
+	gone, subGone, upGone := 0, 0, 0
 	for _, r := range s.sent[:k] {
 		gone += r.c.n
-		if r.sub {
+		if r.up {
+			upGone += r.c.n
+		} else if r.sub {
 			subGone += r.c.n
 		}
 		r.c.unref()
+	}
+	if upGone > 0 {
+		l595Stat.kept.Add(-int64(upGone))
 	}
 	if subGone > 0 {
 		subResendStat.kept.Add(-int64(subGone))
@@ -283,6 +296,7 @@ func (m *mConn) stripeResendLocked(s *msub) bool {
 	}
 	front := make([]*mchunk, 0, len(cs)+len(b.q))
 	for _, c := range cs {
+		b.l595End = min(b.l595End, c.off) // l595: new to b
 		c.refs.Add(1)
 		c.copies++
 		if e := c.off + uint64(c.n); e > b.txEnd {

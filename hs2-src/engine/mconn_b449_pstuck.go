@@ -149,7 +149,8 @@ func (m *mConn) b449TickLocked(now time.Time) (time.Duration, *msub, *msub) {
 			avoid := make([]any, 0, 1+len(m.deadKeys))
 			avoid = append(avoid, avoidKey(p.key))
 			avoid = append(avoid, m.deadAvoidLocked()...)
-			avoid = l498Avoid(avoid) // l498 DARKLIVE (mconn_l498.go)
+			avoid = m.l595FirstMarkLocked(avoid) // l595: the exit may not know m
+			avoid = l498Avoid(avoid)             // l498 DARKLIVE (mconn_l498.go)
 			go m.l498OpenLight(avoid)
 		} else if !m.b449NoTgt {
 			m.b449NoTgt = true

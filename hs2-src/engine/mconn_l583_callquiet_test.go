@@ -21,6 +21,8 @@ type l583Sim struct {
 const l583Tick = 200 * time.Millisecond
 
 func l583Start(t *testing.T, on, iran bool, cut map[int]time.Duration) *l583Sim {
+	old598 := l598On.Swap(false) // l598 (on by default) mends the same wait: off here
+	t.Cleanup(func() { l598On.Store(old598) })
 	t.Helper()
 	cs223Keys(t)
 	setDarkcall(t)

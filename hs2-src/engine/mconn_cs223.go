@@ -186,6 +186,7 @@ func sortChunks(cs []*mchunk) {
 func pushFrontLocked(b *msub, cs []*mchunk) {
 	front := make([]*mchunk, 0, len(cs)+len(b.q))
 	for _, c := range cs {
+		b.l595End = min(b.l595End, c.off) // l595: new to b, it may have to give them away again
 		c.refs.Add(1)
 		c.copies++
 		if e := c.off + uint64(c.n); e > b.txEnd {

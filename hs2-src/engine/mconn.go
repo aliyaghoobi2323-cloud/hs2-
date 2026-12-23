@@ -444,6 +444,7 @@ type msub struct {
 	unprovEnd  uint64        // cs223: end offset of the newest DATA chunk it let go without proof of delivery (mconn_cs223.go)
 	gaveTo     *msub         // cs223: given up, its chunks were queued on gaveTo ...
 	gaveEnd    uint64        // ... up to this end offset
+	l595End    uint64        // l595: chunks up to this offset went to a live sub
 	rsLo, rsHi uint64        // cs223: the range the last darkcall switch resent onto it
 	dcLeft     bool          // cs224: a darkcall switch left it and it has stayed dark since
 	dcB342No   bool          // b342: a fast-switch no-candidate episode counted (under m.mu)
@@ -453,6 +454,7 @@ type msub struct {
 	l485Join   int64         // l485: lastRecv at the join (monoNano); equal to lastRecv while nothing was received
 	l480RxN    int           // l480 trace: chunks traced on this sub (l480RxTraceLocked)
 	l477End    uint64        // l477: end of what this episode's tails covered
+	l596End    uint64        // l596: end of what was resent early (mconn_l596_idledark.go)
 	b270Trig   bool          // b270: half dead at the last visit
 	wrLo, wrHi uint64        // b262: the newest contiguous DATA range its writer handed to its stream (mconn_b262.go)
 	// under m.r.mu (hs119, HS2_MCONN_STRIPE_KEEPSTALL): bytes this sub put
@@ -740,6 +742,9 @@ type mConn struct {
 	l493SlowW0  uint32
 	l493SlowT0  int64     // monoNano: the watch of l493SlowP began
 	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
+	l595NoTgt   time.Time // l595: every sub dark since
+	l595OpenAt  time.Time // l595: its last open
+	l595Reg     bool      // l595: watched by l595Loop (mconn_l595_upkeep.go)
 	l574N       int       // l574: a call's dark opens in the current silence
 	l574At      time.Time // l574: the last of them
 	l574TrimAt  time.Time // l574: an extra sub was closed
@@ -752,6 +757,10 @@ type mConn struct {
 	l480Rd      int64     // ... the old link's lastRd at the move
 	l480TrN     int       // l480 trace: sends still to trace after a move
 	l480ReAt    int64     // l480 STICK: when the old link read again (ctrlNow; 0: not yet)
+	l596At      int64     // l596: the last look at the stick (ctrlNow; mconn_l596_idledark.go)
+	l596T       int64     // l596: the last send that left one copy (ctrlNow)
+	l596Off     uint64    // ... the first of them since l596Reg
+	l596Reg     bool      // ... on the watch list
 	l493Rx      int64     // l493: the receive time whose silence had its open (mconn_l493_rxstall.go)
 	l493Held    int64     // l493: the receive time whose open was held (stat once)
 	l493XsFrom  *msub     // l493b: the silent sub of the last open (XS pending; nil: none)
@@ -1064,6 +1073,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.l584JoinLocked(s, now)      // l584 HS2_L584_CLOSEHOLE (mconn_l584_closehole.go)
 	if !bulk {
 		m.l477TailResLocked(s, now, ctrlNow()) // l477 HS2_L477_TAILRES (mconn_l477_tailres.go)
+		m.l599JoinLocked(s, ctrlNow())         // l599 HS2_L599_JOINWATCH (mconn_l599_joinwatch.go)
 	}
 	return s
 }
@@ -1266,6 +1276,9 @@ func (m *mConn) sendLocked(c *mchunk) error {
 				if now.IsZero() {
 					now = time.Now()
 				}
+				if now.Sub(p.lastPush) > time.Second {
+					m.l596LoneLocked(c.off) // l596: the first bytes after idle, one copy
+				}
 				p.lastPush = now
 				liteBud.add(now.Unix(), c.n, 0)
 			}
@@ -1351,6 +1364,9 @@ func (m *mConn) sendLocked(c *mchunk) error {
 		}
 		if m.tr != nil && m.l480TrN > 0 {
 			m.l480TxTraceLocked(c, "dup")
+		}
+		if fit == 1 && m.lite {
+			m.l596LoneLocked(c.off) // l596 (mconn_l596_idledark.go)
 		}
 		if fit > 1 {
 			obs.mconnDupBytes.Add(uint64(c.n * (fit - 1)))

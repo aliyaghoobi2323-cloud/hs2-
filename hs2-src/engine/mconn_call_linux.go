@@ -106,6 +106,20 @@ func tcpDarkInfo(tc *net.TCPConn) (acked uint64, unacked uint32, backoff uint8, 
 	return
 }
 
+// tcpAckAge (l595): segments in flight on tc and the time since its last ACK.
+func tcpAckAge(tc *net.TCPConn) (unacked uint32, age time.Duration, ok bool) {
+	rc, err := tc.SyscallConn()
+	if err != nil {
+		return
+	}
+	rc.Control(func(fd uintptr) {
+		if i, e := tcpInfo(int(fd)); e == nil {
+			unacked, age, ok = i.Unacked, time.Duration(i.Last_ack_recv)*time.Millisecond, true
+		}
+	})
+	return
+}
+
 // tcpOutq (dl243): the bytes the link socket holds unacked + unsent
 // (SIOCOUTQ); ok=false: unknown.
 func tcpOutq(tc *net.TCPConn) (n uint64, ok bool) {

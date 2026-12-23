@@ -120,7 +120,7 @@ func darkcallLogLine() string {
 		s.switched.Load(), s.covered.Load(), s.short.Load(), s.noCand.Load(), s.rrec.Load(), s.rrRx.Load(), s.rrNo.Load(), s.rearm.Load(),
 		s.okAfter.Load(), s.badAfter.Load(), s.capped.Load(), s.resent.Load()>>10, s.moved.Load()>>10, s.again.Load(), s.uncapAll.Load(),
 		cs221Stat.held.Load(), cs221Stat.heldB.Load()>>10, cs221Stat.skipQ.Load(), cs221Stat.rxLive.Load(), cs221Stat.samePair.Load(), dcOverLog.drop.Load()) +
-		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart() + l562RawLogPart() + l577LogPart()
+		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l596LogPart() + l599LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart() + l562RawLogPart() + l577LogPart()
 }
 
 // dcSub: a sub's link evidence (under m.mu).
@@ -167,6 +167,7 @@ type dcConn struct {
 	txStall   bool
 	l583N     int    // switches inside darkcallGap in a row (mconn_l583_callquiet.go)
 	xs        xsConn // xs261: the cross-side switch (mconn_xs261.go)
+	l598      l598Conn
 }
 
 // darkcallRead: the link evidence of s (tests replace it).
@@ -267,6 +268,7 @@ func darkcallTick(now time.Time, nowc int64) {
 		return true
 	})
 	l487Tick(now, nowc) // l487 HS2_L487_CALLDETECT
+	l596Tick(now, nowc) // l596 HS2_L596_IDLEDARK
 }
 
 func (m *mConn) dcIsCallLocked(now time.Time) bool {
@@ -389,7 +391,9 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 	// the 3 s gap then added a full extra second of silence.
 	again := p != nil && p == d.lastTo && p.dc.isDark
 	if act && isCall && !again && now.Sub(d.last) < darkcallGap() {
-		m.l583EarlyLocked(p, live, now, nowc, next) // HS2_L583_CALLQUIET
+		if !m.l583EarlyLocked(p, live, now, nowc, next) { // HS2_L583_CALLQUIET
+			m.l598SecondLocked(p, live, now, nowc, next) // HS2_L598_SECONDSW
+		}
 		return false
 	}
 	if !act || now.Sub(d.last) < darkcallGap() && !again {
@@ -644,6 +648,7 @@ func (m *mConn) dcLogf(format string, a ...any) {
 func (m *mConn) dcArmCheck(now time.Time, next uint64, to *msub) {
 	d := &m.dc
 	d.last, d.checkAt, d.chkNext, d.chkTo, d.lastTo = now, now.Add(darkcallCheck), next, to, to
+	d.l598.to = to
 	if to != nil {
 		d.chkAcked = to.dc.acked
 	}
