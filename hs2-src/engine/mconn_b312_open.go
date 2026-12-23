@@ -119,11 +119,13 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 				}
 			}()
 		}
-		if l576On.Load() && p == planeLight && !hedgeR && !h6R { // HS2_L576_OPENMOVE (mconn_l576_openmove.go)
+		if l590OpenMove(hedgeR) && p == planeLight && !h6R { // HS2_L590_JOINWAIT, HS2_L576_OPENMOVE (mconn_l576_openmove.go)
 			st, nl, nrel := e.l576Open(p, avoid, l, rel, func(l Link) byte {
 				switch {
 				case rstJ && rstLinkOK(l):
 					return mconnRoleRstJoin
+				case hedgeR && hedgePeerOK(l): // l590
+					return mconnRoleHedge
 				case fresh:
 					return mconnRoleRescueJoin
 				}

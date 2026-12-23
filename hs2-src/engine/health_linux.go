@@ -4,6 +4,7 @@ package engine
 
 import (
 	"net"
+	"time"
 )
 
 // tcpStats reads one TCP_INFO snapshot of a link socket: the cumulative
@@ -45,6 +46,8 @@ func tcpStats(tc *net.TCPConn) (tcpStat, bool) {
 			unacked:      info.Unacked,
 			caState:      info.Ca_state,
 			rtoUs:        info.Rto,
+			lastAck:      time.Duration(info.Last_ack_recv) * time.Millisecond,
+			lastAckOK:    true,
 			pmtu:         info.Pmtu,
 			sndMss:       info.Snd_mss,
 			advMss:       info.Advmss,

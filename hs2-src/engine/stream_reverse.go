@@ -211,9 +211,10 @@ func serveReverseLink(ctx context.Context, car *tlscarrier.Carrier, cfg KharejCo
 				if !lbRetirableSafe(mtr) { // l508g HS2_L508_RETIRESAFE (lb_l508g_retiresafe.go)
 					return false
 				}
-				lbRetired.Store(true)
-				car.Close()
-				return true
+				return l587Shut(mtr, func() { // HS2_L587_IDLECLOSE: Iran stops using it first
+					lbRetired.Store(true)
+					car.Close()
+				})
 			},
 		})
 	}

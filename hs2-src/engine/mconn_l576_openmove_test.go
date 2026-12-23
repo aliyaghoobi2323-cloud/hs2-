@@ -97,7 +97,9 @@ func setL576(t *testing.T, on bool) {
 	old := l576On.Load()
 	l576On.Store(on)
 	l576Sec.Store(0)
-	t.Cleanup(func() { l576On.Store(old) })
+	oj := l590Join.Load() // HS2_L590_JOINWAIT (on since rc15p19) covers the same open
+	l590Join.Store(false)
+	t.Cleanup(func() { l576On.Store(old); l590Join.Store(oj) })
 }
 
 type l576Res struct {

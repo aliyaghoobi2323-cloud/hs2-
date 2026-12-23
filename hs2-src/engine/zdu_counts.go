@@ -135,7 +135,7 @@ func zduCountsLine() string {
 	if n := zduUDPMoved.Load(); n > 0 { // zdu_udpmove.go
 		s += fmt.Sprintf(" zdu_udp_moved=%d", n)
 	}
-	return s + zduExitLine()
+	return s + l592Line() + zduExitLine()
 }
 
 // Exit side (Kharej): the live links by Iran instance, as each link's own

@@ -444,7 +444,8 @@ func (ml *managedLink) serving() bool {
 // links while new connections, pinned to the current instance, never see
 // them. Caller holds m.mu.
 func (ml *managedLink) up() bool {
-	return !ml.retiring && !ml.degraded && !ml.draining && ml.link.Alive() && !ml.suspect
+	return !ml.retiring && !ml.degraded && !ml.draining && ml.link.Alive() && !ml.suspect &&
+		(ml.mtr == nil || !ml.mtr.l587.l587Going()) // l587
 }
 
 // bornSpareGrace: a reverse link that arrives while the pool already has its
@@ -470,6 +471,10 @@ func (m *LinkManager) newManaged(l Link, id int, now time.Time) *managedLink {
 	ml := &managedLink{link: l, id: id, born: now, servingSince: now, mtr: mtr}
 	ml.sessDead = sessDeadOf(l)  // b325 (lm_b325_stormpick.go)
 	m.stripeAdoptLocked(ml, now) // HS2_MCONN_STRIPE (mconn_stripe_pool.go); nothing when off
+	if mtr != nil && l587On.Load() {
+		ask := func() bool { return m.l587Ask(mtr) }
+		mtr.l587.ask.Store(&ask) // HS2_L587_IDLECLOSE
+	}
 	return ml
 }
 

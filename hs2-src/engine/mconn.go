@@ -744,6 +744,8 @@ type mConn struct {
 	l574At      time.Time // l574: the last of them
 	l574TrimAt  time.Time // l574: an extra sub was closed
 	l574PendAt  time.Time // l574: an open was seen pending with every link dark
+	l584At      time.Time // l584: a sub was given up (CLOSE-REQ), no sub joined since
+	l584Lo      uint64    // ... its first unproven byte (mconn_l584_closehole.go)
 	l501Done    bool      // l501 HS2_L501_FIRSTBYTE: the first-byte rescue was decided (mconn_l501_firstbyte.go)
 	l480Old     *msub     // l480 STICK: the dark primary l478 moved off (mconn_l480_stick.go)
 	l480New     *msub     // ... and the live sub that took its place
@@ -1059,6 +1061,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.rc15fJoinResLocked(s, now)  // rc15f HS2_RC15F_JOINRES (mconn_rc15f_joinres.go)
 	m.l476JoinResLocked(s, now)   // l476 HS2_L476_JOINRES (mconn_l476_joinres.go)
 	m.l574JoinResLocked(s, now)   // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
+	m.l584JoinLocked(s, now)      // l584 HS2_L584_CLOSEHOLE (mconn_l584_closehole.go)
 	if !bulk {
 		m.l477TailResLocked(s, now, ctrlNow()) // l477 HS2_L477_TAILRES (mconn_l477_tailres.go)
 	}

@@ -123,7 +123,7 @@ func l578Take(now time.Time, kind int) bool {
 	b := &l578Bound
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if sec := now.Unix(); sec != b.sec {
+	if sec := now.Unix(); l587NewSec(b.sec, sec) {
 		b.sec, b.old, b.new = sec, 0, 0
 	}
 	free := b.new
@@ -140,3 +140,12 @@ func l578Take(now time.Time, kind int) bool {
 	}
 	return true
 }
+
+// l587NewSec: sec starts a new second of a per-second bound counted at old.
+// Callers take their time before a lock or a wait, so one can come a second
+// late: it counts in the running second. Before, it set the count back to 0,
+// and so did the next one in time. A clock set back by more than
+// l587SecBack starts over.
+func l587NewSec(old, sec int64) bool { return sec > old || sec < old-l587SecBack }
+
+const l587SecBack = 5

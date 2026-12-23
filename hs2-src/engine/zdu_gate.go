@@ -109,6 +109,7 @@ func zduWaitGO(ctx context.Context) bool {
 	if p == nil {
 		return true
 	}
+	l592NoteHeld() // HS2_L592_CUTCHECK
 	select {
 	case <-*p:
 		return true
@@ -161,7 +162,7 @@ func ZDUBoost(on bool) (boost, closed int) {
 	for _, m := range ls {
 		b := 0
 		if on {
-			b = max(m.Target(), 0)
+			b = m.l592Boost() // HS2_L592_SURPLUS: at least the links alive (zdu_l592.go)
 		}
 		if int(m.zdu.boost.Swap(int32(b))) != b {
 			m.notifyCtl()
@@ -297,10 +298,11 @@ var zduExitBootN atomic.Int64
 // zduBootJump over the last one starts a new episode even while the ask was
 // already above the ceiling. Any Iran version (the wire is unchanged).
 // Caller holds p.mu.
-func (p *exitPool) zduBootLocked(asked, hi int) {
+func (p *exitPool) zduBootLocked(asked, hi, grown int) {
 	prev := p.zduAsk
 	p.zduAsk = asked
-	if !zduOn.Load() || asked <= hi || p.want == 0 {
+	surplus := p.l592SurplusAskLocked(asked, prev, grown) // HS2_L592_SURPLUS (zdu_l592.go)
+	if !zduOn.Load() || asked <= hi && !surplus || p.want == 0 {
 		p.zduBoot, p.zduBootRound = 0, 0
 		return
 	}

@@ -337,6 +337,7 @@ func (m *mConn) rrStart() {
 		}
 		m.rrDead = nil
 	}
+	retry := m.rrRetried
 	for _, s := range m.rrLiveSubsLocked() {
 		left = append(left, s.key)
 		avoid = append(avoid, avoidKey(s.key))
@@ -360,7 +361,12 @@ func (m *mConn) rrStart() {
 	avoid = rescueJoinAvoid(avoid, left, silent) // rs145
 	avoid = l480dCallLive(l480dCallPend(avoid))  // l480d CALLPEND + CALLLIVE (mconn_l480d_callpend.go)
 	m.mu.Unlock()
-	avoid = m.l573OffIP(avoid, left...) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	avoid = m.l573OffIP(avoid, left...)              // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	avoid, gave := m.l590RescueAvoid(avoid, left...) // HS2_L590_ONEIP (mconn_l590_joinwait.go)
+	if gave && !retry {                              // a failed retry ends the conn: it still waits
+		m.l590GiveUp()
+		return
+	}
 	sub, key, err := m.open(planeLight, avoid)
 	m.mu.Lock()
 	if err != nil || m.ended || m.closing || m.handshaking || m.rawW.Load() || m.rrPhase != 0 || m.mode != planeLight || m.stN > 0 {

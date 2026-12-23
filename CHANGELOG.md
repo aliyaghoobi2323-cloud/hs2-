@@ -22,6 +22,28 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p19 — GitHub release 2026-12-24: rel69r-rc15p18 + opens and rescues that leave a silent link, idle-link close by agreement, hand-over under a cut (l584, l587, l590, l591, l592)
+
+Source = branch l594 (code `8bc49b05`), since rel69r-rc15p18 `453667ca`. Two new kindInfo ext bits (20, 21) and a flag in the
+stats record; an older peer skips them. The installer is unchanged. `=0` on a key turns it off.
+
+- **on** `HS2_L590_JOINWAIT` (Iran): a join or hedge whose link went silent is given up after max(300 ms, 3 x srtt) and opened on a
+  link heard lately, at most twice. Before, it waited behind the blocked writer until the link died (~20 s; same in rc15p16).
+- **on** `HS2_L590_ONEIP` (Iran): in a pool with one Iran IP a rescue goes to another link heard just now instead of failing.
+- **on** `HS2_L591_STALLFAST` (Iran): a path with a short stall mark in the last minute is marked again at once, not after 3 s, when
+  most of its links go silent together.
+- **on** `HS2_L591_NEVERREAD` (Iran): a new connection does not start on a link that has read nothing yet.
+- **on** `HS2_L587_IDLECLOSE` (both sides): the exit asks Iran before it closes an idle link, so a new connection on its way there
+  is not reset; Iran sends a new raw connection again when its link ends before any answer byte.
+- **on** `HS2_L584_CLOSEHOLE` (each side alone): a sub given up with CLOSE-REQ leaves no byte on one copy only.
+- **on**, with `HS2_ZDU=1`: `HS2_L592_GOSIGNAL` (new connections stay on the old process until GO), `HS2_L592_CUTCHECK` (a hand-over
+  during a wide cut is refused at once) and `HS2_L592_SURPLUS` (surplus links no longer block the new Iran process).
+- fix (no key): a late caller with an older clock second no longer resets the per-second rescue counters.
+- **off**: `HS2_L583_CALLQUIET`, `HS2_L589_CALLHEARD`.
+- Lab gate against rc15p18: one path, failed probes in the window 33 -> 0 (4 pairs); dark path, first bytes over 500 ms 61 -> 29
+  (2 pairs). Limits: old Iran with new Kharej under a full cut 6 -> 14 failed probes (26 pairs, inside the noise bound); the leak
+  run was 10 minutes. See `RELEASE-rel69r15p19.md`.
+
 ## rel69r-rc15p18 — GitHub release 2026-12-23: rel69r-rc15p16 + earlier rescue of new connections and calls (l562, l573, l577, l578, l580, l585)
 
 Source = branch l585 (code `453667ca`), since rel69r-rc15p16 `e2ecffff`; rc15p17 was a candidate and was never

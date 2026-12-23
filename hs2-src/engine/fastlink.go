@@ -79,6 +79,9 @@ func slotRedialPause(lived time.Duration, backoff *time.Duration) time.Duration 
 // infoReadyLocked reports whether ml may carry user connections as far as the
 // kindInfo exchange goes (LinkManager.gateInfo). Caller holds m.mu (read).
 func (m *LinkManager) infoReadyLocked(ml *managedLink) bool {
+	if ml.mtr != nil && ml.mtr.l587.l587Going() { // l587: the exit closes it now
+		return false
+	}
 	if !m.gateInfo || ml.mtr == nil || ml.mtr.infoDone.Load() {
 		return true
 	}

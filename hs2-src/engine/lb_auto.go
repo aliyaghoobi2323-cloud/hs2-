@@ -134,10 +134,14 @@ func (b *LB) Run(ctx context.Context) {
 	defer q.Stop()
 	r := time.NewTicker(re)
 	defer r.Stop()
+	churn, stop := l587LabChurn() // lab only; nil: never
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-churn:
+			b.l587LabRetire()
 		case <-q.C:
 			b.fillMin() // HS2_LB_AUTO2: every live path two links (lb_spare.go)
 			if b.isAuto() {

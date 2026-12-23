@@ -186,6 +186,7 @@ type linkMeter struct {
 	// sampler's "poll now" (cap 1); statsState is statsPending/OK/Unsupported;
 	// peer holds the latest record received from the exit.
 	statsPoll  chan struct{}
+	l587       l587Link // HS2_L587_IDLECLOSE (mconn_l587_idleclose.go)
 	statsState atomic.Int32
 	statsSeq   atomic.Uint32
 	peer       atomic.Pointer[statsRec]
@@ -315,6 +316,10 @@ type tcpStat struct {
 	// ul268 mconn_ul268.go).
 	unacked uint32
 	rtoUs   uint32
+	// lastAck: how long ago the kernel last took an ack (any packet of a live
+	// peer carries one); lastAckOK: it was read (l589).
+	lastAck   time.Duration
+	lastAckOK bool
 	// The effective path MTU of this socket's sends (effMtu: the kernel's
 	// PMTU, or less when MTU probing lowered the send MSS after a blackhole),
 	// the kernel's PMTU itself, the send MSS and the MSS this side advertised

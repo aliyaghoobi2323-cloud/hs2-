@@ -94,7 +94,7 @@ func l576Stuck(mtr *linkMeter, nowc int64, pend time.Duration) bool {
 	if mtr == nil {
 		return false
 	}
-	th := max(l478SilMin, 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
+	th := max(l590StuckMin(), 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
 	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
 	if rd == 0 || time.Duration(nowc-rd) < th {
 		return false
@@ -137,6 +137,7 @@ func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try 
 			t.hdr = true
 			t.mu.Unlock()
 			if gone { // no header went out
+				l590Stat.linger.Add(-1)
 				st.Close()
 				rel()
 				return
@@ -154,6 +155,9 @@ func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try 
 		}
 		t.mu.Lock()
 		gone := t.gone
+		if gone {
+			l590Stat.linger.Add(-1)
+		}
 		t.st, t.done = st, true
 		t.mu.Unlock()
 		switch {
@@ -177,6 +181,7 @@ func (t *l576Try) giveUp() bool {
 		return false
 	}
 	t.gone = true
+	l590Stat.linger.Add(1)
 	return true
 }
 
@@ -229,10 +234,18 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 		}
 		m.mu.Unlock()
 	}
-	live := false
+	live, same := false, false // same: l590, no other IP is heard: a link of the dark one read just now
+	heard := func(ml *managedLink) bool { return ml.aliveCheap() && l576Heard(ml.mtr, nowc) }
 	e.lm.mu.RLock()
+	if l590Join.Load() && !slices.ContainsFunc(e.lm.links, func(ml *managedLink) bool {
+		return heard(ml) && pathHost(mlPath(ml)) != l508HostOf(dark)
+	}) {
+		same = true
+		off = map[string]bool{}
+		heard = func(ml *managedLink) bool { return ml.aliveCheap() && ml.link != dark && l590Heard(ml.mtr, nowc) }
+	}
 	for _, ml := range e.lm.links {
-		if ml.aliveCheap() && l576Heard(ml.mtr, nowc) && !off[pathHost(mlPath(ml))] && !slices.Contains(own, avoidKey(ml.link)) {
+		if heard(ml) && !off[pathHost(mlPath(ml))] && !slices.Contains(own, avoidKey(ml.link)) {
 			live = true
 			break
 		}
@@ -255,18 +268,24 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 	av = append(append(av, avoidKey(dark)), own...)
 	e.lm.mu.RLock()
 	for _, ml := range e.lm.links {
-		if off[pathHost(mlPath(ml))] {
+		if off[pathHost(mlPath(ml))] || same && !heard(ml) {
 			av = append(av, avoidKey(ml.link))
 		}
 	}
 	e.lm.mu.RUnlock()
 	l, rel, ok = e.lm.pickPlaneCall(p, l480WithLiveAlways(av))
+	if !ok && l590Join.Load() { // a wish ("off that IP, unmarked, or none") is no reason to stay on a silent link
+		l, rel, ok = e.lm.pickPlaneCall(p, l480WithLiveAlways(l590NoWish(av)))
+	}
 	if !ok {
 		return nil, nil, false, false
 	}
 	if mtr := linkMeterOf(l); !l576Heard(mtr, ctrlNow()) || off[pathHost(mtr.path)] {
 		rel()
 		return nil, nil, false, false
+	}
+	if same {
+		l590Stat.same.Add(1)
 	}
 	return l, rel, true, false
 }

@@ -111,7 +111,7 @@ func l573PerSec(base int64) int64 {
 // l573Take: one rescue under the process-wide rate.
 func l573Take(now time.Time) bool {
 	sec := now.Unix()
-	if o := l573Sec.Load(); o != sec && l573Sec.CompareAndSwap(o, sec) {
+	if o := l573Sec.Load(); l587NewSec(o, sec) && l573Sec.CompareAndSwap(o, sec) {
 		l573N.Store(0)
 	}
 	if l573N.Add(1) > l573PerSec(l573Rate) || !l578Take(now, l578New) { // one bound with er92's
@@ -127,8 +127,8 @@ func l573Log(now time.Time) {
 		return
 	}
 	s := &l573Stat
-	log.Printf("l573 newrescue: raw conns unanswered after %v %d, rescued %d, rate-held %d; first subs moved off a stalled path %d; rescues sent to a cut path %d; live subs kept on a cut path %d",
-		l573After, s.looked.Load(), s.opens.Load(), s.held.Load(), s.moved.Load(), s.plain.Load(), s.cutHeld.Load())
+	log.Printf("l573 newrescue: raw conns unanswered after %v %d, rescued %d, rate-held %d; first subs moved off a stalled path %d; rescues sent to a cut path %d; live subs kept on a cut path %d; first subs moved off a link that never read %d",
+		l573After, s.looked.Load(), s.opens.Load(), s.held.Load(), s.moved.Load(), s.plain.Load(), s.cutHeld.Load(), l591Moved.Load())
 }
 
 // l573SilHook: tests replace the link check.
@@ -180,7 +180,9 @@ func (m *mConn) l573Look(first bool) {
 	m.tr.ev("l573: nothing received %v after open, link silent: RESCUE now", age.Round(time.Millisecond))
 	m.mu.Unlock()
 	l573Stat.opens.Add(1)
-	m.rescueStart() // in the timer's own goroutine
+	if m.rescueStart() { // in the timer's own goroutine
+		time.AfterFunc(l573Poll, func() { m.l573Look(false) }) // l590: no link heard yet, until l573Until
+	}
 }
 
 // l573OffIP (rescueStart, rescueRetry, rrStart; no lock held): avoid plus every
@@ -263,25 +265,43 @@ func (e *mconnEdge) l573FirstPick(l Link, rel func()) (Link, func()) {
 	if !l573On.Load() {
 		return l, rel
 	}
-	var skip []Link
-	hit := false
+	var skip, stalled []Link
+	hit, was, dark := false, false, false // was: l never read (l591); dark: its path stalled
 	e.lm.mu.RLock()
 	for _, ml := range e.lm.links {
-		if b399Stalled(ml) {
+		unread, st := l591Unread(ml), b399Stalled(ml)
+		if st {
+			stalled = append(stalled, ml.link)
+		}
+		if unread || st {
 			skip = append(skip, ml.link)
-			hit = hit || ml.link == l
+			if ml.link == l {
+				hit, was, dark = true, unread, st
+			}
 		}
 	}
 	e.lm.mu.RUnlock()
 	if !hit {
 		return l, rel
 	}
-	ol, orel, ok := e.lm.pickSkip(append(skip, e.failed...))
+	skip = append(skip, e.failed...)
+	if was { // l480FirstPick left the silent links for l: not back to them
+		skip = append(skip, e.lm.l480SilentLinks(skip)...)
+	}
+	ol, orel, ok := e.lm.pickSkip(skip)
+	if !ok && dark { // l591: only links that never read are left: still better than a stalled path
+		was = false
+		ol, orel, ok = e.lm.pickSkip(append(stalled, e.failed...))
+	}
 	if !ok {
 		return l, rel
 	}
 	rel()
-	l573Stat.moved.Add(1)
+	if was {
+		l591Moved.Add(1)
+	} else {
+		l573Stat.moved.Add(1)
+	}
 	return ol, orel
 }
 

@@ -147,7 +147,7 @@ func b458Line() string {
 		c.JoinRescueN, avg(c.JoinRescueN, c.JoinRescueMs), c.JoinRescueMaxMs,
 		c.JoinFailN, avg(c.JoinFailN, c.JoinFailMs), c.JoinFailMaxMs,
 		c.JoinLatN, avg(c.JoinLatN, c.JoinLatMs), c.JoinLatMaxMs,
-		c.DeadGenFast, c.DeadGenDropped, c.DeadGenWakes, c.DGBatchFast, c.DGBatchReleased, c.DGBatchTicks) + l576LogPart() + l578LogPart() + l578SwLogPart() + l585LogPart()
+		c.DeadGenFast, c.DeadGenDropped, c.DeadGenWakes, c.DGBatchFast, c.DGBatchReleased, c.DGBatchTicks) + l576LogPart() + l590LogPart() + l578LogPart() + l578SwLogPart() + l585LogPart() + l583LogPart() + l584LogPart()
 }
 
 // b458Sum moves whenever a counter does.

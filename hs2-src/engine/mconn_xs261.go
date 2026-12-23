@@ -63,6 +63,7 @@ type xsConn struct {
 	sentAt time.Time
 	sentTo *msub
 	actAt  time.Time
+	scanAt time.Time // l583: last silent-receive scan without a candidate
 }
 
 var xsStat struct {
@@ -165,6 +166,9 @@ func (m *mConn) xsRxSilentLocked(live []*msub, now time.Time, nowc int64) {
 	if !d.xs.sentAt.IsZero() && now.Sub(d.xs.sentAt) < xsRxResend {
 		return
 	}
+	if l583On.Load() && now.Sub(d.xs.scanAt) < l583Scan {
+		return
+	}
 	// the peer's primary: the sub we last read a record on
 	var a *msub
 	for _, s := range live {
@@ -189,6 +193,11 @@ func (m *mConn) xsRxSilentLocked(live []*msub, now time.Time, nowc int64) {
 	}
 	if to == nil {
 		xsStat.noCandRx.Add(1)
+		if l583On.Load() { // sentAt would hold back the XS of a switch in this very visit
+			l583Stat.scan.Add(1)
+			d.xs.scanAt = now
+			return
+		}
 		d.xs.sentAt = now // do not scan every tick
 		return
 	}

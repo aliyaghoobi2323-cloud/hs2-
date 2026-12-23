@@ -382,6 +382,7 @@ type rescueState struct {
 	rscCap     bool          // role 3 connection (under mu after enable)
 	rscCut     atomic.Bool   // a rescue took the raw writer off (writeRaw)
 	rscDone    chan struct{} // closed once the switch to records is done
+	l587Done   chan struct{} // Iran, under mu: closed once the reopen (l587) went or failed
 	rscPhase   int           // under mu: 0 none, 1 Iran waits for ACK, 2 done
 	rscBi      uint64        // Iran: Bi sent in RESCUE
 	rscSub     *msub         // the rescue join
@@ -556,7 +557,7 @@ func rescueAllowKind(now time.Time, kind int) bool {
 		return false
 	}
 	sec := now.Unix()
-	if old := rescSec.Load(); old != sec && rescSec.CompareAndSwap(old, sec) {
+	if old := rescSec.Load(); l587NewSec(old, sec) && rescSec.CompareAndSwap(old, sec) {
 		rescSecN.Store(0)
 	}
 	if rescSecN.Add(1) > l573PerSec(rescMaxPerSec) {
@@ -788,7 +789,8 @@ func pushResendLocked(s *msub, off uint64, data []byte) {
 
 // rescueStart (Iran): open the join, send RESCUE, switch to records.
 // lightOpening was set by the caller.
-func (m *mConn) rescueStart() {
+// gave: no link to go to, nothing opened (l590 ONEIP).
+func (m *mConn) rescueStart() (gave bool) {
 	m.mu.Lock()
 	avoid := append([]any{avoidKey(m.raw1.key)}, m.deadAvoidLocked()...)
 	if sp := rescueSilentSet.Load(); sp != nil {
@@ -815,7 +817,11 @@ func (m *mConn) rescueStart() {
 		avoid = rescueJoinAvoid(avoid, []any{m.raw1.key}, nil)
 	}
 	m.mu.Unlock()
-	avoid = m.l573OffIP(avoid, m.raw1.key) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	avoid = m.l573OffIP(avoid, m.raw1.key)                        // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	if avoid, gave = m.l590RescueAvoid(avoid, m.raw1.key); gave { // HS2_L590_ONEIP (mconn_l590_joinwait.go)
+		m.l590GiveUp()
+		return
+	}
 	// er94: nothing read yet and the ring holds every byte written: the exit
 	// may never have seen the first sub, so the join can open the conn too
 	fresh := false
@@ -884,6 +890,7 @@ func (m *mConn) rescueStart() {
 	}
 	m.startSub(s2)
 	m.goManage()
+	return
 }
 
 // onRescue (Kharej): RESCUE(bi, ri) read on s (false: protocol error).

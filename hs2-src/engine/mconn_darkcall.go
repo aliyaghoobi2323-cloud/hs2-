@@ -120,7 +120,7 @@ func darkcallLogLine() string {
 		s.switched.Load(), s.covered.Load(), s.short.Load(), s.noCand.Load(), s.rrec.Load(), s.rrRx.Load(), s.rrNo.Load(), s.rearm.Load(),
 		s.okAfter.Load(), s.badAfter.Load(), s.capped.Load(), s.resent.Load()>>10, s.moved.Load()>>10, s.again.Load(), s.uncapAll.Load(),
 		cs221Stat.held.Load(), cs221Stat.heldB.Load()>>10, cs221Stat.skipQ.Load(), cs221Stat.rxLive.Load(), cs221Stat.samePair.Load(), dcOverLog.drop.Load()) +
-		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart() + l562RawLogPart()
+		cs223LogPart() + cs224LogPart() + cs226LogPart() + dc254LogPart() + xs261LogPart() + b262LogPart() + b262RepLogPart() + b270LogPart() + rc15fLogPart() + l505LogPart() + l476LogPart() + l477LogPart() + l478LogPart() + l480LogPart() + l480NewLogPart() + b274LogPart() + b296LogPart() + b342LogPart() + l487LogPart() + l488LogPart() + l495LogPart() + l496LogPart() + l512LogPart() + l512ADLogPart() + l512LOLogPart() + l522LogPart() + l522NCLogPart() + l540LogPart() + l562RawLogPart() + l577LogPart()
 }
 
 // dcSub: a sub's link evidence (under m.mu).
@@ -165,6 +165,7 @@ type dcConn struct {
 	silentFor time.Duration
 	silentEv  bool // b437 F9: the silent episode's onset had link evidence
 	txStall   bool
+	l583N     int    // switches inside darkcallGap in a row (mconn_l583_callquiet.go)
 	xs        xsConn // xs261: the cross-side switch (mconn_xs261.go)
 }
 
@@ -387,9 +388,14 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 	// ip2x's staggered outage kills the candidate 2 s after the switch and
 	// the 3 s gap then added a full extra second of silence.
 	again := p != nil && p == d.lastTo && p.dc.isDark
+	if act && isCall && !again && now.Sub(d.last) < darkcallGap() {
+		m.l583EarlyLocked(p, live, now, nowc, next) // HS2_L583_CALLQUIET
+		return false
+	}
 	if !act || now.Sub(d.last) < darkcallGap() && !again {
 		return false
 	}
+	d.l583N = 0
 	if again {
 		// one bypass per switch (a no-candidate try must not lift the
 		// gap every tick); counted only when it did bypass the gap
@@ -409,6 +415,7 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 	// rule (a txDark primary of a non-call conn stays where it is).
 	if p != nil && (p.dc.isDark || p.dc.txDark && !lite) && !p.dead && !p.retired {
 		var to *msub
+		toQuiet := false // HS2_L583_CALLQUIET: a quiet link only when there is no other
 		for _, s := range live {
 			if s == p || !s.dc.ok || s.dc.isDark || s.dc.txDark || s.dc.tc == p.dc.tc {
 				continue
@@ -429,8 +436,15 @@ func (m *mConn) darkcallLiteLocked(now time.Time, nowc int64, lite bool) bool {
 			// primary (an outage takes an IP down: lab3 r1B moved a call
 			// 10.60.4.1>10.70.1.2 -> 10.60.4.1>10.70.2.2, same Iran IP,
 			// dark 0.4 s later), then the freshest receive
+			q := !lite && l583Quiet(s, now, nowc)
+			if to != nil && q != toQuiet {
+				if toQuiet {
+					to, toQuiet = s, false
+				}
+				continue
+			}
 			if dv, tv := dcPathDiv(p.dc.path, s.dc.path), dcPathDiv(p.dc.path, toPathOf(to)); to == nil || dv > tv || dv == tv && s.dc.lastRd > to.dc.lastRd {
-				to = s
+				to, toQuiet = s, q
 			}
 		}
 		if to != nil {

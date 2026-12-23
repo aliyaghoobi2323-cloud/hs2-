@@ -241,3 +241,39 @@ func TestL578SwitchAll(t *testing.T) {
 		}
 	}
 }
+
+// Callers whose time is from the second before do not open the bound again:
+// two late and early ones in turn stay within one second's bound.
+func TestL587LateSecond(t *testing.T) {
+	o := mconnStat.open.Load()
+	t.Cleanup(func() { mconnStat.open.Store(o) })
+	mconnStat.open.Store(0)
+	run := func(name string, lim int64, now time.Time, f func(time.Time) bool) {
+		n := int64(0)
+		for i := range 4000 {
+			at := now
+			if i%2 == 1 {
+				at = now.Add(-time.Second)
+			}
+			if f(at) {
+				n++
+			}
+		}
+		if n > lim {
+			t.Errorf("%s: %d in one second, bound %d", name, n, lim)
+		}
+		if !f(now.Add(time.Second)) {
+			t.Errorf("%s: the next second is refused", name)
+		}
+		if !f(now.Add(-time.Minute)) {
+			t.Errorf("%s: refused after the clock was set back", name)
+		}
+	}
+	base := time.Unix(time.Now().Unix()+1000, 0)
+	withL573(t, true, func(*msub) bool { return true })
+	run("l578Take", rescMaxPerSec, base, func(at time.Time) bool { return l578Take(at, l578Call) })
+	run("l573Take", l573Rate, base.Add(200*time.Second), l573Take)
+	l573On.Store(false)
+	withL578(t, false)
+	run("rescueAllowNow", rescMaxPerSec, base.Add(400*time.Second), rescueAllowNow)
+}

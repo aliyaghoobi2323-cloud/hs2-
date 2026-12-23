@@ -117,6 +117,9 @@ func (m *mConn) b342PickLocked(p *msub, live []*msub, now time.Time, nowc int64,
 				continue // stalled too: not better
 			}
 		}
+		if l583Quiet(s, now, nowc) {
+			continue // HS2_L583_CALLQUIET: as cut as p, one tick behind
+		}
 		if dv, tv := dcPathDiv(p.dc.path, s.dc.path), dcPathDiv(p.dc.path, toPathOf(to)); to == nil || dv > tv || dv == tv && s.dc.lastRd > to.dc.lastRd {
 			to = s
 		}

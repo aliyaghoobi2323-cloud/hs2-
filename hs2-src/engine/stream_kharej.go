@@ -96,6 +96,7 @@ func (cfg KharejConfig) info(myMax int) peerInfo {
 		pi.Flags |= flagDefault
 	}
 	pi.Flags |= closeHSFlag()
+	pi.Ext |= l592InfoExt() // HS2_L592_GOSIGNAL (zdu_l592.go)
 	return pi
 }
 

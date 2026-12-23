@@ -49,6 +49,7 @@ var l580Stat struct {
 	rescued  atomic.Uint64
 	needless atomic.Uint64 // of them: the old link read again within l580Back
 	noAlt    atomic.Uint64 // looks held: no other Iran IP was heard just now
+	heard    atomic.Uint64 // looks held: the kernel still gets packets on the link (l589)
 	stall    atomic.Uint64 // ticks skipped: the process itself was late
 }
 
@@ -97,10 +98,10 @@ func l580Watch() {
 		}
 		l580Tick(now)
 		s := &l580Stat
-		if n := s.rescued.Load() + s.noAlt.Load(); n != logN && now.Sub(logAt) >= 10*time.Second {
+		if n := s.rescued.Load() + s.noAlt.Load() + s.heard.Load(); n != logN && now.Sub(logAt) >= 10*time.Second {
 			logAt, logN = now, n
-			log.Printf("l580 callsoon: calls watched %d, rescued %d, needless %d (old link read again within %v), held with no other IP heard %d, late ticks %d",
-				s.seen.Load(), s.rescued.Load(), s.needless.Load(), l580Back, s.noAlt.Load(), s.stall.Load())
+			log.Printf("l580 callsoon: calls watched %d, rescued %d, needless %d (old link read again within %v), held with no other IP heard %d, held while packets still come %d, late ticks %d",
+				s.seen.Load(), s.rescued.Load(), s.needless.Load(), l580Back, s.noAlt.Load(), s.heard.Load(), s.stall.Load())
 		}
 	}
 }
@@ -137,6 +138,7 @@ func l580Tick(now time.Time) {
 		m.mu.Unlock()
 		l580Stat.rescued.Add(1)
 		if mtr := dcMeterOf(s); mtr != nil {
+			m.l589Trace(s, mtr)
 			rd := mtr.lastRd.Load()
 			time.AfterFunc(l580Back, func() {
 				if mtr.lastRd.Load() != rd {
@@ -174,7 +176,7 @@ func l580Dark(s *msub, nowc int64) bool {
 	if !ok || !okl || ms.edge == nil || ms.edge.lm == nil {
 		return false
 	}
-	if ts, ok := linkTCPStatsOf(l); ok && quiet < min(3*time.Duration(ts.rttUs)*time.Microsecond, l580Max) {
+	if ts, ok := linkTCPStatsOf(l); ok && (quiet < min(3*time.Duration(ts.rttUs)*time.Microsecond, l580Max) || l589Hold(ts, quiet)) {
 		return false
 	}
 	if !ms.edge.lm.l580Alt(pathHost(mtr.path), nowc) {

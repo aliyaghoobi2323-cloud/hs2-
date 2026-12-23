@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,7 @@ const (
 	statsFlagChrono      = 1 << 0
 	statsFlagTCPInfo     = 1 << 1
 	statsFlagMemPressure = 1 << 2 // older edges ignore it (mempressure.go)
+	// bit3: statsFlagGoing (mconn_l587_idleclose.go), never sent to an older edge
 )
 
 // procStart anchors the exit's monotonic clock in records.
@@ -167,6 +169,7 @@ func runStats(ctx context.Context, l Link, ro rawStreamOpener, mtr *linkMeter, l
 	mtr.statsState.Store(statsOK)
 
 	done := make(chan struct{})
+	answer := make(chan uint32, 1) // l587
 	go func() {
 		defer close(done)
 		buf := make([]byte, recLen)
@@ -175,6 +178,17 @@ func runStats(ctx context.Context, l Link, ro rawStreamOpener, mtr *linkMeter, l
 				return
 			}
 			r := parseStatsRec(buf)
+			if r.flags&statsFlagGoing != 0 { // l587: a question, not a reading
+				v := l587Nack
+				if ask := mtr.l587.ask.Load(); ask != nil && (*ask)() {
+					v = l587Ack
+				}
+				select {
+				case answer <- v:
+				default:
+				}
+				continue
+			}
 			r.at = time.Now()
 			mtr.peer.Store(&r)
 		}
@@ -186,11 +200,13 @@ func runStats(ctx context.Context, l Link, ro rawStreamOpener, mtr *linkMeter, l
 			return true
 		case <-done:
 			return true
+		case v := <-answer: // l587
+			binary.BigEndian.PutUint32(p[:], v)
 		case <-mtr.statsPoll:
+			// Sequence numbers run on across reopened streams, so a record from a
+			// new stream is never mistaken for one already consumed.
+			binary.BigEndian.PutUint32(p[:], mtr.statsSeq.Add(1))
 		}
-		// Sequence numbers run on across reopened streams, so a record from a
-		// new stream is never mistaken for one already consumed.
-		binary.BigEndian.PutUint32(p[:], mtr.statsSeq.Add(1))
 		st.SetWriteDeadline(time.Now().Add(statsHandshakeTimeout))
 		if _, err := st.Write(p[:]); err != nil {
 			return true
@@ -220,9 +236,30 @@ func serveStats(ctx context.Context, st io.ReadWriteCloser, car *tlscarrier.Carr
 	type deadliner interface{ SetWriteDeadline(time.Time) error }
 	var p [4]byte
 	rec := make([]byte, statsRecLen)
+	var wmu sync.Mutex
+	write := func(b []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if d, ok := st.(deadliner); ok {
+			d.SetWriteDeadline(time.Now().Add(statsHandshakeTimeout))
+		}
+		_, err := st.Write(b)
+		return err
+	}
+	if mtr != nil && l587On.Load() {
+		mtr.l587.l587SetSend(func() error {
+			q := make([]byte, statsRecLen)
+			putStatsRec(q, statsRec{flags: statsFlagGoing})
+			return write(q)
+		})
+		defer mtr.l587.l587SetSend(nil)
+	}
 	for ctx.Err() == nil {
 		if _, err := io.ReadFull(st, p[:]); err != nil {
 			return
+		}
+		if mtr != nil && mtr.l587.l587Answer(binary.BigEndian.Uint32(p[:])) {
+			continue
 		}
 		r := statsRec{seq: binary.BigEndian.Uint32(p[:]), mono: uint64(time.Since(procStart))}
 		if mtr != nil {
@@ -240,10 +277,7 @@ func serveStats(ctx context.Context, st io.ReadWriteCloser, car *tlscarrier.Carr
 			r.flags |= statsFlagMemPressure
 		}
 		putStatsRec(rec, r)
-		if d, ok := st.(deadliner); ok {
-			d.SetWriteDeadline(time.Now().Add(statsHandshakeTimeout))
-		}
-		if _, err := st.Write(rec); err != nil {
+		if write(rec) != nil {
 			return
 		}
 	}

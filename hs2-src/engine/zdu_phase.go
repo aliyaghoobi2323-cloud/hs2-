@@ -111,6 +111,7 @@ func (m *LinkManager) zduPhaseLocked() *zduCurCache {
 	}
 	var prev zduInst
 	n, o := 0, 0
+	held := false // HS2_L592_GOSIGNAL: the newest exit serves nobody yet (zdu_l592.go)
 	for _, ml := range m.links {
 		if !ml.link.Alive() {
 			continue
@@ -120,6 +121,7 @@ func (m *LinkManager) zduPhaseLocked() *zduCurCache {
 		case !in.known():
 		case in == newest:
 			n++
+			held = held || m.l592Held(linkMeterOf(ml.link).peerInfo.Load())
 		default:
 			o++
 			if in.newer(prev) {
@@ -134,6 +136,12 @@ func (m *LinkManager) zduPhaseLocked() *zduCurCache {
 	// to the draining exit: 592 of them after the S9c storm.
 	if f := m.zdu.full.Load(); f != nil && *f == newest {
 		m.zdu.mixAt.Store(0)
+		return c
+	}
+	if held && o > 0 {
+		c.inst = prev
+		m.zdu.mixAt.Store(0)
+		l592HoldN.Add(1)
 		return c
 	}
 	now := monoNano(time.Now())

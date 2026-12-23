@@ -44,7 +44,8 @@ import (
 //     handshake reads made rule 4 pass on paths that were seconds old.
 //  6. re-mark hysteresis (rel69r-rc3, sk401; 3 s since b399 v3, sk402): a
 //     path that cleared within the last 60 s (b399ReMem) is marked again
-//     only after 1-5 held for >= 3 s (b399ReHold) without a break.
+//     only after 1-5 held for >= 3 s (b399ReHold) without a break; not with
+//     strong evidence (HS2_L591_STALLFAST, lm_l591_stallfast.go).
 //  7. fresh onset (b399 v3, sk402): a path not marked now starts a mark (or
 //     rule 6's hold) only while >= 2 of its pending links read within 2 s
 //     (b399Live) of NOW, not just of the path's last read; a mark or hold
@@ -116,7 +117,10 @@ type b399Obs struct {
 type b399PathSt struct {
 	links, pend int
 	fresh       int // pending links that read within b399Live of now (rule 7)
+	live        int // links that read within b399Live of the path's last read (l591 trace)
 	maxRd       int64
+	strong      bool // l591: wide evidence
+	fast        bool // l591: marked without rule 6's hold
 }
 
 // b399Judge returns the stalled paths (nil: none, or no healthy alternative —
@@ -143,6 +147,9 @@ func b399Judge(obs []b399Obs, now, x int64, prev map[string]time.Time, poolUp in
 	}
 	// rule 2: only links live when the path went quiet count (rel69r-rc3)
 	for _, o := range obs {
+		if s := ps[o.path]; s != nil && s.maxRd-o.lastRd <= b399Live {
+			s.live++
+		}
 		if s := ps[o.path]; s != nil && s.maxRd-o.lastRd <= b399Live && o.pendSn > o.lastRd && now-o.pendSn >= x {
 			s.pend++
 			if now-o.lastRd <= b399Live {
@@ -185,8 +192,9 @@ func b399NewOK(p string, s *b399PathSt, now, poolUp int64, pathUp map[string]int
 
 // b399Hyst is rule 6's state (the loop's own; not shared).
 type b399Hyst struct {
-	cond    map[string]int64 // since when rules 1-5 have held without a break
-	cleared map[string]int64 // when the path's last mark cleared
+	cond    map[string]int64                        // since when rules 1-5 have held without a break
+	cleared map[string]int64                        // when the path's last mark cleared
+	trace   func(p string, s b399PathSt, now int64) // l591Dbg
 }
 
 func newB399Hyst() *b399Hyst {
@@ -222,6 +230,14 @@ func (h *b399Hyst) filter(st map[string]b399PathSt, prev map[string]time.Time, n
 			continue
 		}
 		if _, rc := h.cleared[p]; rc && now-h.cond[p] < b399ReHold.Load() {
+			if s.strong && l591On.Load() {
+				s.fast = true
+				st[p] = s
+				continue
+			}
+			if h.trace != nil {
+				h.trace(p, s, now)
+			}
 			delete(st, p)
 		}
 	}
@@ -257,6 +273,9 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 	poolUp := ctrlNow()
 	pathUp := map[string]int64{}
 	hy := newB399Hyst()
+	if l591Dbg {
+		hy.trace = m.l591Trace
+	}
 	var obs []b399Obs
 	var mls []*managedLink
 	for {
@@ -287,6 +306,7 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 		if held {
 			b399Stat.held.Add(1)
 		}
+		l591Strong(st, obs)
 		st = hy.filter(st, since, now)
 		for i, ml := range mls {
 			_, s := st[obs[i].path]
@@ -304,8 +324,12 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 			s := st[p]
 			since[p] = wall
 			b399Stat.stalls.Add(1)
-			m.log("b399 stallpick: path %s stalled: %d/%d links unanswered >= %s, no read on the path for %s (marks %d)",
-				p, s.pend, s.links, time.Duration(x), time.Duration(now-s.maxRd).Round(time.Millisecond), b399Stat.stalls.Load())
+			fast := ""
+			if s.fast {
+				fast = " l591 fast " + strconv.FormatUint(l591Fast.Add(1), 10)
+			}
+			m.log("b399 stallpick: path %s stalled: %d/%d links unanswered >= %s, no read on the path for %s (marks %d)%s",
+				p, s.pend, s.links, time.Duration(x), time.Duration(now-s.maxRd).Round(time.Millisecond), b399Stat.stalls.Load(), fast)
 		}
 		for p, t0 := range since {
 			if _, ok := st[p]; !ok {

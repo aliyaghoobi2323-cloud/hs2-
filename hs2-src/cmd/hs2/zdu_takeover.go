@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -289,6 +290,8 @@ type zduOld struct {
 	// peers (review F2): every live link's peer announced capExtZDU and an
 	// instance (engine.ZDUPeerCheck), with the status line; nil = no check.
 	peers func() (bool, string)
+	// startCheck (l592, nil = none): why a new process could not get its links now.
+	startCheck func() string
 	// Review issue 4 (zdu_gate.go), nil = none: stop/resume accept on the
 	// link listeners only (handover start / failure), and the boot boost of
 	// the Iran pools' poolctl target (returns boost, idle links closed).
@@ -442,6 +445,13 @@ func (o *zduOld) handover() (result string) {
 		zduHORefused.Add(1)
 		o.logf("zdu: handover refused: UNIT.next: %v (%s)", err, zduCounters())
 		return "refused-next"
+	}
+	if o.startCheck != nil && !zduForced(next.Env) { // HS2_L592_CUTCHECK (engine/zdu_l592.go)
+		if why := o.startCheck(); why != "" {
+			zduHORefused.Add(1)
+			o.logf("zdu: handover refused: links: %s: retry when the paths are back, or put HS2_L592_FORCE=1 in UNIT.next (%s)", why, zduCounters())
+			return "refused-links"
+		}
 	}
 	zduHOStarted.Add(1)
 	o.logf("zdu: handover start: new binary %s, drain deadline %s", next.Bin, deadline.UTC().Format(time.RFC3339))
@@ -938,6 +948,17 @@ var (
 	zduWarmNoPool = 2 * time.Second
 )
 
+// zduGiveUp (l592): why this process should stop waiting for its links.
+var zduGiveUp = func(links, need int) string {
+	if zduForced(os.Environ()) {
+		return ""
+	}
+	return engine.ZDUGiveUp(links, need)
+}
+
+// zduForced: HS2_L592_FORCE=1 (an operator who wants the hand-off anyway).
+func zduForced(env []string) bool { return slices.Contains(env, "HS2_L592_FORCE=1") }
+
 func zduWarmWait(stats func() (int, int), pools, need func() int) (links int, waited time.Duration) {
 	t0 := time.Now()
 	if pools() == 0 {
@@ -950,6 +971,9 @@ func zduWarmWait(stats func() (int, int), pools, need func() int) (links int, wa
 	for time.Since(t0) < zduWarmMax {
 		l, _ := stats()
 		last = l
+		if zduGiveUp(l, need()) != "" { // l592: the caller refuses
+			return l, time.Since(t0)
+		}
 		if l > 0 && l >= need() {
 			if since.IsZero() {
 				since = time.Now()
@@ -969,11 +993,22 @@ func zduWarmWait(stats func() (int, int), pools, need func() int) (links int, wa
 // READY (review issue 3: never one link for every new user).
 func zduWarmOK(links, pools, need int) bool { return pools == 0 || (links > 0 && links >= need) }
 
+func zduGiveUpNote(l int) string {
+	if why := zduGiveUp(l, engine.ZDUWarmNeed()); why != "" {
+		return ": " + why
+	}
+	return ""
+}
+
 func zduTakeReadyRun(t *handoff.Taken, logf func(string, ...any)) {
 	zduTake.once.Do(func() {
 		// Review M2: our listeners are up and the fds adopted (notifyReady
 		// runs after the engine bound them): the old process moves link
 		// accept here now, not at the spawn.
+		if why := zduGiveUp(0, engine.ZDUWarmNeed()); why != "" && engine.ZDUPools() > 0 { // l592: before link accept or a boost moves
+			logf("zdu: takeover: %s: refusing the hand-off before it starts (the old process keeps serving); exiting", why)
+			os.Exit(1)
+		}
 		if err := t.Listening(handoff.StepTimeout); err != nil {
 			logf("zdu: takeover: LISTENING failed: %v (the old process keeps serving; exiting)", err)
 			os.Exit(1)
@@ -984,7 +1019,7 @@ func zduTakeReadyRun(t *handoff.Taken, logf func(string, ...any)) {
 			// the TUN and owns the accept queue, and at commit the old one
 			// stops reading. Exiting before READY = the old process's
 			// "failed" path: nothing paused, it keeps serving.
-			logf("zdu: takeover: %d links after %v, need %d: refusing the hand-off (the old process keeps serving; no user was served here); exiting", l, w.Round(time.Millisecond), engine.ZDUWarmNeed())
+			logf("zdu: takeover: %d links after %v, need %d: refusing the hand-off (the old process keeps serving; no user was served here)%s; exiting", l, w.Round(time.Millisecond), engine.ZDUWarmNeed(), zduGiveUpNote(l))
 			os.Exit(1)
 		}
 		logf("zdu: takeover: link pools warm (%d links after %v, need %d), sending READY", l, w.Round(time.Millisecond), engine.ZDUWarmNeed())
@@ -1134,6 +1169,7 @@ func zduStart(ctx context.Context, logf func(string, ...any), exit func()) {
 			encap.ReleaseAllEchoGuards()
 			os.Exit(1)
 		},
+		startCheck:     engine.ZDUStartCheck,
 		parentDraining: zduParentDraining,
 		hups:           zduHups.Load,
 		acceptQ:        engine.ZDUAcceptQueue,

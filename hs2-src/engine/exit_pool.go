@@ -89,6 +89,8 @@ type exitPool struct {
 	zduAsk  int // HS2_ZDU: the last unclamped target asked (b441 boost re-arm, zdu_gate.go)
 	parent  context.Context
 
+	l592Lo int // HS2_L592_SURPLUS: the surplus boost lasts while the ask is at least this (zdu_l592.go)
+
 	// b443 (zdu_gate.go): the boot round (when, the newest Iran instance
 	// then, the boot spare links up by then) and the boot spare links up.
 	zduBootRound          int
@@ -217,10 +219,12 @@ func (p *exitPool) setTarget(n int) {
 	if p.initial == 0 {
 		p.initial = n
 	}
+	grown := 0
 	for c := p.curSlotsLocked(); c < n; c++ { // grow (legacy ZDU slots do not count)
 		p.startSlotLocked()
+		grown++
 	}
-	p.zduBootLocked(asked, hi)
+	p.zduBootLocked(asked, hi, grown)
 	switch {
 	case prev == 0:
 		p.log("mtcp: exit pool starting %d links (the edge sets the count once it is connected)", n)

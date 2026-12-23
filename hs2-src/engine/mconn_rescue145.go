@@ -249,7 +249,8 @@ func (m *mConn) rescueRetry(s *msub) {
 		avoid = append(avoid, rescueFreshMark{})
 	}
 	m.mu.Unlock()
-	avoid = m.l573OffIP(avoid, dead, m.rscOld.key) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	avoid = m.l573OffIP(avoid, dead, m.rscOld.key)          // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	avoid, _ = m.l590RescueAvoid(avoid, dead, m.rscOld.key) // HS2_L590_ONEIP: a failed retry may end the conn, so it still waits
 	sub, key, err := m.open(planeLight, avoid)
 	m.mu.Lock()
 	if err != nil || m.ended || m.closing || m.rscPhase != 1 {

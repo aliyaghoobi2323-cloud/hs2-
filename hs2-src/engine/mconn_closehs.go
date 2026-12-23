@@ -86,6 +86,7 @@ func (m *mConn) closeReqLocked(s *msub) {
 	s.closeHS = true
 	s.push(getChunk(mRecCloseReq))
 	m.tr.ev("lite: CLOSE-REQ on idle second sub %d", s.idx)
+	m.l584ArmLocked(s, time.Now()) // l584 HS2_L584_CLOSEHOLE (mconn_l584_closehole.go)
 }
 
 // onCloseReq (Kharej): step 2. false: a protocol error.
@@ -106,6 +107,7 @@ func (m *mConn) onCloseReq(s *msub) bool {
 		// ride a live sub now, not at its death (an idle sub's close resends nothing)
 		m.cs223GiveUpResendLocked(s, m.resendTargetLocked())
 	}
+	m.l584ArmLocked(s, time.Now()) // l584 HS2_L584_CLOSEHOLE (mconn_l584_closehole.go)
 	c := getChunk(mRecCloseAck)
 	c.setOff(s.txEnd)
 	s.push(c)

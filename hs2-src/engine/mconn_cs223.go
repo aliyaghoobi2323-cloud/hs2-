@@ -164,6 +164,12 @@ func subSeqChunks(s *msub) []*mchunk {
 			cs = append(cs, c)
 		}
 	}
+	sortChunks(cs)
+	return slices.CompactFunc(cs, func(a, b *mchunk) bool { return a == b })
+}
+
+// sortChunks: cs in offset order.
+func sortChunks(cs []*mchunk) {
 	slices.SortFunc(cs, func(a, b *mchunk) int {
 		switch {
 		case a.off < b.off:
@@ -173,7 +179,6 @@ func subSeqChunks(s *msub) []*mchunk {
 		}
 		return 0
 	})
-	return slices.CompactFunc(cs, func(a, b *mchunk) bool { return a == b })
 }
 
 // pushFrontLocked queues cs (offset order) at the front of b, one more copy

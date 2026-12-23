@@ -186,7 +186,7 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 		m.h6s.add(p[:n]) // b469n HS2_LITE_H6: the request copy (mconn_b469n_h6wire.go)
 	}
 	m.wmu.Unlock()
-	if err != nil && m.rscCut.Load() {
+	if err != nil && (m.rscCut.Load() || m.l587Reopen(err, false)) {
 		<-m.rscDone // a rescue took the writer off raw: the rest goes as records
 		return n, nil, false
 	}
@@ -270,6 +270,9 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			return 0, io.EOF, true // hc183: the peer half-closed; this side writes on
 		}
 		if m.l562RawWait(err) { // l562 HS2_L562_RAWUP: Bk is known now, or the wait is over
+			continue
+		}
+		if m.l587Reopen(err, true) { // HS2_L587_IDLECLOSE: the link ended under a new connection
 			continue
 		}
 		if !m.rawStop() {

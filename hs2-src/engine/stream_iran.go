@@ -196,6 +196,7 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 					if cfg.Advert != nil && v.V2 && v.Caps&capLBAdvert != 0 {
 						cfg.Advert.addLink(l)
 					}
+					lm.l592WaitGo(ctx, l, mine) // HS2_L592_GOSIGNAL: a new exit before GO (zdu_l592.go)
 					return
 				}
 				// No answer in all of openInfo's tries (a congested link): the

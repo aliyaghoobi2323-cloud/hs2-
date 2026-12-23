@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"log"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,11 @@ var l577Stat struct{ refused, bare atomic.Uint64 }
 
 // l577Hook: tests end a connection between the look and the reserve.
 var l577Hook atomic.Pointer[func(id uint64)]
+
+// l577LogPart: with zeros too (l577Refuse's own line comes only at a refusal).
+func l577LogPart() string {
+	return fmt.Sprintf(" · l577 tombrecheck %v refused %d bare %d", l577On.Load(), l577Stat.refused.Load(), l577Stat.bare.Load())
+}
 
 func init() { l577On.Store(envBoolDefault("HS2_L577_TOMBRECHECK", true)) }
 

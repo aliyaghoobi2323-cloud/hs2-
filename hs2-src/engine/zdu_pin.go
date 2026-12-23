@@ -73,6 +73,9 @@ type zduLM struct {
 	// zdu_phase.go (zdu389): the generation that reached full in this pool;
 	// it stays current while it is the newest (no fall back to mix/hold).
 	full atomic.Pointer[zduInst]
+	// zdu_l592.go: the exit instance known to have GO, and the links asking.
+	l592Go  atomic.Pointer[zduInst]
+	l592Ask atomic.Int32
 }
 
 type zduCurCache struct {
