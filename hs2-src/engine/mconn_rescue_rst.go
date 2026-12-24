@@ -426,6 +426,10 @@ func (m *mConn) rstExpire(gen int) {
 		m.mu.Unlock()
 		return
 	}
+	if m.l614RstMoreLocked(gen) {
+		m.mu.Unlock()
+		return
+	}
 	m.rstPhase = 0
 	none := len(m.rrLiveSubsLocked()) == 0
 	if m.rstHold {

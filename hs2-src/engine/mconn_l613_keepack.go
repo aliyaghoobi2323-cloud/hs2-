@@ -31,7 +31,7 @@ var l613Stat struct {
 }
 
 func l613LogPart() string {
-	return fmt.Sprintf(" · l613 keepack %v held %d (%d B) wrpend %v third %v watched %d", l613KeepAck.Load(), l613Stat.held.Load(), l613Stat.bytes.Load(), l613WrPend.Load(), l613Third.Load(), l613Watched.Load()) + l613HcLogPart()
+	return fmt.Sprintf(" · l613 keepack %v held %d (%d B) wrpend %v third %v watched %d", l613KeepAck.Load(), l613Stat.held.Load(), l613Stat.bytes.Load(), l613WrPend.Load(), l613Third.Load(), l613Watched.Load()) + l613HcLogPart() + l620LogPart()
 }
 
 // l613RdHook: آزمون‌ها به جای سنجهٔ لینک (گذشته از واپسین خواندن).

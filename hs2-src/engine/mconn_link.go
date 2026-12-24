@@ -718,8 +718,11 @@ func (e *mconnEdge) end() int {
 	e.subs = nil
 	n := e.opened
 	e.mu.Unlock()
+	keep := e.b458MC.Load().l618RstSubs() // l618 HS2_L618_RSTFLUSH: the RST first (l618_rstflush.go)
 	for _, s := range subs {
-		s.Close()
+		if !slices.Contains(keep, mSub(s)) {
+			s.Close()
+		}
 	}
 	return n
 }
@@ -869,7 +872,8 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 // on an id takes only its shard's lock, so its semantics per id are exactly
 // the single-lock table's (a slot lives in one shard for its whole life).
 type mconnTable struct {
-	sh [mconnShards]mconnShard
+	sh   [mconnShards]mconnShard
+	l620 l620Store // HS2_L620_KEEPANS (mconn_l620_keepans.go)
 }
 
 // mconnShards: number of table shards (power of two).
@@ -1027,6 +1031,7 @@ func (t *mconnTable) peek(id uint64) *mConn {
 func (t *mconnTable) remove(id uint64, mc *mConn) {
 	used := mc.l577Used()   // HS2_L577_TOMBRECHECK (mconn_l577_tombrecheck.go)
 	clean := mc.l606Clean() // HS2_L606_LATESUB (mconn_l606_latesub.go)
+	t.l620Put(mc)           // HS2_L620_KEEPANS (mconn_l620_keepans.go)
 	sh := t.shard(id)
 	sh.mu.Lock()
 	if s := sh.m[id]; s != nil && s.mc == mc {
@@ -1104,6 +1109,12 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 	tbl := cfg.mconns
 	if tbl == nil {
 		tbl = exitMConns
+	}
+	if role == mconnRoleJoin || role == mconnRoleRescueJoin && rescueOn.Load() { // HS2_L620_KEEPANS
+		if mc := tbl.l620Ghost(id); mc != nil {
+			attachExitSub(st, mc, mconnRoleJoin, cfg.traffic, mtr)
+			return
+		}
 	}
 	if role == mconnRoleRescueJoin { // er94 (mconn_rescue.go)
 		if !rescueOn.Load() {
@@ -1264,7 +1275,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			return
 		}
 		mc.l525Dial()
-		c := cfg.traffic.openKill(nil, func() { up.Close(); mc.Close() }) // the user connection, once; its subs count per link
+		c := cfg.traffic.openKill(nil, func() { up.Close(); mc.l618Kill() }) // the user connection, once; its subs count per link
 		defer cfg.traffic.done(c)
 		relayStreamHC(exitTarget{up, mc}, exitMConnCounted{mc, c}, nil, hcIf(halfCloseLink(mtr), hcExit)) // hc183
 		mc.Close()

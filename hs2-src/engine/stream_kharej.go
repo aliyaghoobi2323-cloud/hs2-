@@ -308,7 +308,7 @@ func serveStream(ctx context.Context, st *smux.Stream, cfg KharejConfig, l3 *l3S
 		if mtr != nil {
 			g = mtr.guard
 		}
-		c := cfg.traffic.openKill(mtr, func() { up.Close(); st.Close() })
+		c := cfg.traffic.openKill(mtr, func() { up.Close(); l623Kill(st) })
 		defer cfg.traffic.done(c)
 		if relayStreamHC(up, exitCountedStream{st, c}, g, hcIf(halfCloseLink(mtr), hcExit)) { // hc183
 			streamLocalRst.Add(1) // fx170: the upload was cut; the target got an RST

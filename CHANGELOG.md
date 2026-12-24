@@ -22,6 +22,19 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p24 — GitHub release 2026-12-25: rel69r-rc15p23 + a cut upload is no longer seen as finished (l618, l619, l623)
+
+Source = branch l624 (code `f311d48d`), since rel69r-rc15p23 `66d53b54`. No wire change. The installer adds an `ExecStop=` line to
+`30-zdu.conf`. `=0` on a key turns it off.
+
+- **on** `HS2_L618_RSTFLUSH`, `HS2_L618_DRAINRST`, `HS2_L623_ONEMARK`, `HS2_L623_ABORTRST`, `HS2_L623_EXITFLUSH_MS`: an upload cut by its
+  user is seen by the target as cut (RST), also right after a cold start, during a hand-off and when a unit is stopped.
+- **on** `HS2_L619_UPHOLD` (Iran): a raw connection is not upgraded over a link that takes no bytes.
+- `HS2_PPROF=unix`: the socket is removed when the process exits.
+- off: `HS2_L618_DRAINSOFT`, `HS2_L611_RECKEEP`, `HS2_L614_RSTWAIT`, `HS2_L620_KEEPANS`, `HS2_L620_SOFTHC`.
+- Lab against rc15p23, uploads cut after a cold start and seen as a clean end: 423 of 8 776 -> 0 of 13 129. See
+  `RELEASE-rel69r15p24.md` for the limits, also those of the speed measurements.
+
 ## rel69r-rc15p23 — GitHub release 2026-12-24: rel69r-rc15p22 + calls that outlive a cut of all their links, light users' stranded messages (l612, l613)
 
 Source = branch l615 (code `66d53b54`), since rel69r-rc15p22 `640c1ac0`. No wire change; the installer and the hand-off scripts are

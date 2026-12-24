@@ -34,6 +34,12 @@ M=$(date -u +%-M)
 # TimeoutStartSec explicit (= the usual default): a cold start that never sends READY=1 fails after 90 s even
 # when the host's DefaultTimeoutStartSec is raised; hs2-safe-deploy.sh polls 120 s, longer than this.
 printf '[Service]\nType=notify\nNotifyAccess=all\nFileDescriptorStoreMax=32\nTimeoutStartSec=90\n' > "$D/30-zdu.conf"
+# l618: after a hand-off MainPID is no child of systemd; `systemctl stop` then sends SIGTERM and SIGKILL in the
+# same instant, so the process never gets to its clean stop (l603: cut transfers end with an RST). ExecStop runs
+# before that: it sends the SIGTERM and waits for the exit (5 s at most, under TimeoutStopSec=8).
+cat >> "$D/30-zdu.conf" <<'EOF'
+ExecStop=-/bin/sh -c 'kill -TERM $$MAINPID 2>/dev/null || exit 0; i=0; while [ $$i -lt 50 ] && kill -0 $$MAINPID 2>/dev/null; do sleep 0.1; i=$$((i+1)); done'
+EOF
 printf '[Service]\nEnvironment=HS2_ZDU=1\n' > "$D/31-zdu-env.conf"
 log "installed 30-zdu.conf + 31-zdu-env.conf; cold switch through hs2-safe-deploy.sh"
 "$HERE/hs2-safe-deploy.sh" "$U" "$NEW" "$SHA"; rc=$?

@@ -184,6 +184,7 @@ type rescueRing struct {
 	kB     int   // bytes of buf above rrRingCap charged to l543Max
 	kLowT0 int64 // monoNano: since when the need is at most half kWant
 	kAt    int64 // monoNano: the last need reading (l543Every)
+	l614   bool  // a ring of l611 built late and whole (mconn_l614_late.go)
 }
 
 func rescueMemTake(n int) bool {
@@ -250,6 +251,7 @@ func (r *rescueRing) add(p []byte) {
 		r.uTot += int64(len(p))
 		r.uTotA.Store(r.uTot)
 	}
+	r.l614Whole()
 	if need := r.n + len(p); need > len(r.buf) && len(r.buf) < r.capB() {
 		size := 4 << 10
 		for size < need && size < r.capB() {
@@ -403,6 +405,7 @@ type rescueState struct {
 	rscFreshI  bool          // Iran: the RESCUE went on a role-4 join (rs169: so does its retry)
 	rrState                  // er97: records-mode rescue (mconn_rescue_rec.go)
 	rstState                 // rr155: unclean sub death (mconn_rescue_rst.go)
+	l620State                // l620 (mconn_l620_softhc.go, mconn_l620_keepans.go)
 	l580State                // l580: a raw call watched by its own link (mconn_l580_callsoon.go)
 }
 
@@ -735,6 +738,7 @@ func (m *mConn) cutRaw() {
 	if d, ok := m.raw1.rw.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		d.SetWriteDeadline(time.Unix(1, 0))
 	}
+	m.l620FreeLocked() // l620: a held raw end sees rawR off
 	m.mu.Unlock()
 	t0 := time.Now()
 	m.rmu.Lock()
@@ -883,7 +887,12 @@ func (m *mConn) rescueStart() (gave bool) {
 		rtrace("%x iran start failed err=%v", m.id, err)
 		return
 	}
+	soft := m.l620Ch != nil
 	m.mu.Unlock()
+	if soft { // HS2_L620_SOFTHC (mconn_l620_softhc.go)
+		m.l620Ask(sub, key, fresh)
+		return
+	}
 	m.cutRaw()
 	ri := uint64(m.rawRecvd.Load())
 	m.mu.Lock()
@@ -940,6 +949,11 @@ func (m *mConn) onRescue(s *msub, bi, ri uint64) bool {
 	}
 	if !m.iran && m.rscPhase == 2 && m.rscSrv.set && m.rscSub != nil && s != m.rscSub && bi == m.rscSrv.bi && ri == m.rscSrv.ri {
 		return m.rescueRepeatLocked(s) // rs169 (H1): Iran's retry of a RESCUE served here
+	}
+	if m.l620Data != nil { // HS2_L620_KEEPANS (mconn_l620_keepans.go)
+		ok := m.l620ServeLocked(s, bi, ri)
+		m.mu.Unlock()
+		return ok
 	}
 	ok := !m.iran && m.rscCap && m.rscPhase == 0 && m.raw1 != nil && s != m.raw1 &&
 		m.rawW.Load() && (m.rawR.Load() || m.peerFin && l608HcOK()) && !m.handshaking && !m.upgraded && !m.ended

@@ -348,7 +348,7 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 	}
 	down := &relayEnd{r: st}
 	up := &relayEnd{r: local}
-	stop := l603Track(local, down) // l603: a process stop resets local unless its EOF came
+	stop := l603TrackUp(local, down, up) // l603: a process stop resets local unless its EOF came
 	defer stop.done()
 	done := make(chan struct{}, 2)
 	downDone := make(chan struct{})
@@ -358,7 +358,8 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 	go func() {
 		relayCopy(dst, down)
 		closePace() // b450 (closepace_b450.go): a mass close tears down paced
-		if hc && down.state.Load() == relayEndEOF && halfGoneNow(st) {
+		// l623: the peer's mark counts whatever this side's mode
+		if (hc || l623MarkOn.Load()) && down.state.Load() == relayEndEOF && halfGoneNow(st) {
 			// hc213: the peer dropped the stream (closed it without a
 			// CloseWrite: its user reset, its relay cut): the EOF is a cut,
 			// not a FIN — local is reset below, not half-closed
@@ -500,6 +501,9 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 		if a, ok := st.(interface{ abort() }); ok {
 			a.abort()
 		}
+	}
+	if !hc && up.state.Load() != relayEndEOF && down.state.Load() != relayEndEOF {
+		l623Mark(st) // l623 (l623_onemark.go): the one stream closes as cut, not ended
 	}
 	local.Close()
 	st.Close()

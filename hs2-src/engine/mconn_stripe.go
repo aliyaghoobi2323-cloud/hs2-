@@ -488,7 +488,7 @@ func (m *mConn) stripeEnded() {
 func (m *mConn) openStripe(avoid []any, raw bool) {
 	if raw {
 		err := m.upgradeRawPlane(planeStripe, avoid)
-		for try := 0; err != errStripeSteerHeld && m.stripeFastRawRetry(try); try++ {
+		for try := 0; err != errStripeSteerHeld && err != errL619Held && m.stripeFastRawRetry(try); try++ {
 			err = m.upgradeRawPlane(planeStripe, avoid) // HS2_MCONN_STRIPE_FAST (mconn_stripe_fast.go)
 		}
 		m.mu.Lock()

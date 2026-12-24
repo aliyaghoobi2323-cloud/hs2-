@@ -203,3 +203,33 @@ func TestSweepStalePprofSocks(t *testing.T) {
 		t.Fatal("a regular file was removed")
 	}
 }
+
+// l618: a clean exit removes this process's socket and nobody else's.
+func TestPprofSockRemovedOnExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
+	old := pprofRunDir
+	pprofRunDir = t.TempDir()
+	defer func() { pprofRunDir = old }()
+	t.Setenv("HS2_PPROF", "unix")
+	startPprof()
+	mine := filepath.Join(pprofRunDir, fmt.Sprintf("pprof-%d.sock", os.Getpid()))
+	if _, err := os.Lstat(mine); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(pprofRunDir, fmt.Sprintf("pprof-%d.sock", os.Getppid()))
+	ln, err := listenUnix0600(other) // the other process of a hand-off
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	removePprofSock()
+	removePprofSock()
+	if _, err := os.Lstat(mine); !os.IsNotExist(err) {
+		t.Fatalf("own socket left behind: %v", err)
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Fatalf("other process's socket removed: %v", err)
+	}
+}

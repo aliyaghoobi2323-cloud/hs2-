@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
@@ -78,7 +79,22 @@ func startPprof() {
 		runtime.SetBlockProfileRate(n * 1000)
 	}
 	log.Printf("pprof: serving profiles on %s/debug/pprof/ (HS2_PPROF)", pprofWhere(ln))
+	if u, ok := ln.(*renamedUnix); ok {
+		pprofSock.Store(&u.path)
+	}
 	go http.Serve(ln, pprofMux())
+}
+
+// pprofSock is the unix socket this process serves profiles on (nil: none).
+var pprofSock atomic.Pointer[string]
+
+// removePprofSock (l618): os.Exit skips Close, so a stopped process, or the
+// old one of a ZDU hand-off at its drain's end, left its socket file behind
+// until the next start swept it. Called at the stop signal and at the drain's end.
+func removePprofSock() {
+	if p := pprofSock.Swap(nil); p != nil {
+		os.Remove(*p)
+	}
 }
 
 func pprofWhere(ln net.Listener) string {

@@ -54,6 +54,8 @@ type l604State struct {
 	l604Dark  time.Time // همهٔ لینک‌ها تاریک از
 	l604At    time.Time // واپسین باز کردن
 	l604Tried int
+	l611At    int64 // monoNano: واپسین نگاه l611 (mconn_l611_reckeep.go)
+	l614At    int64 // monoNano: زمان ساختن حلقهٔ l611 (mconn_l614_late.go)
 }
 
 func l604LogPart() string {

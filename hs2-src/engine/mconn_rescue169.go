@@ -127,6 +127,7 @@ func (m *mConn) rescueRepeatLocked(s *msub) bool {
 	}
 	s.push(rescueRec(srv.kind, srv.bk, srv.rk))
 	pushResendLocked(s, srv.ri, srv.data)
+	nd := len(srv.data) // l620: rescueEndedHook drops data once mu is free
 	m.rkMu.Lock()
 	recs, ok := m.rrRangeLocked(srv.bk, m.sendOff)
 	m.rkMu.Unlock()
@@ -158,7 +159,7 @@ func (m *mConn) rescueRepeatLocked(s *msub) bool {
 	if ok {
 		rs169Stat.repeatSw.Add(1)
 	}
-	rtrace("%x exit RESCUE(%d,%d) again: answered, resent %d+%d switched=%v", m.id, srv.bi, srv.ri, len(srv.data), len(recs), ok)
+	rtrace("%x exit RESCUE(%d,%d) again: answered, resent %d+%d switched=%v", m.id, srv.bi, srv.ri, nd, len(recs), ok)
 	for _, x := range gone {
 		go x.close()
 	}

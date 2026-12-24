@@ -698,6 +698,7 @@ type mConn struct {
 	ended        bool
 	err          error
 	peerFin      bool
+	l618Rst      bool // l618: ended with RST records queued
 
 	// b449d target wait (mconn_b449_tgtwait.go): the dead sub whose chunks wait in orphan for a target
 	b449TwDead  *msub
@@ -747,6 +748,7 @@ type mConn struct {
 	l604State             // mconn_l604_dlkeep.go
 	l612State             // mconn_l612_calldark.go
 	l613At      time.Time // l613: واپسین تکهٔ جفتی (mconn_l613_third.go)
+	l619At      time.Time // l619: نخستین عقب افتادن ارتقا (mconn_l619_uphold.go)
 	l595NoTgt   time.Time // l595: every sub dark since
 	l595OpenAt  time.Time // l595: its last open
 	l595Reg     bool      // l595: watched by l595Loop (mconn_l595_upkeep.go)
@@ -1178,6 +1180,9 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		}
 		m.mu.Lock()
 		err := m.sendLocked(c)
+		if err == nil {
+			m.l611KeepLocked() // l611 HS2_L611_RECKEEP
+		}
 		if err == nil && m.rscCap {
 			m.rrKeepLocked(p[:n]) // er97 (mconn_rescue_rec.go)
 		}
@@ -2523,6 +2528,7 @@ func (m *mConn) end(err error, rst bool) {
 		return
 	}
 	m.ended, m.err = true, err
+	m.l618Rst = rst                // l618 (l618_rstflush.go)
 	m.hedge4EndLocked(err, rst)    // b460
 	m.b461EndLocked(err, rst)      // b461: always-on baseline counter
 	m.l527EndLocked(err, rst)      // l527: RST ends by cause (mconn_l527_rstcause.go)

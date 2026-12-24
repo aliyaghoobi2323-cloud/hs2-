@@ -104,6 +104,7 @@ type tNet struct {
 	raw   bool         // the first sub is raw (mconn_raw.go)
 	fail  atomic.Bool  // later opens fail
 	hook  func(*tLink) // called on each new link before the exit sees it
+	join  func(*tSub)  // serves the links after the first in the exit's place
 	mu    sync.Mutex
 	links []*tLink
 }
@@ -128,6 +129,10 @@ func (n *tNet) open(p mPlane, avoid []any) (mSub, any, error) {
 			role = mconnRoleFirstRaw
 			l.iran.raw = true
 		}
+	}
+	if n.join != nil && l.key > 0 {
+		go n.join(l.exit)
+		return l.iran, l.key, nil
 	}
 	n.exit.attach(l.exit, role)
 	return l.iran, l.key, nil

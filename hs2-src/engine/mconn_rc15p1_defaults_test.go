@@ -58,9 +58,10 @@ func init() {
 		"L598SECONDSW": l598On.Load(),
 		"L597LINKDEAD": l597Dead.Load(), "L597LONEDARK": l597Lone.Load(), "L597SESSERR": smux.SessEndErr.Load(), "L597HCWAIT": l597Hc.Load(),
 		"L606LATESUB": l606Late.Load(), "L606HEDGEFIN": l606HedgeFin.Load(),
-		"L607LEND": smux.LendMax.Load() > 0, "L609SLOWWIN": smux.SlowWin.Load(), "L609UPDKEEP": smux.UpdKeep.Load(), "L604DLKEEP": l604On.Load(),
+		"L607LEND": smux.LendMax.Load() > 0, "L609SLOWWIN": smux.SlowWin.Load(), "L609UPDKEEP": smux.UpdKeep.Load(), "L604DLKEEP": l604On.Load(), "L611RECKEEP": l611On.Load(), "L614LATEKEEP": l614LateOn.Load(), "L614RSTWAIT": l614RstOn.Load(),
 		"L608FRESHTO": l608FreshTo.Load(), "L608HCRESCUE": l608HcRescue.Load(), "L612CALLDARK": l612On.Load() && l612After == 350*time.Millisecond && l612Rate == 500,
-		"L613KEEPACK": l613KeepAck.Load(), "L613WRPEND": l613WrPend.Load(), "L613THIRD": l613Third.Load(), "L613HCWATCH": l613HcWatch.Load(), "L613DBG": l613Dbg,
+		"L613KEEPACK": l613KeepAck.Load(), "L613WRPEND": l613WrPend.Load(), "L613THIRD": l613Third.Load(), "L613HCWATCH": l613HcWatch.Load(), "L613DBG": l613Dbg, "L619UPHOLD": l619On.Load(), "L620KEEPANS": l620Keep.Load() && l620ConnMax == 64<<10, "L620SOFTHC": l620Soft.Load(),
+		"L618RSTFLUSH": l618RstOn.Load(), "L623ONEMARK": l623MarkOn.Load(), "L623EXITFLUSH500": l623Flush == 500*time.Millisecond, "L618DRAINSOFT": l618SoftOn.Load(), "L618DRAINRST": l618DrainRstOn.Load(), "L618IDLE300": l618Window == 300*time.Second,
 	}
 }
 
@@ -138,8 +139,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L595_UPKEEP", "HS2_L596_IDLEDARK", "HS2_L599_JOINWATCH", "HS2_L598_SECONDSW",
 		"HS2_L597_LINKDEAD", "HS2_L597_LONEDARK", "HS2_L597_SESSERR", "HS2_L597_HOLD_S", "HS2_L597_HCWAIT",
 		"HS2_L606_LATESUB", "HS2_L606_HEDGEFIN", "HS2_L608_FRESHTO", "HS2_L608_HCRESCUE", "HS2_L612_CALLDARK", "HS2_L612_MS", "HS2_L612_PER_SEC",
-		"HS2_L613_KEEPACK", "HS2_L613_WRPEND", "HS2_L613_THIRD", "HS2_L613_HCWATCH", "HS2_L613_DBG",
-		"HS2_L607_LEND", "HS2_L607_LEND_MB", "HS2_L609_SLOWWIN", "HS2_L609_UPDKEEP", "HS2_L604_DLKEEP"} {
+		"HS2_L613_KEEPACK", "HS2_L613_WRPEND", "HS2_L613_THIRD", "HS2_L613_HCWATCH", "HS2_L613_DBG", "HS2_L619_UPHOLD", "HS2_L620_KEEPANS", "HS2_L620_KEEP_KB", "HS2_L620_SOFTHC",
+		"HS2_L618_RSTFLUSH", "HS2_L623_ONEMARK", "HS2_L623_EXITFLUSH_MS", "HS2_L618_DRAINSOFT", "HS2_L618_DRAINRST", "HS2_L618_DRAINIDLE_S",
+		"HS2_L607_LEND", "HS2_L607_LEND_MB", "HS2_L609_SLOWWIN", "HS2_L609_UPDKEEP", "HS2_L604_DLKEEP", "HS2_L611_RECKEEP", "HS2_L614_LATEKEEP", "HS2_L614_RSTWAIT"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -168,8 +170,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L595UPKEEP": true, "L596IDLEDARK": true, "L599JOINWATCH": true, "L598SECONDSW": true,
 		"L597LINKDEAD": true, "L597LONEDARK": true, "L597SESSERR": true, "L597HCWAIT": true,
 		"L606LATESUB": true, "L606HEDGEFIN": true, "L608FRESHTO": false, "L608HCRESCUE": true, "L612CALLDARK": true,
-		"L613KEEPACK": true, "L613WRPEND": true, "L613THIRD": true, "L613HCWATCH": false, "L613DBG": false,
-		"L607LEND": true, "L609SLOWWIN": true, "L609UPDKEEP": true, "L604DLKEEP": false}
+		"L613KEEPACK": true, "L613WRPEND": true, "L613THIRD": true, "L613HCWATCH": false, "L613DBG": false, "L619UPHOLD": true, "L620KEEPANS": false, "L620SOFTHC": false,
+		"L618RSTFLUSH": true, "L623ONEMARK": true, "L623EXITFLUSH500": true, "L618DRAINSOFT": false, "L618DRAINRST": true, "L618IDLE300": true,
+		"L607LEND": true, "L609SLOWWIN": true, "L609UPDKEEP": true, "L604DLKEEP": false, "L611RECKEEP": false, "L614LATEKEEP": true, "L614RSTWAIT": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
 			t.Errorf("%s default = %v, want %v", k, rc15p1Snap[k], w)

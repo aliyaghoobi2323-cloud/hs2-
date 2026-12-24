@@ -268,6 +268,12 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			}
 			continue
 		}
+		if h := l620EndHook.Load(); h != nil {
+			(*h)(m, err)
+		}
+		if m.l620Hold() { // HS2_L620_SOFTHC (mconn_l620_softhc.go)
+			continue
+		}
 		if err == io.EOF && m.l597Aband() { // l597: cut, not ended, whatever carries the writes now
 			err = io.ErrUnexpectedEOF
 			if m.rawStop() {
@@ -427,6 +433,7 @@ func (m *mConn) rawClose() {
 	if m.raw1 == nil {
 		return
 	}
+	m.l620TakeAns() // HS2_L620_KEEPANS (mconn_l620_keepans.go)
 	m.mu.Lock()
 	pure := m.rawW.Load() && !m.ended
 	if pure {
@@ -578,6 +585,9 @@ func (m *mConn) upgradeRaw(avoid []any) { m.upgradeRawPlane(planeLight, avoid) }
 // stripe sub, mconn_stripe.go). The error: the open's (nil once a sub came,
 // used or not) — sd151: openStripe reads errStripeSteerHeld from it.
 func (m *mConn) upgradeRawPlane(p mPlane, avoid []any) error {
+	if m.l619Hold() { // HS2_L619_UPHOLD (mconn_l619_uphold.go)
+		return errL619Held
+	}
 	sub, key, err := m.open(p, avoid)
 	if err != nil {
 		m.mu.Lock()

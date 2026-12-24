@@ -48,18 +48,21 @@ type l603End struct {
 	mu         sync.Mutex
 	c          interface{ SetLinger(int) error }
 	src        *relayEnd
+	up         *relayEnd // l618: سوی دیگر همان کاربر ایران (nil: جز آن)
 	rst        bool
 	sh         *l603Shard
 	prev, next *l603End
 }
 
 // l603Track: nil هنگامی که کلید خاموش است یا c سوکت TCP نیست؛ متدها nil را می‌پذیرند.
-func l603Track(c any, src *relayEnd) *l603End {
+func l603Track(c any, src *relayEnd) *l603End { return l603TrackUp(c, src, nil) }
+
+func l603TrackUp(c any, src, up *relayEnd) *l603End {
 	lc, ok := c.(interface{ SetLinger(int) error })
 	if !ok || !l603StopOn.Load() {
 		return nil
 	}
-	e := &l603End{c: lc, src: src, sh: &l603Shards[l603Seq.Add(1)%uint32(len(l603Shards))]}
+	e := &l603End{c: lc, src: src, up: up, sh: &l603Shards[l603Seq.Add(1)%uint32(len(l603Shards))]}
 	e.sh.mu.Lock()
 	if e.next = e.sh.head; e.next != nil {
 		e.next.prev = e

@@ -42,6 +42,7 @@ func b468DrainFastOn() bool {
 func b468PaceUsers(t *exitTraffic, p *linkPeers, sleep func(time.Duration)) (links, users, batches int) {
 	ls := b468UserKills(t)
 	_, users, batches = zduPaceClose(ls, b470Rate(len(ls)), b469Step(), zduPaceMax, sleep)
+	l623ExitFlush(users, sleep) // l623: the cuts leave before the links close
 	p.mu.Lock()
 	cs := make([]func() error, 0, len(p.m))
 	for m := range p.m {

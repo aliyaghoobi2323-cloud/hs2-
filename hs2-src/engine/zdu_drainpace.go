@@ -67,9 +67,12 @@ func zduPaceRateEnv(env string) int {
 // ZDUDrainEndPaceLead: how long the paced close of users user connections
 // takes (the drain loop starts it that long before its deadline); 0: off.
 func ZDUDrainEndPaceLead(users int) time.Duration {
+	if users > 0 && zduDraining.Load() && l618Iran() {
+		return l618Final + 2*l618Flush // HS2_L618_DRAINSOFT (l618_drainsoft.go): the closes, their flush and a margin fit before the deadline
+	}
 	d := zduPaceDur(users, zduPaceRate, zduPaceMax)
 	b470Lead.Store(int64(d))
-	return d
+	return d + l623ExitFlushDur(users)
 }
 
 func zduPaceDur(users, rate int, budget time.Duration) time.Duration {
@@ -94,6 +97,9 @@ func ZDUDrainEndPace(sleep func(time.Duration)) (links, users, batches int) {
 	}
 	p := zduExitPeers.Load()
 	if p == nil {
+		if l618Iran() { // the old Iran: its users, spread (l618_drainsoft.go)
+			l618FinalPace(sleep)
+		}
 		return 0, 0, 0
 	}
 	if t := zduExitTraffic.Load(); t != nil && b468DrainFastOn() {

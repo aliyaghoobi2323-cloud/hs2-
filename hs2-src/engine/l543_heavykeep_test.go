@@ -21,6 +21,9 @@ func setL543(t *testing.T, on bool) {
 	t.Cleanup(func() { l543On.Store(old) })
 }
 
+// l543Prep (l611): changes the exit conn before the scenario writes.
+var l543Prep func(exit *mConn)
+
 type l543Run struct {
 	covered  bool
 	arrived  bool
@@ -39,6 +42,9 @@ func l543Scenario(t *testing.T, on bool) l543Run {
 	withCs226(t, true)
 	setL543(t, on)
 	n, iran, exit := darkswPairDC(t)
+	if l543Prep != nil {
+		l543Prep(exit)
+	}
 	exit.mu.Lock()
 	p := exit.primary.Load()
 	exit.mu.Unlock()

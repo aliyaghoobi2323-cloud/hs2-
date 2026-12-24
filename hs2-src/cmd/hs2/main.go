@@ -471,7 +471,10 @@ func runCmd(args []string) {
 		Iface: fc.Iface, LocalCIDR: fc.LocalCIDR, PeerIP: fc.PeerIP, MTU: fc.MTU,
 	}, func(f string, a ...any) { log.Printf(f, a...) })
 
-	ctx, stop := stopContext(engine.L603Stop)
+	ctx, stop := stopContext(func() string {
+		defer removePprofSock()
+		return engine.L603Stop()
+	})
 	defer stop()
 	// Hard guarantee of prompt shutdown: when a signal cancels ctx, exit within
 	// a short grace period no matter what a goroutine is doing. Without this a
@@ -484,8 +487,12 @@ func runCmd(args []string) {
 	// Review H1: a direct (non-reverse) config refuses every handover.
 	zduDirect = !fc.Reverse
 	zduStart(ctx, func(f string, a ...any) { log.Printf(f, a...) }, func() {
+		if s := engine.ZDUDrainExit(); s != "" { // l618 HS2_L618_DRAINRST
+			log.Print(s)
+		}
 		runLBDrainFinal() // l494: the draining old process's last numbers for the new one
 		encap.ReleaseAllEchoGuards()
+		removePprofSock()
 		os.Exit(0)
 	})
 

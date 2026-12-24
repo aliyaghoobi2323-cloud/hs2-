@@ -312,6 +312,9 @@ type zduOld struct {
 	// pace starts that long (plus one drain period) before the deadline, so
 	// the exit still lands at the deadline at any user count.
 	paceLead func(users int) time.Duration
+	// soft (l618, nil = none): from the drain's start, its own goroutine: the
+	// old Iran closes its idle users spread before the deadline.
+	soft func(deadline time.Time)
 	// b428 (nil = none): at GO close this process's copies of the user
 	// sockets the new process did not adopt (handoff UNUSED); at a revert
 	// bind them again.
@@ -328,6 +331,9 @@ type zduOld struct {
 	// no pidfd and cannot see the alien MAINPID die) restarts the unit cold
 	// at once instead of after the drain hour.
 	exitFail func(why string)
+	// abortRst (l623, nil = none): before that failure exit: the users left here
+	// must not read their cut transfers as complete (a log line, "" = nothing done).
+	abortRst func() string
 	// parentDraining (review 4 M1, nil = none): this process is a hand-off
 	// child whose parent still drains: a new handover is refused (3
 	// generations at once were never designed nor tested).
@@ -704,6 +710,9 @@ func (o *zduOld) drain(c *handoff.Conn, child zduChild, deadline time.Time) {
 	}()
 	tk := time.NewTicker(o.period)
 	defer tk.Stop()
+	if o.soft != nil {
+		go o.soft(deadline)
+	}
 	t0 := o.now()
 	l3Held := false
 	chanOK := true
@@ -786,6 +795,11 @@ func (o *zduOld) drainAbort(c *handoff.Conn, child zduChild, now, t0 time.Time, 
 	o.status("DRAIN-ABORT " + why)
 	o.logf("zdu: drain end: ABORT: %s after %v (links %d users %d here, TUN reads off, accept paused: cannot serve); exiting 1 for a cold restart (%s)",
 		why, now.Sub(t0).Round(time.Second), l, u, zduCounters())
+	if o.abortRst != nil {
+		if s := o.abortRst(); s != "" {
+			o.logf("%s", s)
+		}
+	}
 	c.Close()
 	if o.exitFail != nil {
 		o.exitFail(why)
@@ -1183,11 +1197,18 @@ func zduStart(ctx context.Context, logf func(string, ...any), exit func()) {
 		stats: engine.ZDUDrainStats, readsOff: zduTunReadsOff, drainMode: zduDrainMode, exit: exit, logf: logf,
 		linkPause: engine.ZDUPauseLinkAccept, linkResume: engine.ZDUResumeLinkAccept, boost: engine.ZDUBoost,
 		linkDrop: engine.ZDUDropLinkListeners, direct: zduDirect,
-		pace:        func() (int, int, int) { return engine.ZDUDrainEndPace(time.Sleep) },
+		pace: func() (int, int, int) {
+			if s := engine.ZDUDrainExit(); s != "" { // l618 HS2_L618_DRAINRST: from here on an unfinished stream ends with an RST
+				logf("%s", s)
+			}
+			return engine.ZDUDrainEndPace(time.Sleep)
+		},
 		paceLead:    engine.ZDUDrainEndPaceLead,
+		soft:        func(dl time.Time) { engine.ZDUSoftDrain(dl, now, time.Sleep) },
 		closeUnused: engine.ZDUCloseUnused, rebindUnused: engine.ZDURebindUnused,
-		l3Quiet: func(time.Time) (bool, time.Duration) { return engine.ZDUL3Quiet(time.Now(), engine.ZDUL3DrainGrace) },
-		hello:   func() handoff.Hello { return zduHello(0, [32]byte{}) },
+		l3Quiet:  func(time.Time) (bool, time.Duration) { return engine.ZDUL3Quiet(time.Now(), engine.ZDUL3DrainGrace) },
+		hello:    func() handoff.Hello { return zduHello(0, [32]byte{}) },
+		abortRst: l623AbortRst, // HS2_L623_ABORTRST (zdu_l623.go)
 		exitFail: func(why string) {
 			sdnotify.Notify(fmt.Sprintf("MAINPID=%d\nSTATUS=hs2 drain aborted: %s; exiting 1 for a cold restart", os.Getpid(), why))
 			encap.ReleaseAllEchoGuards()

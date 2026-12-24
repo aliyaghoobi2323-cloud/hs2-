@@ -483,7 +483,8 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	s, fin := m.subs[0], m.l608FinAt
 	m.mu.Unlock() // نگاه به لینک قفل LinkManager را می‌گیرد
 	l597Stat.looks.Add(1)
-	if !l597Dark(s, nowc) {
+	soft := hcw && l620Soft.Load() // HS2_L620_SOFTHC: این نگاه چیزی را نمی‌شکند، پس زودتر
+	if soft && !l620Dark(s, nowc) || !soft && !l597Dark(s, nowc) {
 		m.l613TraceLook("notdark", at, nowc)
 		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at || hcw {
 			if hcw {
@@ -498,7 +499,7 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
-	hc := raw && fin != 0 && l608FinDark(s, nowc, fin) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
+	hc := raw && fin != 0 && (soft || l608FinDark(s, nowc, fin)) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
 	m.mu.Lock()
 	ok := !m.ended && !m.closing && !m.lightOpening && !m.stOpening && !m.handshaking && len(m.subs) == 1 && m.subs[0] == s &&
 		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now) || m.wclosed && hc && m.l608EligibleLocked(now)) && l573Take(now)
@@ -513,7 +514,13 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	if raw {
 		m.mu.Unlock()
 		l597Stat.raw.Add(1)
-		m.rescueStart()
+		if hc && l620Soft.Load() { // HS2_L620_SOFTHC
+			if !m.l620Rescue() {
+				return
+			}
+		} else {
+			m.rescueStart()
+		}
 		if !m.rscCut.Load() {
 			time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		}
@@ -573,11 +580,14 @@ func l597AltHeard(s *msub, nowc int64) bool {
 // l597TickLocked (rawTick، پیش از ارتقا): لینک خاموش و بایت تازه در راه: RESCUE، نه
 // ارتقایی که آن بایت‌ها را روی لینک تاریک جا می‌گذارد.
 func (m *mConn) l597TickLocked(now time.Time) (rescue, wait bool) {
-	if !l597Lone.Load() || m.raw1 == nil || now.Before(m.lightRetryAt) || !m.rescueEligibleLocked(now) || !m.l580WroteLocked(m.raw1) || !l597Dark(m.raw1, ctrlNow()) {
+	if !l597Lone.Load() || m.raw1 == nil || now.Before(m.lightRetryAt) || !m.rescueEligibleLocked(now) || !m.l619HeldLocked() && !m.l580WroteLocked(m.raw1) || !l597Dark(m.raw1, ctrlNow()) {
 		return false, false
 	}
 	if !l573Take(now) {
 		return false, true
+	}
+	if m.l619HeldLocked() {
+		l619Stat.rescued.Add(1)
 	}
 	return true, false
 }

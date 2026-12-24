@@ -278,6 +278,13 @@ rc=$(HS2_ZDU_UPGRADE_FAKE_MIN=2 bash "$T/z/hs2-zdu-install.sh" hs2 "$T/new" "$(s
 check "install: minute 2 refused (exit 4), no ZDU drop-ins" '[ "$rc" = 4 ] && [ ! -e "$D/30-zdu.conf" ]'
 rc=$(HS2_ZDU_UPGRADE_FAKE_MIN=30 bash "$T/z/hs2-zdu-install.sh" hs2 "$T/old" "$(sha "$T/old")" >"$T/out" 2>&1; echo $?)
 check "install: binary without zdu -> ABORT" '[ "$rc" = 1 ] && grep -q "lacks zdu" "$T/out"'
+# l618: 30-zdu.conf stops the (alien) MainPID itself; the shell line, as systemd passes it ($$ -> $), signals it and waits
+grep -q "^ExecStop=-/bin/sh -c 'kill -TERM " "$T/z/hs2-zdu-install.sh"; check "install: 30-zdu.conf gets an ExecStop" '[ '$?' = 0 ]'
+SL=$(sed -n "s/^ExecStop=-\/bin\/sh -c '\(.*\)'\$/\1/p" "$T/z/hs2-zdu-install.sh" | sed 's/\$\$/$/g')
+bash -c 'trap "sleep 0.5; echo done > \"$1\"; exit 0" TERM; while :; do sleep 0.05; done' _ "$T/stopped" & SP=$!; disown $SP; sleep 0.3
+MAINPID=$SP sh -c "$SL"; rc=$?
+check "install: ExecStop line sends SIGTERM and waits for the exit" '[ "$rc" = 0 ] && [ "$(cat "$T/stopped" 2>/dev/null)" = done ] && ! kill -0 $SP 2>/dev/null'
+rc=$(MAINPID= sh -c "$SL"; echo $?); check "install: ExecStop line without a MainPID does nothing" '[ "$rc" = 0 ]'
 
 # --- hs2-safe-deploy.sh R3. The health check reads /proc/MainPID/cmdline: a real process named after the binary.
 bash -c "exec -a '$T/old' sleep 300" & HP=$!; BG="$BG $HP"

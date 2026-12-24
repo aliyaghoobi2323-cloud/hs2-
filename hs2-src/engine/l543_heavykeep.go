@@ -135,7 +135,7 @@ func (m *mConn) l543KeepLocked() {
 	}
 	r.kAt = t
 	need := m.l543NeedLocked()
-	w := l543WantFor(need)
+	w := r.l614WantFor(need, l543WantFor(need))
 	switch {
 	case w > r.kWant:
 		if r.kWant == 0 {
