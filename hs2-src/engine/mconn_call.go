@@ -383,10 +383,12 @@ func (m *mConn) callPairLocked(c *mchunk) (ok, wait bool) {
 	if pick, k = b262PairLocked(pick, k, all, c.n); k == 0 {
 		return false, true // b262: only dark subs had room; wait for a live one
 	}
+	m.l612PairLocked(&pick, k, all, c.n) // l612 (mconn_l612_calldark.go)
 	m.callPairAt++
 	c.setOff(m.sendOff)
 	m.sendOff += uint64(c.n)
 	now := time.Now()
+	m.l613ThirdLocked(c.off, len(all), now) // l613 HS2_L613_THIRD (mconn_l613_third.go)
 	for _, s := range pick[:k] {
 		s.push(c)
 		s.lastPush = now

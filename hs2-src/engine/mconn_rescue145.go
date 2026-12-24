@@ -137,7 +137,7 @@ func linkFresh(mtr *linkMeter, now int64) bool {
 	if mtr == nil {
 		return false
 	}
-	rd, wr := mtr.lastRd.Load(), mtr.lastWr.Load()
+	rd, wr, _ := mtr.marks()
 	if rd == 0 {
 		return false
 	}

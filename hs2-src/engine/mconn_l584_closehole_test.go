@@ -13,6 +13,7 @@ import (
 
 func l584Keys(t *testing.T, on bool) {
 	t.Helper()
+	setL612(t, false) // پیوستن l612 جدا آزموده می‌شود
 	cs223Keys(t)
 	setCloseHS(t, true)
 	o1, o2, o3 := mconnSubResend.Load(), keepStallOn.Load(), l584On.Load()

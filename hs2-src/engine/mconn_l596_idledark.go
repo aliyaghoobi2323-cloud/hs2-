@@ -92,7 +92,14 @@ func l596InFlight(s *msub) bool {
 // l596LoneLocked (under m.mu, sendLocked): the chunk at off went out as one
 // copy although m has another sub.
 func (m *mConn) l596LoneLocked(off uint64) {
-	if !l596On.Load() || !darkcallOn.Load() || len(m.subs) < 2 || m.heavy || m.wantBulk || m.callOn || !m.anyKeepLocked() {
+	if !m.callOn {
+		m.l596WatchLocked(off)
+	}
+}
+
+// l596WatchLocked: l596LoneLocked, a call too (l613).
+func (m *mConn) l596WatchLocked(off uint64) {
+	if !l596On.Load() || !darkcallOn.Load() || len(m.subs) < 2 || m.heavy || m.wantBulk || !m.anyKeepLocked() {
 		return
 	}
 	m.l596T = ctrlNow()
@@ -169,7 +176,7 @@ func l596Silent(s *msub, nowc int64) bool {
 		return false
 	}
 	th := max(l596ResMin, 3*s.subSrtt, 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= th && time.Duration(nowc-ps) >= th
 }
 

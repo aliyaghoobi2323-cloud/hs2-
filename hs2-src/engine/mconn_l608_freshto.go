@@ -42,7 +42,7 @@ func l608Idle(x *msub, nowc int64) (time.Duration, bool) {
 
 // l608FreshLocked: b، یا زیراتصال تازه‌خوانده‌ای به جایش اگر b ساکت است.
 func (m *mConn) l608FreshLocked(s, b *msub, nowc int64) *msub {
-	if !l608FreshTo.Load() || b == nil {
+	if !l608FreshTo.Load() && !l612On.Load() || b == nil {
 		return b
 	}
 	if d, ok := l608Idle(b, nowc); !ok || d < l608Stale {

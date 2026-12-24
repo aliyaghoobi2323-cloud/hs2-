@@ -121,7 +121,7 @@ func l501Slow(mtr *linkMeter, nowc int64) bool {
 	if mtr == nil {
 		return false
 	}
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= l501SlowFor && time.Duration(nowc-ps) >= l501SlowFor
 }
 

@@ -136,6 +136,8 @@ type linkMeter struct {
 	// pendSince: ctrlNow of the first write after the last read (bytes sent
 	// that nothing has answered since).
 	pendSince atomic.Int64
+	// wrStart: ctrlNow when the Write now in progress began (0: none), l613.
+	wrStart atomic.Int64
 	// l488 FRESHBACK (mconn_l488_freshback.go): ctrlNow of the read that
 	// ended a pending silence (0: not recovering), and the edge link's socket.
 	l488Rec atomic.Int64
@@ -271,6 +273,10 @@ func (c *meteredConn) Read(p []byte) (int, error) {
 
 func (c *meteredConn) Write(p []byte) (int, error) {
 	t0 := time.Now()
+	wp := l613WrPend.Load()
+	if wp {
+		c.m.wrStart.Store(ctrlNow()) // l613 HS2_L613_WRPEND (mconn_l613_wrpend.go)
+	}
 	n, err := c.Conn.Write(p)
 	if d := time.Since(t0); d > blockedMin {
 		c.m.wrBlocked.Add(int64(d))
@@ -284,6 +290,9 @@ func (c *meteredConn) Write(p []byte) (int, error) {
 			}
 			c.m.lastWr.Store(now)
 		}
+	}
+	if wp {
+		c.m.wrStart.Store(0)
 	}
 	if err != nil {
 		c.m.stalls.Add(1)

@@ -83,8 +83,8 @@ func l497FreshAt(ml *managedLink, nowc int64) bool {
 	if age > time.Duration(l497IdleNs.Load()) {
 		return false
 	}
-	wr := ml.mtr.lastWr.Load()
-	if wr > rd && time.Duration(nowc-ml.mtr.pendSince.Load()) >= fresh {
+	_, wr, ps := ml.mtr.marks()
+	if wr > rd && time.Duration(nowc-ps) >= fresh {
 		return false // bytes written and unanswered for the fresh age
 	}
 	return true
@@ -100,7 +100,7 @@ func l497Note(ml *managedLink) {
 		return
 	}
 	nowc := l497Now()
-	rd, wr, ps := ml.mtr.lastRd.Load(), ml.mtr.lastWr.Load(), ml.mtr.pendSince.Load()
+	rd, wr, ps := ml.mtr.marks()
 	fresh := l497FreshAt(ml, nowc)
 	if !fresh {
 		l497Stat.stale.Add(1)

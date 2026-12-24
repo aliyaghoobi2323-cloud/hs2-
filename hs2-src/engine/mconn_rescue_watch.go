@@ -26,7 +26,7 @@ var (
 // rescueLinkState: silent (counted, dead-looking), idle (not counted), or
 // hearing (counted, alive).
 func rescueLinkState(mtr *linkMeter, now int64) (silent, idle bool) {
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	if rd == 0 {
 		return false, true // nothing read yet with the key on
 	}

@@ -14,6 +14,7 @@ func TestL608ResendToFreshSub(t *testing.T) {
 	}{{name: "off"}, {name: "on", on: true}, {name: "off late", late: true}, {name: "on late", on: true, late: true}, {name: "on no fresh", on: true, noFresh: true}} {
 		t.Run(c.name, func(t *testing.T) {
 			cs223Keys(t)
+			setL612(t, false) // l612 هم FRESHTO را روشن می‌کند
 			fo := l608FreshTo.Swap(c.on)
 			t.Cleanup(func() { l608FreshTo.Store(fo) })
 			old := b270TxResOn.Swap(true)

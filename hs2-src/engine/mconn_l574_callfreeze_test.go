@@ -8,6 +8,7 @@ import (
 
 func setL574(t *testing.T, on bool) {
 	t.Helper()
+	setL612(t, false) // پیوستن و باز کردن l612 جدا آزموده می‌شود
 	old := l574On.Load()
 	l574On.Store(on)
 	t.Cleanup(func() { l574On.Store(old) })

@@ -149,6 +149,18 @@ func TestMConnOldPathUnlessBothSides(t *testing.T) {
 	}
 	t.Run("key on, exit reads mconn", func(t *testing.T) {
 		withMConn(t, true)
+		// شمارنده‌ها سراسری‌اند و آزمون‌هایی که زیراتصال را دستی می‌سازند آن‌ها را منفی می‌گذارند؛ تفاوت با آغاز سنجیده می‌شود
+		read := func() [3]int64 {
+			s := MConnObserved()
+			return [3]int64{int64(s.Open), int64(s.SubsLight), int64(s.SubsBulk)}
+		}
+		base := read()
+		for since, end := time.Now(), time.Now().Add(10*time.Second); time.Since(since) < 300*time.Millisecond && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+			if now := read(); now != base {
+				base, since = now, time.Now()
+			}
+		}
 		l := newMCLink(all)
 		lm := mcManager(l)
 		user, peer := net.Pipe()
@@ -163,8 +175,8 @@ func TestMConnOldPathUnlessBothSides(t *testing.T) {
 		if lm.users.Load() != 0 {
 			t.Fatalf("%d sub(s) still placed after the connection ended", lm.users.Load())
 		}
-		if s := MConnObserved(); s.Open != 0 || s.SubsLight != 0 || s.SubsBulk != 0 {
-			t.Fatalf("counters not back to zero: %+v", s)
+		if now := read(); now != base {
+			t.Fatalf("counters %v, want %v as before the connection", now, base)
 		}
 	})
 }

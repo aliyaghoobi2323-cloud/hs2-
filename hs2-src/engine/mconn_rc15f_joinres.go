@@ -57,7 +57,7 @@ func (m *mConn) rc15fJoinResLocked(nw *msub, now time.Time) {
 		if s == nw || s.dead || s.retired || s.bulk.Load() {
 			continue
 		}
-		if now.Sub(monoTime(s.lastRecv.Load())) < rc15fSilent {
+		if now.Sub(monoTime(s.lastRecv.Load())) < l612JoinSilent() {
 			continue
 		}
 		if !found {

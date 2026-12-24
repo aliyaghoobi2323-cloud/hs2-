@@ -66,7 +66,7 @@ func l502Sick(s *msub, nowc int64) (rdOld, sick bool) {
 	if mtr == nil {
 		return false, false
 	}
-	rd, wr := mtr.lastRd.Load(), mtr.lastWr.Load()
+	rd, wr, _ := mtr.marks()
 	if rd == 0 || wr <= rd || nowc-rd < l502RdNs.Load() {
 		return false, false
 	}

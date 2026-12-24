@@ -220,7 +220,7 @@ func l480JoinSilent(s *msub, nowc int64) (time.Duration, int64, bool) {
 	if mtr == nil {
 		return 0, 0, false
 	}
-	rd, ps := mtr.lastRd.Load(), mtr.pendSince.Load()
+	rd, _, ps := mtr.marks()
 	d := time.Duration(nowc - max(rd, ps))
 	if d <= 0 {
 		return 0, 0, false
@@ -296,7 +296,7 @@ func l480LinkSilent(mtr *linkMeter, nowc int64) bool {
 	if mtr == nil {
 		return false
 	}
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= l478SilMin && time.Duration(nowc-ps) >= l478SilMin
 }
 

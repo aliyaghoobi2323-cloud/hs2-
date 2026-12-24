@@ -95,7 +95,7 @@ func l576Stuck(mtr *linkMeter, nowc int64, pend time.Duration) bool {
 		return false
 	}
 	th := max(l590StuckMin(), 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	if rd == 0 || time.Duration(nowc-rd) < th {
 		return false
 	}

@@ -745,6 +745,8 @@ type mConn struct {
 	l493SlowT0  int64     // monoNano: the watch of l493SlowP began
 	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
 	l604State             // mconn_l604_dlkeep.go
+	l612State             // mconn_l612_calldark.go
+	l613At      time.Time // l613: واپسین تکهٔ جفتی (mconn_l613_third.go)
 	l595NoTgt   time.Time // l595: every sub dark since
 	l595OpenAt  time.Time // l595: its last open
 	l595Reg     bool      // l595: watched by l595Loop (mconn_l595_upkeep.go)
@@ -1074,6 +1076,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.rc15fJoinResLocked(s, now)  // rc15f HS2_RC15F_JOINRES (mconn_rc15f_joinres.go)
 	m.l476JoinResLocked(s, now)   // l476 HS2_L476_JOINRES (mconn_l476_joinres.go)
 	m.l574JoinResLocked(s, now)   // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
+	m.l612JoinResLocked(s, now)   // l612 HS2_L612_CALLDARK (mconn_l612_calldark.go)
 	m.l584JoinLocked(s, now)      // l584 HS2_L584_CLOSEHOLE (mconn_l584_closehole.go)
 	if !bulk {
 		m.l477TailResLocked(s, now, ctrlNow()) // l477 HS2_L477_TAILRES (mconn_l477_tailres.go)

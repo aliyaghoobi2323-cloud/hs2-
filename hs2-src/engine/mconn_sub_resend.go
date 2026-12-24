@@ -244,6 +244,7 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			}
 			continue // rc14d HS2_B449_FLOORFAST (mconn_b449_floor.go): the floor keeps all
 		}
+		proof := now
 		if sys {
 			la, ok := look(x)
 			if ok && la.srtt > 0 {
@@ -260,6 +261,7 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 				continue // l491 KEEPPROOF: unacked on a link silent for age (mconn_l491.go)
 			case ok:
 				// no RTO loss for a chunk this old: TCP delivered it
+				proof, age = l613Proof(x, la, now, age) // l613: as of the link's last read
 			case now.Sub(monoTime(x.lastRecv.Load())) > subResendFresh:
 				continue
 			}
@@ -267,7 +269,7 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			continue
 		}
 		k := 0
-		for k < len(x.sent) && now.Sub(x.sent[k].t) > age {
+		for k < len(x.sent) && proof.Sub(x.sent[k].t) > age {
 			k++
 		}
 		if !sys && fx212AgeGap {
@@ -283,9 +285,10 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 				subResendStat.ageGap.Add(1)
 			}
 			subResendStat.aged.Add(uint64(k))
+			m.l613TraceTrimLocked(x, k, now, sys, look)
 			m.dropSentLocked(x, k)
 		}
-		if !x.subGapT.IsZero() && now.Sub(x.subGapT) > age && (sys || !fx212AgeGap) { // fx212 (M2): heals only on TCP evidence
+		if !x.subGapT.IsZero() && proof.Sub(x.subGapT) > age && (sys || !fx212AgeGap) { // fx212 (M2): heals only on TCP evidence
 			x.subGapT = time.Time{}
 			subResendStat.healed.Add(1)
 		}

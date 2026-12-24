@@ -189,7 +189,7 @@ func l580Dark(s *msub, nowc int64) bool {
 // l580Quiet: how long the link has read nothing with a write pending (0: it
 // owes no answer).
 func l580Quiet(mtr *linkMeter, nowc int64) time.Duration {
-	rd, wr, ps := mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load()
+	rd, wr, ps := mtr.marks()
 	if rd == 0 || wr <= rd {
 		return 0
 	}

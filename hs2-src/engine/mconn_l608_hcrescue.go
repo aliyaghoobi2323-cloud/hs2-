@@ -53,14 +53,21 @@ func l608FinDark(s *msub, nowc, fin int64) bool {
 		return false
 	}
 	if h := l608AckHook.Load(); h != nil {
-		return (*h)(s) >= d
+		return (*h)(s) >= d || l613AckDark(true, (*h)(s), 0)
 	}
 	l, ok := s.key.(Link)
 	if !ok {
 		return false
 	}
 	ts, ok := linkTCPStatsOf(l)
-	return ok && ts.lastAckOK && ts.lastAck >= d
+	if !ok || !ts.lastAckOK || ts.lastAck >= d {
+		return ok && ts.lastAckOK
+	}
+	if !l613AckDark(ts.unacked > 0, ts.lastAck, time.Duration(ts.rttUs)*time.Microsecond) {
+		return false
+	}
+	l613HcStat.dark.Add(1)
+	return true
 }
 
 // l608HcOK: نیمه‌بسته بودن این سو مانع RESCUE نیست.

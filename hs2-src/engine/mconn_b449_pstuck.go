@@ -300,6 +300,7 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 		ed = m.l502EarlyLocked(live, now) // HS2_L502_EARLY (l502_early.go)
 	}
 	d := m.b449DarkOpenInnerLocked(live, now)
+	m.l613TraceOpenLocked(live, now, d)
 	if ed > 0 && (d == 0 || ed < d) {
 		d = ed
 	}
@@ -314,12 +315,12 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 	l574 := l574Part(1) && m.l574CallLocked(now) // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
 	young := !l574 && l574Part(1) && m.l574YoungLocked(live, now)
 	l574 = l574 || young
-	if len(live) > 3 && !(l574 && len(live) <= l574MaxLive) {
+	if len(live) > 3 && !(l574 && len(live) <= l574MaxLive) && !m.l612Third(len(live)) {
 		return 0
 	}
 	// l478 HS2_L478_FASTOPEN (mconn_l478_fastopen.go): non-call lite only
 	fast := !young && l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
-	if len(live) > 2 && !fast && !l574 && !(m.l502Opened && len(live) == 3) { // l502: the early sub is a third
+	if len(live) > 2 && !fast && !l574 && !(m.l502Opened && len(live) == 3) && !m.l612Third(len(live)) { // l502: the early sub is a third
 		return 0
 	}
 	var last int64

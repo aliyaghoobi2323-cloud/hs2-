@@ -71,7 +71,8 @@ func cs226Silent(s *msub, nowc int64) bool {
 	}
 	// cs228: silent while pending — nothing heard for darkcallAfter AND a
 	// write unanswered for darkcallAfter (a quiet idle link is not silent)
-	return cs228SilentAt(mtr.lastRd.Load(), mtr.lastWr.Load(), mtr.pendSince.Load(), nowc)
+	rd, wr, ps := mtr.marks()
+	return cs228SilentAt(rd, wr, ps, nowc)
 }
 
 // cs226LowLink: the balancer marks l's path lowered or cut (rescueLow).

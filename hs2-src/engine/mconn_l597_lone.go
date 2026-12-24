@@ -468,10 +468,15 @@ func (m *mConn) l597SentLocked(off uint64) {
 
 func (m *mConn) l597Look(at int64, off uint64) {
 	nowc, now := ctrlNow(), time.Now()
+	age, poll := time.Duration(nowc-at), l597Poll
 	m.mu.Lock()
-	raw := m.rawW.Load()
+	raw, hcw := m.rawW.Load(), m.l613HcLocked(at) // HS2_L613_HCWATCH (mconn_l613_hcwatch.go)
+	if hcw {
+		poll = l613HcNext(age)
+	}
 	if m.ended || m.closing || m.handshaking || m.peerFin || m.wclosed && !(raw && l608HcOK()) || len(m.subs) != 1 || m.mode != planeLight || m.stN > 0 ||
-		time.Duration(nowc-at) > l597Until {
+		age > l597Until && !(hcw && age <= l613HcUntil) {
+		m.l613TraceLookLocked("end", at, nowc)
 		m.mu.Unlock()
 		return
 	}
@@ -479,14 +484,18 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	m.mu.Unlock() // نگاه به لینک قفل LinkManager را می‌گیرد
 	l597Stat.looks.Add(1)
 	if !l597Dark(s, nowc) {
-		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at {
-			time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })
+		m.l613TraceLook("notdark", at, nowc)
+		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at || hcw {
+			if hcw {
+				l613HcStat.looks.Add(1)
+			}
+			time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		}
 		return
 	}
 	if !l597AltHeard(s, nowc) {
 		l597Stat.noAlt.Add(1)
-		time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })
+		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
 	hc := raw && fin != 0 && l608FinDark(s, nowc, fin) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
@@ -494,8 +503,9 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	ok := !m.ended && !m.closing && !m.lightOpening && !m.stOpening && !m.handshaking && len(m.subs) == 1 && m.subs[0] == s &&
 		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now) || m.wclosed && hc && m.l608EligibleLocked(now)) && l573Take(now)
 	if !ok {
+		m.l613TraceLookLocked("notok", at, nowc)
 		m.mu.Unlock()
-		time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })
+		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
 	m.lightOpening = true
@@ -505,7 +515,7 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		l597Stat.raw.Add(1)
 		m.rescueStart()
 		if !m.rscCut.Load() {
-			time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })
+			time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		}
 		return
 	}

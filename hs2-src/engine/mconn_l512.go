@@ -174,7 +174,8 @@ func l512LinkLive(ml *managedLink, nowc int64) bool {
 	if ml == nil || ml.mtr == nil || b399Stalled(ml) || ml.degraded || ml.draining || ml.suspect {
 		return false
 	}
-	return l512MeterLive(ml.mtr.lastRd.Load(), ml.mtr.lastWr.Load(), ml.mtr.pendSince.Load(), nowc, l512Fresh)
+	rd, wr, ps := ml.mtr.marks()
+	return l512MeterLive(rd, wr, ps, nowc, l512Fresh)
 }
 
 // l512MeterLive: a read within fresh, and no write pending (written after

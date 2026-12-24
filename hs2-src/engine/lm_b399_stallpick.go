@@ -293,7 +293,8 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 				continue
 			}
 			mls = append(mls, ml)
-			obs = append(obs, b399Obs{path: ml.mtr.path, lastRd: ml.mtr.lastRd.Load(), pendSn: ml.mtr.pendSince.Load()})
+			rd, _, ps := ml.mtr.marks() // HS2_L613_WRPEND: a write stuck in the link pends too
+			obs = append(obs, b399Obs{path: ml.mtr.path, lastRd: rd, pendSn: ps})
 		}
 		m.mu.RUnlock()
 		for _, o := range obs {

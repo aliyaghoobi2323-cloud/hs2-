@@ -203,7 +203,7 @@ func cs228Pending(s *msub, nowc int64) bool {
 	if mtr == nil {
 		return false
 	}
-	rd, wr := mtr.lastRd.Load(), mtr.lastWr.Load()
+	rd, wr, _ := mtr.marks()
 	return rd != 0 && wr > rd
 }
 

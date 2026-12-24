@@ -65,7 +65,7 @@ func l477SilentFor(s *msub, nowc int64) (time.Duration, int64) {
 	if mtr == nil {
 		return 0, 0
 	}
-	rd, ps := mtr.lastRd.Load(), mtr.pendSince.Load()
+	rd, _, ps := mtr.marks()
 	return time.Duration(nowc - max(rd, ps)), rd
 }
 
@@ -155,7 +155,7 @@ func (m *mConn) l477TailResLocked(nw *msub, now time.Time, nowc int64) {
 		}
 		cs = cs[:k]
 		if len(cs) == 0 {
-			if l491On.Load() && m.tr != nil { // l491 trace: why a dark sub's tail is empty
+			if (l491On.Load() || l613Dbg) && m.tr != nil { // l491 trace: why a dark sub's tail is empty
 				m.tr.ev("l491 dbg: tail of dark sub %d on %d empty (seq %d sent %d q %d l477End %d b.missEnd %d sendOff %d)",
 					s.idx, b.idx, len(subSeqChunks(s)), len(s.sent), len(s.q), s.l477End, b.missEnd, m.sendOff)
 			}

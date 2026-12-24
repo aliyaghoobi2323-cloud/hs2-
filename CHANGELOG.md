@@ -22,6 +22,20 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p23 — GitHub release 2026-12-24: rel69r-rc15p22 + calls that outlive a cut of all their links, light users' stranded messages (l612, l613)
+
+Source = branch l615 (code `66d53b54`), since rel69r-rc15p22 `640c1ac0`. No wire change; the installer and the hand-off scripts are
+unchanged. `=0` on a key turns it off.
+
+- **on** `HS2_L612_CALLDARK` (both sides): a call whose links all go dark at once opens a new link after 350 ms of silence, not after
+  1 to 1.5 s; its stranded chunks go to that link at once.
+- **on** `HS2_L613_KEEPACK`, `HS2_L613_WRPEND`, `HS2_L613_THIRD` (both sides): a light connection's message on a dead link is no longer
+  counted as delivered, a write stuck in a dead link no longer makes that link look idle, and a live third sub is used.
+- off: `HS2_L613_HCWATCH` (fewer half-closed requests without an answer, but slower ones and one healthy request broken).
+- Lab gate against rc15p22, seven of eight addresses cut, 5 pairs: calls silent for over 1 s 153 -> 0, call p99 938 -> 280 ms, failed
+  uploads 58 -> 29, broken light connections 9 -> 6. Healthy network, 8 blocks: call, crowd and trickle p99 x0.98, x1.00, x0.96.
+  See `RELEASE-rel69r15p23.md` for the limits.
+
 ## rel69r-rc15p22 — GitHub release 2026-12-24: rel69r-rc15p21 + slow downloads no longer stall light users, small requests keep their answer (l606, l607, l608, l609)
 
 Source = branch l610 (code `640c1ac0`), since rel69r-rc15p21 `0129a50e`. No wire change; the installer and the hand-off scripts are
