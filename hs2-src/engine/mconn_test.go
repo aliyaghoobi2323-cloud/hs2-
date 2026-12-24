@@ -25,6 +25,7 @@ type tSub struct {
 	wrote  atomic.Int64
 	raw    bool        // the first sub of a raw pair (mconnRaw)
 	drop   atomic.Bool // writes "succeed" and vanish (a link's buffers lost at its reset)
+	cut    atomic.Bool // the link died: the reader gets smux's link error, not a FIN
 	failW  atomic.Bool // the next write fails, nothing of it delivered, and the link dies
 	closed atomic.Bool
 	dead   chan struct{}
@@ -34,6 +35,16 @@ type tSub struct {
 func newTSub(c net.Conn) *tSub { return &tSub{Conn: c, dead: make(chan struct{})} }
 
 func (t *tSub) mconnRaw() bool { return t.raw }
+
+// Read: a net.Pipe closed by its far end reads io.EOF, which is a stream's FIN
+// in smux; a link's death never is (fx170, l597).
+func (t *tSub) Read(p []byte) (int, error) {
+	n, err := t.Conn.Read(p)
+	if err == io.EOF && t.cut.Load() {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
 
 func (t *tSub) Write(p []byte) (int, error) {
 	if g := t.gate.Load(); g != nil {

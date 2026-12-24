@@ -205,6 +205,16 @@ check "upgrade b443: ZDU-NO that turns ZDU-OK within the wait -> OK (exit 0)" '[
 reset_unit "$T/zdu1" zdu; rm -f "$T/st/hs2-zdu-upgrade.log"; echo "zdu: handover refused: peers: ZDU-NO links=194 zdu=193: a peer without ZDU" > "$T/journal"
 rc=$(HS2_ZDU_UPGRADE_FAKE_MIN=30 UP "$T/new")
 check "upgrade b443: process ZDU-NO refusal -> one SIGUSR2 retry, then REFUSED 4, no UNIT.next" '[ "$rc" = 4 ] && [ "$(grep -c ": SIGUSR2" "$T/st/hs2-zdu-upgrade.log")" = 2 ] && grep -q "SIGUSR2 (retry)" "$T/st/hs2-zdu-upgrade.log" && grep -q "^REFUSED by pid" "$T/st/hs2-zdu-upgrade.hs2.out" && [ ! -e "$T/run/hs2.next" ]'
+# l603: ZDU-NO with a cut note -> refused at once, no wait; also when the cut (file or process) comes later
+reset_unit "$T/zdu1" zdu; rm -f "$T/st/hs2-zdu-upgrade.log"; echo "ZDU-NO links=76 zdu=75 cut: 31 links alive on paths that are not cut (45 on cut ones), a new process needs 77" > "$T/run/hs2.peers"
+T1=$(date +%s); rc=$(HS2_ZDU_PEER_RETRY=9 HS2_ZDU_UPGRADE_FAKE_MIN=30 UP "$T/new"); T2=$(( $(date +%s) - T1 ))
+check "upgrade l603: ZDU-NO under a cut -> REFUSED 4 at once (${T2}s), the cut named, no SIGUSR2, no UNIT.next" '[ "$rc" = 4 ] && [ "$T2" -le 3 ] && grep -q "^REFUSED links: 31 links alive .*ZDU-NO links=76 zdu=75)" "$T/st/hs2-zdu-upgrade.hs2.out" && ! grep -q "SIGUSR2\|waiting" "$T/st/hs2-zdu-upgrade.log" && [ ! -e "$T/run/hs2.next" ]'
+reset_unit "$T/zdu1" zdu; echo "ZDU-NO links=76 zdu=75" > "$T/run/hs2.peers"; ( sleep 1; echo "ZDU-NO links=76 zdu=75 cut: 87% of the path weight is cut" > "$T/run/hs2.peers" ) & BG="$BG $!"
+T1=$(date +%s); rc=$(HS2_ZDU_PEER_RETRY=9 HS2_ZDU_UPGRADE_FAKE_MIN=30 UP "$T/new"); T2=$(( $(date +%s) - T1 ))
+check "upgrade l603: the cut shows up during the wait -> the wait ends (${T2}s)" '[ "$rc" = 4 ] && [ "$T2" -le 5 ] && grep -q "^REFUSED links: 87%" "$T/st/hs2-zdu-upgrade.hs2.out"'
+reset_unit "$T/zdu1" zdu; rm -f "$T/st/hs2-zdu-upgrade.log"; echo "zdu: handover refused: links: 87% of the path weight is cut (and peers: ZDU-NO links=76 zdu=75): retry when the paths are back" > "$T/journal"
+T1=$(date +%s); rc=$(HS2_ZDU_PEER_RETRY=9 HS2_ZDU_UPGRADE_FAKE_MIN=30 UP "$T/new"); T2=$(( $(date +%s) - T1 ))
+check "upgrade l603: the process names the cut and the peers -> no retry (${T2}s)" '[ "$rc" = 4 ] && [ "$T2" -le 3 ] && [ "$(grep -c ": SIGUSR2" "$T/st/hs2-zdu-upgrade.log")" = 1 ] && [ ! -e "$T/run/hs2.next" ]'
 reset_unit "$T/zdu1" zdu; echo "zdu: handover refused: drain running" > "$T/journal"; rm -f "$T/st/hs2-zdu-upgrade.log"
 rc=$(HS2_ZDU_UPGRADE_FAKE_MIN=30 UP "$T/new")
 check "upgrade b443: any other process refusal -> no retry (one SIGUSR2)" '[ "$rc" = 4 ] && [ "$(grep -c ": SIGUSR2" "$T/st/hs2-zdu-upgrade.log")" = 1 ]'

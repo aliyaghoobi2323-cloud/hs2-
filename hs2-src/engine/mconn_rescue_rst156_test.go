@@ -40,9 +40,10 @@ func rstBigRing(t *testing.T) {
 }
 
 func rstShortGrace(t *testing.T, d time.Duration) {
-	old := rstGrace
+	old, oldH := rstGrace, l597Hold
 	rstGrace = d
-	t.Cleanup(func() { rstGrace = old })
+	l597Hold = d // l597: with HS2_L597_LINKDEAD the exit waits this long, not rstGrace (Iran may learn of the death up to 20 s later)
+	t.Cleanup(func() { rstGrace, l597Hold = old, oldH })
 }
 
 // Every sub dies by RST with bytes in flight both ways; a fresh link is
@@ -113,6 +114,7 @@ func TestRescueRstAllDiedNoLink(t *testing.T) {
 // rstProbe is refused with an RST and Iran ends at once, not after rstGrace.
 func TestRescueRstRefusedProbe(t *testing.T) {
 	rstBigRing(t)
+	rstShortGrace(t, rstGrace) // l597: the exit's wait too
 	setRst(t, true, true)
 	n, iran, exit := newRstPair(t)
 	nak0, probe0 := rstStat.nakRead.Load(), rstStat.probe.Load()

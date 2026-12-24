@@ -1025,6 +1025,7 @@ func (m *mConn) attachWith(sub mSub, role byte, onClose func()) {
 	}
 	s := m.addSubLocked(sub, nil, false)
 	s.onClose = onClose
+	m.l597JoinLocked(s) // l597 HS2_L597_LINKDEAD
 	m.sendCond.Broadcast()
 	m.mu.Unlock()
 	m.startSub(s)
@@ -1158,6 +1159,7 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		return written, err
 	}
 	m.noteWriteLocked(len(p))
+	m.l597HurryLocked() // l597
 	m.mu.Unlock()
 	for len(p) > 0 {
 		c := getChunkN(mRecData, mDataHdr+min(len(p), mChunkMax))
@@ -1172,6 +1174,9 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		err := m.sendLocked(c)
 		if err == nil && m.rscCap {
 			m.rrKeepLocked(p[:n]) // er97 (mconn_rescue_rec.go)
+		}
+		if err == nil && m.iran && l597Lone.Load() {
+			m.l597SentLocked(c.off) // l597 HS2_L597_LONEDARK
 		}
 		m.mu.Unlock()
 		if m.tr != nil {
@@ -1592,6 +1597,7 @@ func (m *mConn) CloseWrite() error {
 	if m.rawW.Load() {
 		// hc183: a raw first sub half-closes as its smux stream (only
 		// toward a peer that announced half-close: SetHalfOpen)
+		m.l597HcWait() // l597 HS2_L597_HCWAIT: an opening under way ends first
 		if done, err := m.rawCloseWrite(); done {
 			return err
 		}
@@ -2342,6 +2348,9 @@ func (m *mConn) subGone(s *msub, cause error) {
 	if s.dead {
 		m.mu.Unlock()
 		return
+	}
+	if !m.closedCleanLocked(s) {
+		m.l597ArmLocked(s) // l597 HS2_L597_LINKDEAD (mconn_l597_lone.go): before its chunks go
 	}
 	s.dead = true
 	m.rescueSubDiedLocked(s, cause) // er94 (mconn_rescue.go)

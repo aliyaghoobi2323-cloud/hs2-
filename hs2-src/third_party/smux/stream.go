@@ -440,7 +440,7 @@ func (s *Stream) waitRead() error {
 			}
 			return io.EOF
 		case <-w.ch:
-			return s.sessErrValue()
+			return sessReadErr(s.sessErrValue())
 		case <-deadline:
 			return ErrTimeout
 		case <-s.die:
@@ -460,9 +460,9 @@ func (s *Stream) waitRead() error {
 		}
 		return io.EOF
 	case <-s.sess.chSocketReadError:
-		return s.sess.socketReadError.Load().(error)
+		return sessReadErr(s.sess.socketReadError.Load().(error))
 	case <-s.sess.chProtoError:
-		return s.sess.protoError.Load().(error)
+		return sessReadErr(s.sess.protoError.Load().(error))
 	case <-deadline:
 		return ErrTimeout
 	case <-s.die:

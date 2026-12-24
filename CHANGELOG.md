@@ -22,6 +22,22 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p21 — GitHub release 2026-12-24: rel69r-rc15p20 + connections outlive their only link, cut transfers end with an error (l597, l603)
+
+Source = branch l605 (code `0129a50e`), since rel69r-rc15p20 `a7630100`. No wire change; the installer is unchanged,
+`hs2-zdu-upgrade.sh` is new. `=0` on a key turns it off.
+
+- **on** `HS2_L597_LINKDEAD` (both sides): the death of a connection's only link no longer ends it.
+- **on** `HS2_L597_SESSERR` (both sides): a stream cut by its link's death is an error, never a clean end of partial data.
+- **on** `HS2_L597_HCWAIT` (both sides): a request's end during an upgrade or rescue waits for it (at most 10 s) instead of closing the
+  connection without the answer.
+- **on** `HS2_L597_LONEDARK` (Iran): a message on the only sub, on a dark link, moves to another link after 300 ms.
+- **on** `HS2_L603_STOPRST` (both sides): stopping the process ends a cut transfer with RST, not with a clean FIN.
+- `HS2_L603_WATCHCAP` (both sides): l596's watch list grows with RAM (20000 to 200000) and is walked beside the darkcall loop.
+- **on** `HS2_L603_CUTFIRST` and `hs2-zdu-upgrade.sh`: a hand-off under a wide cut is refused at once, not after 15 s.
+- Lab gate against rc15p20: link deaths, connections broken 683 -> 0; healthy (4 pairs) and 4 % loss (3 pairs) no broken connection in
+  either; two hand-offs and one way back under load all OK. See `RELEASE-rel69r15p21.md` for the limits.
+
 ## rel69r-rc15p20 — GitHub release 2026-12-24: rel69r-rc15p19 + uploads, idle messages, replies and calls that go on after a path cut (l595, l596, l598, l599)
 
 Source = branch l601 (code `a6702422`), since rel69r-rc15p19 `8bc49b05`. No wire change; the installer is unchanged. `=0` on a key

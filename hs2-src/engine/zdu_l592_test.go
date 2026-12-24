@@ -242,3 +242,56 @@ func TestL592BoostCountsAlive(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+// l603: ZDUCutCheck names only what a cut explains: a pool that is merely
+// short of links is no cut; links on a path the judge cut are.
+func TestL603CutCheck(t *testing.T) {
+	setZDU(t, true)
+	now := time.Unix(9000, 0)
+	l592Reg(t, seedTestLB(t, &now))
+	m, _ := zduPool(5, 0)
+	m.target.Store(12)
+	zduLMs.mu.Lock()
+	zduLMs.l = []*LinkManager{m}
+	zduLMs.mu.Unlock()
+	if s := ZDUCutCheck(); s != "" || ZDUStartCheck() == "" {
+		t.Fatalf("5 of 12 links, no cut: cut check %q, start check %q", s, ZDUStartCheck())
+	}
+	m.steer = newSteerState()
+	m.mu.Lock()
+	m.steer.judge.path(mlPath(m.links[0])).cut = true
+	m.mu.Unlock()
+	if ZDUCutCheck() == "" {
+		t.Fatal("too few good links and a cut path: not named")
+	}
+	// enough good links (the exit replaced the cut ones): named while most paths are cut
+	m.mu.Lock()
+	m.steer.judge.p[mlPath(m.links[0])].cut = false
+	m.steer.judge.path("x").cut = true
+	m.mu.Unlock()
+	m.target.Store(8)
+	if s := ZDUCutCheck(); s != "" {
+		t.Fatalf("one of two paths cut, enough links: %q", s)
+	}
+	m.mu.Lock()
+	m.steer.judge.path("y").cut = true
+	m.mu.Unlock()
+	if s := ZDUCutCheck(); s != "2 of 3 paths are cut" {
+		t.Fatalf("two of three paths cut: %q", s)
+	}
+}
+
+func TestL603CutCheckWide(t *testing.T) {
+	withAuto2(t)
+	now := time.Unix(9000, 0)
+	b := seedTestLB(t, &now)
+	l592Reg(t, b)
+	seedFeed(b, &now, 3, 0.003, 0.4, 0.003)
+	if s := ZDUCutCheck(); s != "" {
+		t.Fatalf("one of three paths: %q", s)
+	}
+	seedFeed(b, &now, 4, 0.003, 0.4, 0.4)
+	if ZDUCutCheck() == "" {
+		t.Fatal("two of three paths cut")
+	}
+}

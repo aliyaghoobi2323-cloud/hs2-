@@ -750,6 +750,7 @@ func (m *mConn) rescueSwitched(next uint64) {
 	m.wmu.Unlock()
 	m.rmu.Unlock()
 	close(m.rscDone)
+	m.l597RawWake() // l597: an exit's reader and writer wait for this
 }
 
 // abandonRawLocked (under mu): the first sub carries nothing more.
@@ -825,10 +826,19 @@ func (m *mConn) rescueStart() (gave bool) {
 	// er94: nothing read yet and the ring holds every byte written: the exit
 	// may never have seen the first sub, so the join can open the conn too
 	fresh := false
-	if m.rawRecvd.Load() == 0 {
-		m.wmu.Lock()
-		fresh = m.ring.on && int64(m.ring.n) >= m.rawSent.Load()
-		m.wmu.Unlock()
+	m.mu.Lock()
+	join := m.l597Join
+	m.mu.Unlock()
+	if m.rawRecvd.Load() == 0 && !join {
+		if l597Lone.Load() && !m.wmu.TryLock() {
+			fresh = m.rawSent.Load() == 0 // l597: the writer blocks on the dark link: nothing went before it
+		} else {
+			if !l597Lone.Load() {
+				m.wmu.Lock()
+			}
+			fresh = m.ring.on && int64(m.ring.n) >= m.rawSent.Load()
+			m.wmu.Unlock()
+		}
 	}
 	if fresh {
 		avoid = append(avoid, rescueFreshMark{})

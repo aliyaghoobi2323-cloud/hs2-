@@ -345,6 +345,8 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 	}
 	down := &relayEnd{r: st}
 	up := &relayEnd{r: local}
+	stop := l603Track(local, down) // l603: a process stop resets local unless its EOF came
+	defer stop.done()
 	done := make(chan struct{}, 2)
 	downDone := make(chan struct{})
 	// hc183: set (before done) when a direction ended with EOF and its
@@ -360,6 +362,7 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 			down.state.Store(relayEndErr)
 			halfCloseAborts.Add(1)
 		}
+		stop.eof() // l603
 		if hc && down.state.Load() == relayEndEOF {
 			if cw, ok := local.(closeWriter); ok && cw.CloseWrite() == nil {
 				downHalf.Store(true)
@@ -469,7 +472,11 @@ func relayStreamHC(local, st io.ReadWriteCloser, g *sessGuard, mode hcMode) (res
 	// a failed write, the stream's death, halfCloseIdle): the side still
 	// waiting is reset, and so is the far end
 	halfCut := half && !closedHere && (idle || down.state.Load() != relayEndEOF || up.state.Load() != relayEndEOF)
-	if cut || halfCut {
+	rst := cut || halfCut
+	if r, ok := stop.cut(); ok { // l603: stopping: only the stream's own EOF makes a FIN, and it always does
+		rst = r
+	}
+	if rst {
 		if lc, ok := local.(interface{ SetLinger(int) error }); ok {
 			lc.SetLinger(0)
 		}

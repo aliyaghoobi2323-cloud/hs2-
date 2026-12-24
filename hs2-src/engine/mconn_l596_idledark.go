@@ -39,7 +39,7 @@ import (
 //
 // A connection leaves the list l596Calm after its last such send when no link
 // of its is silent, and after l596Max in any case; the list holds at most
-// l596Cap connections. The receiver drops a second copy by its offset.
+// l603Cap connections (l603_watchcap.go). The receiver drops a second copy by its offset.
 var l596On atomic.Bool
 
 // l596Dbg (HS2_L596_DBG=1, lab only): the state of a traced connection 1.3 s
@@ -52,7 +52,6 @@ const (
 	l596ResMin = 300 * time.Millisecond
 	l596Calm   = 1500 * time.Millisecond
 	l596Max    = 15 * time.Second
-	l596Cap    = 20000
 )
 
 var (
@@ -71,8 +70,8 @@ var l596Stat struct {
 
 func l596LogPart() string {
 	t := &l596Stat
-	return fmt.Sprintf(" · l596 idledark %v stick %d watch %d (now %d, full %d) visits %d resent %d (%d B)", l596On.Load(), t.stick.Load(),
-		t.watch.Load(), l596N.Load(), t.full.Load(), t.visits.Load(), t.resent.Load(), t.bytes.Load())
+	return fmt.Sprintf(" · l596 idledark %v stick %d watch %d (now %d, cap %d, full %d, skip %d) visits %d resent %d (%d B)", l596On.Load(), t.stick.Load(),
+		t.watch.Load(), l596N.Load(), l603Cap.Load(), t.full.Load(), l603Skip.Load(), t.visits.Load(), t.resent.Load(), t.bytes.Load())
 }
 
 // l596StickOverLocked (l480SkipSubLocked, the old link reads again and the
@@ -100,7 +99,7 @@ func (m *mConn) l596LoneLocked(off uint64) {
 	if m.l596Reg {
 		return
 	}
-	if l596N.Load() >= l596Cap {
+	if l596N.Load() >= l603Cap.Load() {
 		l596Stat.full.Add(1)
 		return
 	}
@@ -113,20 +112,26 @@ func (m *mConn) l596LoneLocked(off uint64) {
 
 // l596Tick (darkcallTick): the watch list.
 func l596Tick(now time.Time, nowc int64) {
-	if l596N.Load() == 0 {
-		return
+	switch n := l596N.Load(); {
+	case n == 0:
+	case n > l603Inline:
+		l603Sweep(now, nowc) // l603: beside the darkcall loop, not in it
+	default:
+		l596Conns.Range(func(k, _ any) bool {
+			k.(*mConn).l596Look(now, nowc)
+			return true
+		})
 	}
-	l596Conns.Range(func(k, _ any) bool {
-		m := k.(*mConn)
-		m.mu.Lock()
-		if !m.l596VisitLocked(now, nowc) {
-			m.l596Reg = false
-			l596Conns.Delete(m)
-			l596N.Add(-1)
-		}
-		m.mu.Unlock()
-		return true
-	})
+}
+
+func (m *mConn) l596Look(now time.Time, nowc int64) {
+	m.mu.Lock()
+	if !m.l596VisitLocked(now, nowc) {
+		m.l596Reg = false
+		l596Conns.Delete(m)
+		l596N.Add(-1)
+	}
+	m.mu.Unlock()
 }
 
 // l596VisitLocked: one look; false: off the list.

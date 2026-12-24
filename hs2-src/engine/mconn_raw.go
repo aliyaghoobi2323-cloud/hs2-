@@ -172,6 +172,7 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 	t0 := m.ul257WriteStart()
 	m.dcWrBump() // b296
 	l5t := m.l525On0()
+	m.l597BeforeWrite() // l597: this Write may block until the dead link ends
 	n, err := m.raw1.rw.Write(p)
 	m.dcWrBump()
 	if l5t != 0 && n > 0 {
@@ -186,7 +187,7 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 		m.h6s.add(p[:n]) // b469n HS2_LITE_H6: the request copy (mconn_b469n_h6wire.go)
 	}
 	m.wmu.Unlock()
-	if err != nil && (m.rscCut.Load() || m.l587Reopen(err, false)) {
+	if err != nil && (m.rscCut.Load() || m.l587Reopen(err, false) || m.l597RawDead(err, false)) {
 		<-m.rscDone // a rescue took the writer off raw: the rest goes as records
 		return n, nil, false
 	}
@@ -266,13 +267,21 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 			}
 			continue
 		}
+		if err == io.EOF && m.l597Aband() { // l597: cut, not ended, whatever carries the writes now
+			err = io.ErrUnexpectedEOF
+			if m.rawStop() {
+				m.end(err, false)
+				return 0, err, true
+			}
+			return 0, nil, false
+		}
 		if err == io.EOF && m.rawHalfFin() {
 			return 0, io.EOF, true // hc183: the peer half-closed; this side writes on
 		}
 		if m.l562RawWait(err) { // l562 HS2_L562_RAWUP: Bk is known now, or the wait is over
 			continue
 		}
-		if m.l587Reopen(err, true) { // HS2_L587_IDLECLOSE: the link ended under a new connection
+		if m.l587Reopen(err, true) || m.l597RawDead(err, true) { // HS2_L587_IDLECLOSE: the link ended under a new connection
 			continue
 		}
 		if !m.rawStop() {
@@ -460,7 +469,7 @@ func (m *mConn) rawTick() {
 	if m.ended || m.closing || !m.rawW.Load() || m.lightOpening || m.wclosed || m.peerFin { // hc183: no upgrade once half-closed
 		if m.lightOpening {
 			m.trLocked(trLightOp)
-			if l578On.Load() && !m.ended && !m.closing && m.rawW.Load() {
+			if (l578On.Load() || l597Lone.Load()) && !m.ended && !m.closing && m.rawW.Load() {
 				m.rawTimer.Reset(mLitePoll) // a RESCUE is opening (l573, er92): if it fails the ticks go on
 			}
 		}
@@ -472,6 +481,17 @@ func (m *mConn) rawTick() {
 		m.tr.ev("l578: nothing received, link silent: RESCUE, no upgrade")
 		m.mu.Unlock()
 		m.l578Rescue() // in the timer's own goroutine
+		return
+	} else if wait {
+		m.rawTimer.Reset(l573Poll)
+		m.mu.Unlock()
+		return
+	}
+	if rescue, wait := m.l597TickLocked(now); rescue { // HS2_L597_LONEDARK (mconn_l597_lone.go)
+		m.lightOpening = true
+		m.tr.ev("l597: link silent with bytes pending: RESCUE, no upgrade")
+		m.mu.Unlock()
+		m.l597TickRun()
 		return
 	} else if wait {
 		m.rawTimer.Reset(l573Poll)

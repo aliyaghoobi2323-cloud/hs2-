@@ -61,8 +61,50 @@ func (s *Stream) closedErr() error {
 	if s.evicted.Load() {
 		return ErrStreamEvicted
 	}
+	if SessEndErr.Load() && !s.closedHere.Load() && !s.finSeen() {
+		return s.sessEndErr()
+	}
 	return io.EOF
 }
+
+// SessEndErr (hs2 l597, HS2_L597_LINKDEAD): a read that finds the stream ended
+// by its session, without the peer's FIN and without our own Close, reports the
+// link's error and not io.EOF. fx170 closed the usual way there; this one is the
+// read that starts (or wakes) after Session.Close: a relay took the dead link as
+// the peer's half-close and told the destination the request was over.
+var SessEndErr atomic.Bool
+
+func (s *Stream) sessEndErr() error {
+	if err := s.sessErrValue(); err != io.EOF && err != io.ErrClosedPipe {
+		return sessReadErr(err)
+	}
+	if e, ok := s.sess.socketWriteError.Load().(error); ok && e != nil && e != io.EOF {
+		return sessReadErr(e)
+	}
+	return io.ErrUnexpectedEOF
+}
+
+// sessReadErr (hs2 l597, SessEndErr): the link's error as a stream's reader may
+// see it. Not a timeout: the link's ETIMEDOUT or write deadline is final, and a
+// reader that takes it for its own read deadline (engine readRaw) spun on it for
+// ever, a core per stream. Not io.EOF: the link's FIN is not the stream's.
+func sessReadErr(err error) error {
+	if !SessEndErr.Load() {
+		return err
+	}
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	var t interface{ Timeout() bool }
+	if errors.Is(err, ErrTimeout) || errors.As(err, &t) && t.Timeout() {
+		return linkTimeout{err.Error()}
+	}
+	return err
+}
+
+type linkTimeout struct{ s string }
+
+func (e linkTimeout) Error() string { return "link ended: " + e.s }
 
 // buffered returns the stream's unread bytes.
 func (s *Stream) buffered() (n int) {

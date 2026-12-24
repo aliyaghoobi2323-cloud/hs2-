@@ -74,8 +74,12 @@ func relay(a, b io.ReadWriteCloser) {
 	ra, rb := &relayEnd{r: a}, &relayEnd{r: b}
 	hc := halfCloseOn.Load()
 	var halfA, halfB atomic.Bool
-	cp := func(dst io.ReadWriteCloser, src *relayEnd, half *atomic.Bool) {
+	sa, sb := l603Track(a, rb), l603Track(b, ra) // l603: a process stop resets a side whose peer's EOF did not come
+	defer sa.done()
+	defer sb.done()
+	cp := func(dst io.ReadWriteCloser, src *relayEnd, half *atomic.Bool, stop *l603End) {
 		relayCopy(dst, src)
+		stop.eof()
 		if hc && src.state.Load() == relayEndEOF {
 			if cw, ok := dst.(closeWriter); ok && cw.CloseWrite() == nil {
 				half.Store(true)
@@ -83,8 +87,8 @@ func relay(a, b io.ReadWriteCloser) {
 		}
 		done <- struct{}{}
 	}
-	go cp(a, rb, &halfA)
-	go cp(b, ra, &halfB)
+	go cp(a, rb, &halfA, sa)
+	go cp(b, ra, &halfB, sb)
 	<-done
 	got := 1
 	halfCut := false
@@ -115,10 +119,15 @@ func relay(a, b io.ReadWriteCloser) {
 		halfCut = idle || ra.state.Load() != relayEndEOF || rb.state.Load() != relayEndEOF
 	}
 	for _, d := range [2]struct {
-		src *relayEnd
-		dst io.ReadWriteCloser
-	}{{rb, a}, {ra, b}} {
-		if d.src.state.Load() == relayEndErr || halfCut {
+		src  *relayEnd
+		dst  io.ReadWriteCloser
+		stop *l603End
+	}{{rb, a, sa}, {ra, b, sb}} {
+		rst := d.src.state.Load() == relayEndErr || halfCut
+		if r, ok := d.stop.cut(); ok {
+			rst = r
+		}
+		if rst {
 			if lc, ok := d.dst.(interface{ SetLinger(int) error }); ok {
 				lc.SetLinger(0)
 			}

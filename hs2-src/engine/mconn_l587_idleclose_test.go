@@ -170,6 +170,8 @@ func TestL587Reopen(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			withL573(t, false, func(*msub) bool { return false })
 			withL587(t, c.on)
+			dead := l597Dead.Swap(false) // l587's own limits; with l597 on an old conn joins (role 1): TestL597OldConnNeverFresh
+			defer l597Dead.Store(dead)
 			n, iran := l573Conn(t, 5871)
 			if c.before {
 				if _, err := iran.Write(req); err != nil {

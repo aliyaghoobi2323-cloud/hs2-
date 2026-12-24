@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/sdnotify"
@@ -76,4 +79,24 @@ func exitOnCancel(ctx context.Context, grace time.Duration, exit func()) {
 	notifyStopping()
 	time.Sleep(grace)
 	exit()
+}
+
+// stopContext is signal.NotifyContext for SIGINT and SIGTERM, except that
+// before (l603: a log line, "" = none) runs between the signal and the cancel:
+// once ctx is cancelled the links close and the process may exit at any time.
+func stopContext(before func() string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-ch:
+			if l := before(); l != "" {
+				log.Print(l)
+			}
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(); signal.Stop(ch) }
 }

@@ -215,6 +215,61 @@ func ZDUStartCheck() string {
 	return ""
 }
 
+// ZDUCutCheck (l603) is ZDUStartCheck for a hand-off that is refused for its
+// peers anyway: only what a path cut explains. Over half of the path weight
+// cut (Iran: over half of the paths), or too few links on good paths while
+// others are on paths the judge has cut. A pool that is merely short of links (just started, just after a drain
+// end) is "": the upgrade script's one wait for the peers stays as it was.
+func ZDUCutCheck() string {
+	if !l592CutCheck {
+		return ""
+	}
+	if w, pct := l592WideCut(); w {
+		return fmt.Sprintf("%d%% of the path weight is cut", pct)
+	}
+	zduLMs.mu.Lock()
+	ls := append([]*LinkManager(nil), zduLMs.l...)
+	zduLMs.mu.Unlock()
+	for _, m := range ls {
+		if m.closing.Load() {
+			continue
+		}
+		on, cut, all := m.l603OnCut()
+		if n, need := m.l592Good(), zduNeedOf(m.Target()); n < need && on > 0 {
+			return fmt.Sprintf("%d links alive on paths that are not cut (%d on cut ones), a new process needs %d", n, on, need)
+		}
+		if 2*cut > all {
+			return fmt.Sprintf("%d of %d paths are cut", cut, all)
+		}
+	}
+	return ""
+}
+
+// l603OnCut counts the pool's live links on paths its judge has cut, and the
+// judge's paths: cut, all.
+func (m *LinkManager) l603OnCut() (on, cut, all int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	st := m.steer
+	if st == nil || st.judge == nil {
+		return
+	}
+	for _, q := range st.judge.p {
+		if all++; q.cut {
+			cut++
+		}
+	}
+	for _, ml := range m.links {
+		if !ml.link.Alive() || ml.zduOld {
+			continue
+		}
+		if q := st.judge.p[mlPath(ml)]; q != nil && q.cut {
+			on++
+		}
+	}
+	return
+}
+
 // ZDUGiveUp is the new process's check while it waits for its links: "" or
 // why it should give up now. links and need as in the warm wait.
 func ZDUGiveUp(links, need int) string {

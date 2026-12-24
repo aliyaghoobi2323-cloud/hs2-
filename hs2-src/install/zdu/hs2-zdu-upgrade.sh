@@ -76,9 +76,14 @@ PA=$(( $(date +%s) - $(stat -c %Y "$PF") ))
 case "$P" in ZDU-DIRECT*) fin "REFUSED direct (non-reverse) mode: live handover is supported in reverse mode only (only Iran dials in direct mode; the new Kharej would get no links of its own). Use a cold restart (hs2-safe-deploy.sh)" 4;; esac
 # b443: right after a drain end (the other side's old process just exited) a link can be up for a moment before its
 # kindInfo (the ZDU pin) arrives: "ZDU-NO links=194 zdu=193" 9 s after a drain end (lab r443). Wait once and re-read.
+# l603: under a wide cut some links are half-born (up, no kindInfo): ZDU-NO too, but the process says "cut: why" on the
+# same line and would refuse for the cut anyway: refused at once, also when the cut shows up during the wait.
 PRW="${HS2_ZDU_PEER_RETRY:-15}"
+cut_note(){ case "$1" in ZDU-NO*" cut: "*) fin "REFUSED links: ${1#* cut: } (${1%% cut: *}): retry when the paths are back" 4;; esac; }
+cut_note "$P"
+peer_wait(){ local e=$(( $(date +%s) + PRW )); while [ "$(date +%s)" -lt "$e" ]; do sleep 1; cut_note "$(cat "$PF" 2>/dev/null)"; done; }
 case "$P" in ZDU-OK*) ;; *) log "peers: $P: waiting ${PRW}s once (a link just up may not have announced ZDU yet), then re-checking"
-  sleep "$PRW"; P=$(cat "$PF" 2>/dev/null)
+  peer_wait; P=$(cat "$PF" 2>/dev/null)
   case "$P" in ZDU-OK*) log "peers: $P after the wait: going on";; *) fin "REFUSED peers: $P (every connected peer must run ZDU; upgrade the other side first; re-checked after ${PRW}s)" 4;; esac;; esac
 # Review 4 M1: no new handover while the previous one's old process still drains (3 processes / 3
 # generations were never designed). The running MainPID is then a hand-off child whose parent (the old
@@ -116,7 +121,7 @@ while [ $(( $(date +%s) - T0 )) -lt "$WAIT" ]; do
     # b443: the process re-checks its peers at SIGUSR2; a ZDU-NO there (a link without its kindInfo yet) gets one
     # retry after the same wait, with the file gate re-run first.
     case "$r" in *"handover refused: peers: ZDU-NO"*) if [ -z "${PRT:-}" ]; then PRT=1
-        log "process refused (${r#*handover refused: }): waiting ${PRW}s once, then SIGUSR2 again"; sleep "$PRW"
+        log "process refused (${r#*handover refused: }): waiting ${PRW}s once, then SIGUSR2 again"; peer_wait
         P=$(cat "$PF" 2>/dev/null); case "$P" in ZDU-OK*) ;; *) rm -f "$NEXT"; fin "REFUSED by pid $PID: $r (re-checked after ${PRW}s: $P)" 4;; esac
         log "upgrade $OLDEXE (pid $PID) -> $NEW: SIGUSR2 (retry)"; T0=$(date +%s); SINCE="@$((T0-1))"
         kill -USR2 "$PID" || fin "ABORT kill -USR2 $PID failed" 1; sleep 0.5; continue; fi;; esac

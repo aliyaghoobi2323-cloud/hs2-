@@ -292,6 +292,8 @@ type zduOld struct {
 	peers func() (bool, string)
 	// startCheck (l592, nil = none): why a new process could not get its links now.
 	startCheck func() string
+	// cutCheck (l603, nil = none): why a cut alone refuses the hand-off; asked when the peer check failed.
+	cutCheck func() string
 	// Review issue 4 (zdu_gate.go), nil = none: stop/resume accept on the
 	// link listeners only (handover start / failure), and the boot boost of
 	// the Iran pools' poolctl target (returns boost, idle links closed).
@@ -370,6 +372,9 @@ const zduSpanMargin = 15 * time.Second
 // zduPeersPeriod: how often UNIT.peers is rewritten.
 var zduPeersPeriod = 5 * time.Second
 
+// l603CutFirst: HS2_L603_CUTFIRST (default on; =0 off).
+var l603CutFirst = os.Getenv("HS2_L603_CUTFIRST") != "0"
+
 // writePeers writes the peer check (review F2) to RUNDIR/UNIT.peers for
 // hs2-zdu-upgrade.sh: "ZDU-OK links=N zdu=N" or "ZDU-NO links=N zdu=M". Only
 // the current process writes it (a draining old one does not).
@@ -377,9 +382,15 @@ func (o *zduOld) writePeers() {
 	if o.peers == nil || engine.ZDUDraining() {
 		return
 	}
-	_, line := o.peers()
+	ok, line := o.peers()
 	if o.direct {
 		line = zduDirectLine
+	} else if !ok && l603CutFirst && o.cutCheck != nil {
+		// l603: the script refuses at once on "cut:" instead of waiting for
+		// the peers; an older script only reads the ZDU-NO.
+		if why := o.cutCheck(); why != "" {
+			line += " cut: " + why
+		}
 	}
 	p := filepath.Join(o.runDir, o.unit+".peers")
 	writeFileAtomicMode(p, []byte(line+"\n"), runFileMode()) // b396: as status (sec370); random temp: review L3
@@ -433,12 +444,25 @@ func (o *zduOld) handover() (result string) {
 		o.logf("zdu: handover refused: %v", err)
 		return "refused-window"
 	}
+	// l603 HS2_L603_CUTFIRST: a cut is named before a peer that has not
+	// announced ZDU. Under a cut some links are half-born (up, their kindInfo
+	// lost on the cut path): ZDU-NO, which the upgrade script takes for a
+	// passing state and waits 15 s for, though the cut refuses it anyway.
+	peersOK, peersLine := true, ""
 	if o.peers != nil {
-		if ok, line := o.peers(); !ok {
+		peersOK, peersLine = o.peers()
+	}
+	if !peersOK && l603CutFirst && o.cutCheck != nil {
+		if why := o.cutCheck(); why != "" {
 			zduHORefused.Add(1)
-			o.logf("zdu: handover refused: peers: %s: a peer without ZDU (capExtZDU + instance) has no generation pin (%s)", line, zduCounters())
-			return "refused-peers"
+			o.logf("zdu: handover refused: links: %s (and peers: %s): retry when the paths are back (%s)", why, peersLine, zduCounters())
+			return "refused-links"
 		}
+	}
+	if !peersOK {
+		zduHORefused.Add(1)
+		o.logf("zdu: handover refused: peers: %s: a peer without ZDU (capExtZDU + instance) has no generation pin (%s)", peersLine, zduCounters())
+		return "refused-peers"
 	}
 	next, err := zduReadNext(filepath.Join(o.runDir, o.unit+".next"))
 	if err != nil {
@@ -1170,6 +1194,7 @@ func zduStart(ctx context.Context, logf func(string, ...any), exit func()) {
 			os.Exit(1)
 		},
 		startCheck:     engine.ZDUStartCheck,
+		cutCheck:       engine.ZDUCutCheck,
 		parentDraining: zduParentDraining,
 		hups:           zduHups.Load,
 		acceptQ:        engine.ZDUAcceptQueue,

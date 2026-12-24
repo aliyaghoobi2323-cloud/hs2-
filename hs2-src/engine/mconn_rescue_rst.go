@@ -155,6 +155,8 @@ type rstState struct {
 	rstProbeT  *time.Timer
 	// rr157
 	rstEndFn func() // Iran: sends the end notice (serveUserMConn; tests replace it)
+
+	l597State // mconn_l597_lone.go
 }
 
 func rescueRstLogLine() string {
@@ -270,6 +272,7 @@ func (m *mConn) rstNoteLeftLocked(dead *msub) {
 // rstAllDiedLocked (under mu, subGone): dead was the last sub (rr156).
 // Iran: a role-5 sub on a fresh link carries the RRST; the exit holds.
 func (m *mConn) rstAllDiedLocked(dead *msub) bool {
+	m.l597ArmLocked(dead) // l597 (after l540: no subGone just now)
 	if dead == nil || !m.rstBaseOKLocked() {
 		return false
 	}
@@ -289,6 +292,7 @@ func (m *mConn) rstAllDiedLocked(dead *msub) bool {
 		}
 	} else if !m.rstHold {
 		m.rstHold = true
+		m.l597HoldLocked() // l597
 		rstStat.hold.Add(1)
 		m.tr.ev("rescue-rst: every sub died, held %v for a join", rstGrace)
 		rtrace("%x rst every sub died: held iran=%v", m.id, m.iran)
@@ -326,6 +330,9 @@ func (m *mConn) rstJoinStartLocked() bool {
 	avoid = rescueJoinAvoid(avoid, m.rstLeft, nil) // rs145 JOINPICK: a fresh link off those paths
 	avoid = append(avoid, rstJoinMark{})
 	rtrace("%x rst role-5 join %d (left %d)", m.id, m.rstJoins, len(m.rstLeft))
+	if m.l597RstJoinLocked(avoid) { // l597: in its turn, off the dead IPs
+		return true
+	}
 	go m.rstJoin(m.rstGen, avoid)
 	return true
 }
@@ -351,6 +358,9 @@ func (m *mConn) rstJoin(gen int, avoid []any) {
 		rstStat.joinFail.Add(1)
 		rtrace("%x rst role-5 open failed err=%v", m.id, err)
 		end := !m.ended && m.rstPhase == 1 && m.rstGen == gen && len(m.rrLiveSubsLocked()) == 0
+		if end && m.l597JoinFailedLocked(gen) {
+			end = false
+		}
 		m.mu.Unlock()
 		if end {
 			m.end(errMConnSubsDied, false) // no link: the old outcome, now
@@ -443,6 +453,9 @@ func (m *mConn) rstResendLocked(s *msub, from uint64) bool {
 	data, ok := m.rrRangeLocked(from, to)
 	m.rkMu.Unlock()
 	if !ok {
+		data, ok = m.l597RangeLocked(from) // l597
+	}
+	if !ok {
 		return false
 	}
 	pushResendLocked(s, from, data)
@@ -469,6 +482,7 @@ func (m *mConn) onRstRsc(s *msub, b, r uint64) bool {
 	}
 	if m.rstHold { // rr156: Iran's join came; its round serves both directions
 		m.rstHold, m.rstPhase = false, 0
+		m.l597UnholdLocked()
 		rstStat.holdRsc.Add(1)
 		if m.rstTimer != nil {
 			m.rstTimer.Stop()
@@ -555,6 +569,7 @@ func (m *mConn) rstEndLocked() {
 	m.rstPhase = 0
 	m.rstSub = nil
 	m.rstHold = false
+	m.l597UnholdLocked()
 	m.rstLeft = nil
 }
 

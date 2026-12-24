@@ -471,7 +471,7 @@ func runCmd(args []string) {
 		Iface: fc.Iface, LocalCIDR: fc.LocalCIDR, PeerIP: fc.PeerIP, MTU: fc.MTU,
 	}, func(f string, a ...any) { log.Printf(f, a...) })
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stopContext(engine.L603Stop)
 	defer stop()
 	// Hard guarantee of prompt shutdown: when a signal cancels ctx, exit within
 	// a short grace period no matter what a goroutine is doing. Without this a
