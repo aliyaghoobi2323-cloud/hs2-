@@ -22,6 +22,22 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p22 — GitHub release 2026-12-24: rel69r-rc15p21 + slow downloads no longer stall light users, small requests keep their answer (l606, l607, l608, l609)
+
+Source = branch l610 (code `640c1ac0`), since rel69r-rc15p21 `0129a50e`. No wire change; the installer and the hand-off scripts are
+unchanged. `=0` on a key turns it off.
+
+- **on** `HS2_L607_LEND` and `HS2_L609_SLOWWIN` (both sides): downloads whose users read slowly or not at all no longer stop the whole
+  link for its light users.
+- **on** `HS2_L609_UPDKEEP` (both sides): a download no longer stands still for up to 30 s because a window update was lost while its
+  connection was being upgraded.
+- **on** `HS2_L606_LATESUB` (Kharej) and `HS2_L606_HEDGEFIN` (Iran): a small request that ends with a half-close no longer gets an RST
+  instead of its answer when its second sub arrives late.
+- **on** `HS2_L608_HCRESCUE` (both sides): a half-closed raw request on a dark link moves to another link in under a second.
+- off: `HS2_L608_FRESHTO` (no gain in the lab), `HS2_L604_DLKEEP` with `HS2_L607_PACE` (calls get slower in a cut).
+- Lab gate against rc15p21: slow readers, call p99 5414 -> 120 ms; path cut, light connections broken 14 -> 0 and uploads or requests
+  75 -> 51; 4 % loss, failed uploads or requests 30 -> 0. See `RELEASE-rel69r15p22.md` for the limits.
+
 ## rel69r-rc15p21 — GitHub release 2026-12-24: rel69r-rc15p20 + connections outlive their only link, cut transfers end with an error (l597, l603)
 
 Source = branch l605 (code `0129a50e`), since rel69r-rc15p20 `a7630100`. No wire change; the installer is unchanged,

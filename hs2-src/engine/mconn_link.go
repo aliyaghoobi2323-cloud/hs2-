@@ -1025,13 +1025,17 @@ func (t *mconnTable) peek(id uint64) *mConn {
 
 // remove forgets connection id if it is still mc.
 func (t *mconnTable) remove(id uint64, mc *mConn) {
-	used := mc.l577Used() // HS2_L577_TOMBRECHECK (mconn_l577_tombrecheck.go)
+	used := mc.l577Used()   // HS2_L577_TOMBRECHECK (mconn_l577_tombrecheck.go)
+	clean := mc.l606Clean() // HS2_L606_LATESUB (mconn_l606_latesub.go)
 	sh := t.shard(id)
 	sh.mu.Lock()
 	if s := sh.m[id]; s != nil && s.mc == mc {
 		delete(sh.m, id)
 		if s.pub && l502TombKeep() { // HS2_L502_TOMB (l502_tomb.go)
 			sh.tomb.add(id, time.Now(), used)
+			if clean {
+				sh.tomb.clean[id] = monoNano(time.Now())
+			}
 			l502TombStat.kept.Add(1)
 		}
 		if !s.pub {
@@ -1158,6 +1162,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			st.Close()
 			return
 		}
+	l606Retry:
 		var mc *mConn
 		raw := role == mconnRoleFirstRaw || role == mconnRoleFirstRawRescue
 		if raw {
@@ -1196,8 +1201,12 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			mc.Close()
 			if mc2 := exitHedge3Join(tbl, id, role, ctx.Done()); mc2 != nil {
 				// b459 HS2_LITE_HEDGE3: the other of first/hedge created it
+				if tbl.l606Dead(id, mc2, role, ctx.Done()) { // l606: ... and died without a byte
+					goto l606Retry
+				}
 				if role == mconnRoleFirst {
 					mc2.mu.Lock()
+					mc2.l606UnholdLocked()      // l606: held, but nothing was lost
 					mc2.hedge4WantFirstLocked() // b460 HS2_LITE_HEDGE4: it becomes the primary
 					mc2.mu.Unlock()
 				}
@@ -1264,7 +1273,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 		if mc == nil {
 			mconnStat.joinMissed.Add(1)
 			rtrace("%x exit join missed (no conn)", id)
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !tbl.l606Missed(id) { // l606: not over an answer on its way
 				jm271MissedJoin(st) // jm271: RST, so Iran ends the conn now (mconn_jm271.go)
 			}
 			st.Close()

@@ -76,11 +76,17 @@ func (m *mConn) b270TxResendLocked(s *msub, now time.Time, nowc int64) {
 		}
 	}
 	s.b270ResAt = now
-	b := m.b270LiveLocked(s)
+	b := m.l608FreshLocked(s, m.b270LiveLocked(s), nowc) // HS2_L608_FRESHTO (mconn_l608_freshto.go)
 	if b == nil {
 		return
 	}
-	n := m.b270ResendLocked(s, b, was, now)
+	rep := was
+	if was && s.b270To != b && l608FreshTo.Load() {
+		rep = false // l608: b never got what the earlier target was given
+		l608FStat.again.Add(1)
+	}
+	s.b270To = b
+	n := m.b270ResendLocked(s, b, rep, now)
 	if n == 0 {
 		return
 	}
@@ -204,13 +210,16 @@ func b270SeqChunks(s *msub, now time.Time) []*mchunk {
 	return cs
 }
 
+// b270TargetOK: x may carry s's chunks.
+func b270TargetOK(x, s *msub) bool {
+	return x != nil && x != s && !x.dc.isDark && !x.dc.txDark && !x.dead && !x.retired &&
+		!x.closeHS && !x.closeAfter && !x.gated && !x.rrAband
+}
+
 // b270LiveLocked: the sub to resend s's chunks on: the primary when it is
 // live, else the live sub with the least queued (nil: none).
 func (m *mConn) b270LiveLocked(s *msub) *msub {
-	ok := func(x *msub) bool {
-		return x != nil && x != s && !x.dc.isDark && !x.dc.txDark && !x.dead && !x.retired &&
-			!x.closeHS && !x.closeAfter && !x.gated && !x.rrAband
-	}
+	ok := func(x *msub) bool { return b270TargetOK(x, s) }
 	if p := m.primary.Load(); ok(p) {
 		return p
 	}

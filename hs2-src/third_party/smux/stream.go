@@ -98,6 +98,9 @@ type Stream struct {
 	lastRead atomic.Int64
 	evicted  atomic.Bool
 
+	slow     slowState   // hs2 l609 (slowwin_l609.go)
+	updAgain atomic.Bool // hs2 l609 (updkeep_l609.go)
+
 	// hs2 dl76 (trace.go): nil unless Trace
 	tr *streamTrace
 
@@ -313,6 +316,20 @@ func (s *Stream) writeTov2(w io.Writer) (n int64, err error) {
 // side's UPD rule; consumed 0: no UPD now. l496: with SetUpdTime a UPD also
 // goes when the interval passed since the last one (updtime.go).
 func (s *Stream) consumedLocked(n uint32) (consumed, window, seq uint32) {
+	if n == 0 { // hs2 l609: an empty read sends no UPD, so it must not count one (incr would start over)
+		return
+	}
+	if s.aw != nil {
+		s.slow.unread -= int(n)
+	}
+	if s.slow.win.Load() != 0 { // hs2 l609
+		var now int64
+		due := s.updTimeDue(&now)
+		if consumed, window, seq = s.slowConsumed(due); consumed > 0 {
+			s.updTimeMark(now, due)
+		}
+		return
+	}
 	if s.aw != nil {
 		consumed, window, seq = s.awConsumed(n)
 	} else if s.incr >= uint32(s.sess.config.MaxStreamBuffer/2) || s.numRead == n {
@@ -341,6 +358,9 @@ func (s *Stream) consumedLocked(n uint32) (consumed, window, seq uint32) {
 	}
 	if consumed > 0 {
 		s.updTimeMark(0, false)
+		if s.aw != nil && SlowWin.Load() {
+			s.slowMark(nowNano()) // hs2 l609: the user's rate, once per UPD
+		}
 	}
 	return
 }
@@ -355,6 +375,14 @@ func (s *Stream) consumedLocked(n uint32) (consumed, window, seq uint32) {
 // read deadline, the stream's end or the session's, as the queueing itself
 // does.
 func (s *Stream) sendWindowUpdateSeq(consumed, window, seq uint32) error {
+	err := s.sendWindowUpdateOnce(consumed, window, seq)
+	if err == ErrTimeout && seq != 0 {
+		s.updKeep() // hs2 l609
+	}
+	return err
+}
+
+func (s *Stream) sendWindowUpdateOnce(consumed, window, seq uint32) error {
 	if seq == 0 {
 		return s.sendWindowUpdate(consumed, window)
 	}
@@ -409,6 +437,9 @@ func (s *Stream) sendWindowUpdate(consumed, window uint32) error {
 func (s *Stream) sendUPD(consumed, window uint32, deadline <-chan time.Time, queued func()) error {
 	if window == 0 {
 		window = uint32(s.sess.config.MaxStreamBuffer)
+	}
+	if w := s.slow.win.Load(); w != 0 && w < window {
+		window = w // hs2 l609: autowin's own UPDs (a shrink) keep the cap
 	}
 	frame := newFrame(byte(s.sess.config.Version), cmdUPD, s.id)
 	var hdr updHeader
@@ -815,6 +846,7 @@ func (s *Stream) pushBytes(buf []byte) (written int, err error) {
 	}
 	if s.aw != nil {
 		s.awPushed(uint32(len(buf)))
+		s.slowPushed(len(buf)) // hs2 l609
 	}
 	s.bufferLock.Unlock()
 	return
@@ -829,6 +861,7 @@ func (s *Stream) recycleTokens() (n int) {
 	}
 	s.buffers = nil
 	s.heads = nil
+	s.slow.unread = 0
 	s.bufferLock.Unlock()
 	return
 }

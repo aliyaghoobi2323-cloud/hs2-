@@ -86,6 +86,7 @@ type l597State struct {
 	l597Raw    chan struct{} // raw: خواننده و نویسنده منتظر نجات‌اند
 	l597At     atomic.Int64  // ctrlNow واپسین نگاه LONEDARK
 	l597Wr     atomic.Int64  // monoNano واپسین نوشتن raw (تنها ایران)
+	l608FinAt  int64         // ctrlNow نیمه‌بستن raw این سو (l608)
 	l597Join   bool          // ایران: RESCUE هرگز اتصال تازه نسازد (نقش ۱، نه ۴)
 }
 
@@ -469,12 +470,12 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	nowc, now := ctrlNow(), time.Now()
 	m.mu.Lock()
 	raw := m.rawW.Load()
-	if m.ended || m.closing || m.handshaking || m.peerFin || m.wclosed || len(m.subs) != 1 || m.mode != planeLight || m.stN > 0 ||
+	if m.ended || m.closing || m.handshaking || m.peerFin || m.wclosed && !(raw && l608HcOK()) || len(m.subs) != 1 || m.mode != planeLight || m.stN > 0 ||
 		time.Duration(nowc-at) > l597Until {
 		m.mu.Unlock()
 		return
 	}
-	s := m.subs[0]
+	s, fin := m.subs[0], m.l608FinAt
 	m.mu.Unlock() // نگاه به لینک قفل LinkManager را می‌گیرد
 	l597Stat.looks.Add(1)
 	if !l597Dark(s, nowc) {
@@ -488,9 +489,10 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })
 		return
 	}
+	hc := raw && fin != 0 && l608FinDark(s, nowc, fin) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
 	m.mu.Lock()
 	ok := !m.ended && !m.closing && !m.lightOpening && !m.stOpening && !m.handshaking && len(m.subs) == 1 && m.subs[0] == s &&
-		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now)) && l573Take(now)
+		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now) || m.wclosed && hc && m.l608EligibleLocked(now)) && l573Take(now)
 	if !ok {
 		m.mu.Unlock()
 		time.AfterFunc(l597Poll, func() { m.l597Look(at, off) })

@@ -18,6 +18,9 @@ func l595Setup(t *testing.T, on bool) map[*msub][2]bool {
 		l595DarkHook.Store(nil)
 		l595Hold.Store(false)
 	})
+	o5 := l604On.Load()
+	t.Cleanup(func() { l604On.Store(o5) })
+	l604On.Store(false) // l604 widens l595 to the exit; its own tests turn it on
 	l595On.Store(on)
 	mconnSubResend.Store(true)
 	keepStallOn.Store(true)

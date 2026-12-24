@@ -445,6 +445,7 @@ type msub struct {
 	gaveTo     *msub         // cs223: given up, its chunks were queued on gaveTo ...
 	gaveEnd    uint64        // ... up to this end offset
 	l595End    uint64        // l595: chunks up to this offset went to a live sub
+	l607Hold   time.Time     // l607: the next piece waits for the target link since
 	rsLo, rsHi uint64        // cs223: the range the last darkcall switch resent onto it
 	dcLeft     bool          // cs224: a darkcall switch left it and it has stayed dark since
 	dcB342No   bool          // b342: a fast-switch no-candidate episode counted (under m.mu)
@@ -455,6 +456,7 @@ type msub struct {
 	l480RxN    int           // l480 trace: chunks traced on this sub (l480RxTraceLocked)
 	l477End    uint64        // l477: end of what this episode's tails covered
 	l596End    uint64        // l596: end of what was resent early (mconn_l596_idledark.go)
+	b270To     *msub         // l608: the last txDark resend's target
 	b270Trig   bool          // b270: half dead at the last visit
 	wrLo, wrHi uint64        // b262: the newest contiguous DATA range its writer handed to its stream (mconn_b262.go)
 	// under m.r.mu (hs119, HS2_MCONN_STRIPE_KEEPSTALL): bytes this sub put
@@ -742,6 +744,7 @@ type mConn struct {
 	l493SlowW0  uint32
 	l493SlowT0  int64     // monoNano: the watch of l493SlowP began
 	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
+	l604State             // mconn_l604_dlkeep.go
 	l595NoTgt   time.Time // l595: every sub dark since
 	l595OpenAt  time.Time // l595: its last open
 	l595Reg     bool      // l595: watched by l595Loop (mconn_l595_upkeep.go)
@@ -2767,6 +2770,9 @@ func (m *mConn) tick(now time.Time) time.Duration {
 			at(d)
 		}
 		if d := m.l511TickLocked(live, now); d > 0 { // l511 HS2_L511_IDLEMOVE (l511_idlemove.go)
+			at(d)
+		}
+		if d := m.l604TickLocked(live, now); d > 0 { // l604 HS2_L604_DLKEEP (mconn_l604_dlkeep.go)
 			at(d)
 		}
 		if d := m.l493RxStallLocked(live, now); d > 0 { // l493 (mconn_l493_rxstall.go)

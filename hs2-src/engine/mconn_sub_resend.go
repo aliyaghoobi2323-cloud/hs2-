@@ -324,6 +324,9 @@ func (m *mConn) subKeepBoundAtLocked(now time.Time) {
 	lim := subKeepConnMax
 	if m.l595UpLocked() {
 		lim = l595ConnMax
+		if !m.iran {
+			lim = l604ConnMax
+		}
 	}
 	for m.keptBytes > lim {
 		var o *msub

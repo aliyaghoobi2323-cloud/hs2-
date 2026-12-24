@@ -57,6 +57,9 @@ func init() {
 		"L595UPKEEP": l595On.Load(), "L596IDLEDARK": l596On.Load(), "L599JOINWATCH": l599On.Load(),
 		"L598SECONDSW": l598On.Load(),
 		"L597LINKDEAD": l597Dead.Load(), "L597LONEDARK": l597Lone.Load(), "L597SESSERR": smux.SessEndErr.Load(), "L597HCWAIT": l597Hc.Load(),
+		"L606LATESUB": l606Late.Load(), "L606HEDGEFIN": l606HedgeFin.Load(),
+		"L607LEND": smux.LendMax.Load() > 0, "L609SLOWWIN": smux.SlowWin.Load(), "L609UPDKEEP": smux.UpdKeep.Load(), "L604DLKEEP": l604On.Load(),
+		"L608FRESHTO": l608FreshTo.Load(), "L608HCRESCUE": l608HcRescue.Load(),
 	}
 }
 
@@ -104,6 +107,7 @@ func init() {
 // l599, after rc15p19: HS2_L595_UPKEEP on (Iran), HS2_L596_IDLEDARK and
 // HS2_L599_JOINWATCH on (both sides). rc15p21: HS2_L597_LINKDEAD and
 // HS2_L597_SESSERR on (both sides), HS2_L597_LONEDARK on (Iran).
+// l608: HS2_L608_FRESHTO and HS2_L608_HCRESCUE stay off.
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -129,7 +133,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"HS2_L592_GOSIGNAL", "HS2_L592_CUTCHECK", "HS2_L592_SURPLUS", "HS2_L590_JOINWAIT", "HS2_L590_ONEIP",
 		"HS2_L591_STALLFAST", "HS2_L591_NEVERREAD",
 		"HS2_L595_UPKEEP", "HS2_L596_IDLEDARK", "HS2_L599_JOINWATCH", "HS2_L598_SECONDSW",
-		"HS2_L597_LINKDEAD", "HS2_L597_LONEDARK", "HS2_L597_SESSERR", "HS2_L597_HOLD_S", "HS2_L597_HCWAIT"} {
+		"HS2_L597_LINKDEAD", "HS2_L597_LONEDARK", "HS2_L597_SESSERR", "HS2_L597_HOLD_S", "HS2_L597_HCWAIT",
+		"HS2_L606_LATESUB", "HS2_L606_HEDGEFIN", "HS2_L608_FRESHTO", "HS2_L608_HCRESCUE",
+		"HS2_L607_LEND", "HS2_L607_LEND_MB", "HS2_L609_SLOWWIN", "HS2_L609_UPDKEEP", "HS2_L604_DLKEEP"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Skipf("%s set in the environment", k)
 		}
@@ -156,7 +162,9 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L592GOSIGNAL": true, "L592CUTCHECK": true, "L592SURPLUS": true, "L590JOINWAIT": true, "L590ONEIP": true,
 		"L591STALLFAST": true, "L591NEVERREAD": true,
 		"L595UPKEEP": true, "L596IDLEDARK": true, "L599JOINWATCH": true, "L598SECONDSW": true,
-		"L597LINKDEAD": true, "L597LONEDARK": true, "L597SESSERR": true, "L597HCWAIT": true}
+		"L597LINKDEAD": true, "L597LONEDARK": true, "L597SESSERR": true, "L597HCWAIT": true,
+		"L606LATESUB": true, "L606HEDGEFIN": true, "L608FRESHTO": false, "L608HCRESCUE": true,
+		"L607LEND": true, "L609SLOWWIN": true, "L609UPDKEEP": true, "L604DLKEEP": false}
 	for k, w := range want {
 		if rc15p1Snap[k] != w {
 			t.Errorf("%s default = %v, want %v", k, rc15p1Snap[k], w)

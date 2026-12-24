@@ -145,6 +145,9 @@ func (g *sessGuard) lookAt(now time.Time) (killed int, wedgedEmpty bool) {
 	if !g.w.inRead.Load() && calls-g.lastCalls < starveCalls {
 		g.parked++
 		g.parkedAt.Store(ctrlNow())
+	} else if s := g.sess.Load(); s != nil && s.LendHeld() {
+		g.parked++ // l609: it runs, but on a loan (HS2_L607_LEND) the other links need
+		l609LendParks.Add(1)
 	} else {
 		g.parked = 0
 	}

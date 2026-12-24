@@ -193,7 +193,7 @@ func (m *mConn) openHedge(avoid []any) {
 		m.kickMgr()
 		return
 	}
-	if m.ended || m.closing || m.mode != planeLight || m.wantBulk || m.peerFin || m.wclosed {
+	if m.ended || m.closing || m.mode != planeLight || m.wantBulk || m.peerFin || m.wclosed && !l606HedgeFin.Load() {
 		m.mu.Unlock()
 		sub.Close()
 		m.kickMgr()
@@ -201,6 +201,7 @@ func (m *mConn) openHedge(avoid []any) {
 	}
 	s := m.addSubLocked(sub, key, false) // replays the early buffer (earlyReplayLocked)
 	m.hedgeSub.Store(s)
+	m.l606FinLocked(s) // HS2_L606_HEDGEFIN (mconn_l606_latesub.go)
 	hedgeStat.opened.Add(1)
 	m.tr.ev("hedge: sub+ %d", s.idx)
 	m.sendCond.Broadcast()

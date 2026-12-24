@@ -113,6 +113,7 @@ type Session struct {
 
 	bucket       int32         // token bucket
 	bucketNotify chan struct{} // used for waiting for tokens
+	lent         atomic.Int64  // hs2 l607 (lend_l607.go), written by recvLoop only
 
 	streams    map[uint32]*Stream // all streams in this session
 	streamLock sync.Mutex         // locks streams
@@ -442,17 +443,27 @@ func (s *Session) returnTokens(n int) {
 func (s *Session) recvLoop() {
 	var hdr rawHeader
 	var updHdr updHeader
+	defer s.repay(true) // hs2 l607
 
 	for {
-		if atomic.LoadInt32(&s.bucket) <= 0 && !s.IsClosed() {
-			s.recvWaitSince.Store(nowNano())
+		if s.lent.Load() > 0 {
+			s.repay(false)
+		}
+		if atomic.LoadInt32(&s.bucket) <= 0 && !s.IsClosed() && !s.lend() {
+			t0 := nowNano()
+			recvWaits.Add(1)
+			s.recvWaitSince.Store(t0)
 			for atomic.LoadInt32(&s.bucket) <= 0 && !s.IsClosed() {
 				select {
 				case <-s.bucketNotify:
+					if atomic.LoadInt32(&s.bucket) <= 0 {
+						s.lend()
+					}
 				case <-s.die:
 					return
 				}
 			}
+			recvWaitNs.Add(nowNano() - t0)
 			s.recvWaitSince.Store(0)
 		}
 

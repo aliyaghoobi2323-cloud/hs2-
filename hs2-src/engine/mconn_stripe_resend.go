@@ -105,7 +105,7 @@ func (m *mConn) keepSentLocked(s *msub, now time.Time, cs ...*mchunk) {
 	} else if subOnly && added > 0 {
 		subKeptAdd(int64(added))
 	}
-	if added > 0 && m.stN > 0 && m.iran && l595On.Load() {
+	if added > 0 && m.stN > 0 && (m.iran || l604On.Load()) && l595On.Load() {
 		m.l595RegLocked() // an upload stripe: its visit may have ended while nothing was kept
 	}
 	if keepStallOn.Load() {

@@ -65,6 +65,7 @@ func (m *mConn) cs223DarkResendLocked(s *msub) {
 			}
 		}
 	}
+	b = m.l608FreshLocked(s, b, ctrlNow()) // HS2_L608_FRESHTO (mconn_l608_freshto.go)
 	if n := m.cs223GiveUpResendLocked(s, b); n > 0 {
 		cs223Stat.darkRes.Add(1)
 		m.dcLogf("%x cs223 dark resend iran=%v sub %d -> %d chunks %d", m.id, m.iran, s.idx, b.idx, n)
@@ -99,8 +100,10 @@ func (s *msub) noteUnprov(end uint64) {
 
 // cs223DeliveredFrom (under m.mu): every DATA chunk at or past the returned
 // offset that b does not hold any more was read by the peer (^0: none known).
+// l604: a large download sends one copy (dupOff) and b notes no miss: no claim
+// (lab B26/44684: the primary's kept chunks skipped, a hole for good).
 func (m *mConn) cs223DeliveredFrom(b *msub) uint64 {
-	if !cs223CallResend.Load() || !cs221Darkcall.Load() || m.missLost || !b.subGapT.IsZero() {
+	if !cs223CallResend.Load() || !cs221Darkcall.Load() || m.missLost || !b.subGapT.IsZero() || m.l604DownLocked() {
 		return ^uint64(0)
 	}
 	return max(b.missEnd, b.unprovEnd)

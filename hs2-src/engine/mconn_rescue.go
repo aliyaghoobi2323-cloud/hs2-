@@ -205,7 +205,7 @@ func (r *rescueRing) capB() int {
 	if r.u268 {
 		return ul268RawCap(r.uRate)
 	}
-	return rescueRingCap()
+	return max(rescueRingCap(), r.kWant) // l604: a raw download's in-flight at the exit (kWant 0: none)
 }
 
 // noteRate (records rings): the bytes of the last full second.
@@ -259,7 +259,7 @@ func (r *rescueRing) add(p []byte) {
 		if r.rec && len(r.buf) < rrRingCap {
 			size = min(size, rrRingCap) // the first rrRingCap from rrMemCap
 		}
-		if !r.rec && r.u268 && len(r.buf) < rescueRingCap() {
+		if !r.rec && (r.u268 || r.kWant > 0) && len(r.buf) < rescueRingCap() {
 			size = min(size, rescueRingCap()) // the first rescueRingCap from rescueMemCap
 		}
 		if !r.rec && r.u268 && len(r.buf) >= rescueRingCap() {
@@ -273,6 +273,12 @@ func (r *rescueRing) add(p []byte) {
 			} else {
 				size = len(r.buf)
 				r.uOver = true
+			}
+		} else if !r.rec && len(r.buf) >= rescueRingCap() {
+			if l543Take(size - len(r.buf)) { // l604: from HEAVYKEEP's budget
+				r.kB += size - len(r.buf)
+			} else {
+				size = len(r.buf)
 			}
 		} else if r.rec && len(r.buf) >= rrRingCap {
 			// cd152: growth past the old fixed cap comes from its own
@@ -362,7 +368,8 @@ func (r *rescueRing) release() {
 			l543Stat.mem.Add(-int64(r.kB))
 			rrStat.bigCall.Add(-int64(r.bigC))
 		} else {
-			rescueStat.mem.Add(-int64(len(r.buf) - r.ulBig))
+			rescueStat.mem.Add(-int64(len(r.buf) - r.ulBig - r.kB))
+			l543Stat.mem.Add(-int64(r.kB)) // l604
 			ul268Stat.mem.Add(-int64(r.ulBig))
 		}
 		rpPut(r.buf) // gc296
@@ -538,7 +545,7 @@ func rescueSweep(now time.Time) {
 			// sweeper had freed the ring because rawW is off after the switch)
 		case ended || !m.rawW.Load():
 			m.rescueForgetLocked()
-		case m.ring.buf != nil && monoNano(now)-m.ring.last.Load() > int64(rescueKeep):
+		case m.ring.buf != nil && monoNano(now)-m.ring.last.Load() > int64(m.l604RawHold()):
 			m.ring.release()
 		}
 		m.wmu.Unlock()
@@ -702,8 +709,14 @@ func rescueVisitRec(m *mConn, now time.Time, set, callSet map[any]bool) (started
 // rescueEligibleLocked (Iran, under mu): still pure raw, no other open or
 // handshake running, a ring with recent bytes.
 func (m *mConn) rescueEligibleLocked(now time.Time) bool {
+	return !m.wclosed && m.l608EligibleLocked(now) // hc183
+}
+
+// l608EligibleLocked: rescueEligibleLocked, half-closed on this side or not
+// (HS2_L608_HCRESCUE, only from l597Look: mconn_l608_hcrescue.go).
+func (m *mConn) l608EligibleLocked(now time.Time) bool {
 	if !rescueOn.Load() || !m.iran || !m.rscCap || m.rscPhase != 0 || m.raw1 == nil || m.ended || m.closing ||
-		!m.rawW.Load() || !m.rawR.Load() || m.handshaking || m.lightOpening || m.stOpening || m.wclosed || m.peerFin { // hc183
+		!m.rawW.Load() || !m.rawR.Load() || m.handshaking || m.lightOpening || m.stOpening || m.peerFin {
 		return false
 	}
 	last := m.ring.last.Load()
@@ -889,11 +902,14 @@ func (m *mConn) rescueStart() (gave bool) {
 		rescueStat.fresh.Add(1)
 	}
 	rtrace("%x iran RESCUE(%d,%d) fresh=%v raw1 %v join %v%s", m.id, bi, ri, fresh, linkName(m.rscOld.key), linkName(key), m.rtTagLocked())
-	ended := m.ended
+	ended, hc := m.ended, m.wclosed
 	m.tr.ev("rescue: RESCUE(%d,%d) on sub %d", bi, ri, s2.idx)
 	m.mu.Unlock()
 	m.rescueSwitched(ri)
 	rescueStat.started.Add(1)
+	if hc {
+		l608HStat.hc.Add(1)
+	}
 	if ended {
 		sub.Close()
 		return
@@ -926,7 +942,10 @@ func (m *mConn) onRescue(s *msub, bi, ri uint64) bool {
 		return m.rescueRepeatLocked(s) // rs169 (H1): Iran's retry of a RESCUE served here
 	}
 	ok := !m.iran && m.rscCap && m.rscPhase == 0 && m.raw1 != nil && s != m.raw1 &&
-		m.rawW.Load() && m.rawR.Load() && !m.handshaking && !m.upgraded && !m.ended
+		m.rawW.Load() && (m.rawR.Load() || m.peerFin && l608HcOK()) && !m.handshaking && !m.upgraded && !m.ended
+	if ok && m.peerFin {
+		l608HStat.served.Add(1) // l608: Iran half-closed; its request may be whole here, the answer is on the dark link
+	}
 	m.mu.Unlock()
 	if !ok {
 		rescueStat.failed.Add(1)
@@ -1020,6 +1039,7 @@ func (m *mConn) onRescueAck(s *msub, bk, rk uint64) bool {
 	}
 	pushResendLocked(s, rk, data)
 	m.rescueLateResendLocked(s, late, rk, data) // rs169
+	m.l608FinLocked(s, late)                    // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
 	m.rscPhase = 2
 	old := m.rscOld
 	m.rescueForgetLocked()
@@ -1062,6 +1082,7 @@ func (m *mConn) onRescueNak(s *msub, bk, rk uint64) bool {
 	}
 	pushResendLocked(s, rk, data)
 	m.rescueLateResendLocked(s, late, rk, data) // rs169
+	m.l608FinLocked(s, late)                    // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
 	m.rscPhase = 2
 	m.rescueForgetLocked()
 	got := uint64(m.rawRecvd.Load())

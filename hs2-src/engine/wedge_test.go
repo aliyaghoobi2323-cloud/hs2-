@@ -164,6 +164,7 @@ func ended(u *wUser) bool {
 // the other side's TCP would kill the link). The guard must close exactly the
 // stuck ones, and the healthy user must keep receiving on the same link.
 func TestWedgeGuardReleasesStuckReaders(t *testing.T) {
+	l609Keys(t, 0, false) // the link really stops (with a loan or small windows it runs: TestL609Guard…)
 	r := newWedgeRig(t, true)
 	var stuck []*wUser
 	for i := 0; i < 5; i++ {
@@ -226,6 +227,7 @@ func TestWedgeGuardSparesLonePausedReader(t *testing.T) {
 // This runs the production guard loop on its own 2 s tick: the slow reader's
 // pace is real time.
 func TestWedgeGuardTricklingReaderDoesNotHideStall(t *testing.T) {
+	l609Keys(t, 0, false) // the link really stops (with a loan or small windows it runs: TestL609Guard…)
 	if testing.Short() {
 		t.Skip("real-time guard ticks")
 	}

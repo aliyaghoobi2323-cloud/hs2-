@@ -47,18 +47,19 @@ func l502TombKeep() bool { return l502TombOn.Load() || l502TombCount.Load() }
 
 // l502Tombs: one shard's tombstones (under the shard's lock).
 type l502Tombs struct {
-	cur, old map[uint64]bool // false: the conn ended without a byte either way (l577)
-	at       time.Time       // cur's start
+	cur, old        map[uint64]bool  // false: the conn ended without a byte either way (l577)
+	at              time.Time        // cur's start
+	clean, oldClean map[uint64]int64 // l606: when ids that answered closed cleanly (same generations)
 }
 
 func (tb *l502Tombs) rotate(now time.Time) {
 	if tb.cur == nil || now.Sub(tb.at) >= l502TombFor {
 		if tb.cur != nil && now.Sub(tb.at) < 2*l502TombFor {
-			tb.old = tb.cur
+			tb.old, tb.oldClean = tb.cur, tb.clean
 		} else {
-			tb.old = nil
+			tb.old, tb.oldClean = nil, nil
 		}
-		tb.cur, tb.at = map[uint64]bool{}, now
+		tb.cur, tb.clean, tb.at = map[uint64]bool{}, map[uint64]int64{}, now
 	}
 }
 
@@ -113,6 +114,18 @@ func l502TombRefuse(tbl *mconnTable, id uint64, role byte, w interface {
 	rtrace("%x exit l502 tomb: late sub role %d for an ended conn", id, role)
 	if !l502TombOn.Load() {
 		return false
+	}
+	if role == mconnRoleFirst || role == mconnRoleHedge { // HS2_L606_LATESUB (mconn_l606_latesub.go)
+		switch tbl.l606Look(id, l606QuietFor) {
+		case l606Again:
+			l606Stat.again.Add(1)
+			return false
+		case l606Quiet:
+			l606Stat.quiet.Add(1)
+			l502TombStat.refused.Add(1)
+			w.Close()
+			return true
+		}
 	}
 	l502TombStat.refused.Add(1)
 	w.SetWriteDeadline(time.Now().Add(kindTimeout))

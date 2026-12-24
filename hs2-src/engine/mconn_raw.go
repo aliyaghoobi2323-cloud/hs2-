@@ -181,6 +181,7 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 	m.ul257WriteEnd(t0)
 	m.rawSent.Add(int64(n))
 	if m.ring.on && n > 0 {
+		m.l604RawKeep(n)
 		m.ring.add(p[:n]) // HS2_MCONN_RESCUE (mconn_rescue.go)
 	}
 	if m.h6s != nil && n > 0 {
@@ -490,6 +491,17 @@ func (m *mConn) rawTick() {
 	if rescue, wait := m.l597TickLocked(now); rescue { // HS2_L597_LONEDARK (mconn_l597_lone.go)
 		m.lightOpening = true
 		m.tr.ev("l597: link silent with bytes pending: RESCUE, no upgrade")
+		m.mu.Unlock()
+		m.l597TickRun()
+		return
+	} else if wait {
+		m.rawTimer.Reset(l573Poll)
+		m.mu.Unlock()
+		return
+	}
+	if rescue, wait := m.l604RawTickLocked(now); rescue { // HS2_L604_DLKEEP (mconn_l604_dlkeep.go)
+		m.lightOpening = true
+		m.tr.ev("l604: raw download's link dark: RESCUE, no upgrade")
 		m.mu.Unlock()
 		m.l597TickRun()
 		return

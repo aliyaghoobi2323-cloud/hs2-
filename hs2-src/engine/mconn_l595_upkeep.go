@@ -104,7 +104,8 @@ func l595LogPart() string {
 
 // l595UpLocked: m is an upload this key keeps.
 func (m *mConn) l595UpLocked() bool {
-	return l595On.Load() && m.iran && m.lite && m.stN == 0 && m.mode == planeLight && m.sendOff > l595From && m.callLikeAt.IsZero()
+	return l595On.Load() && m.iran && m.lite && m.stN == 0 && m.mode == planeLight && m.sendOff > l595From && m.callLikeAt.IsZero() ||
+		m.l604DownLocked() // l604: a large download at the exit
 }
 
 // l595RegLocked (keepSentLocked, m keeps chunks as an upload).
@@ -181,7 +182,7 @@ func (m *mConn) l595VisitLocked(now time.Time, nowc int64) bool {
 		}
 		return false
 	}
-	if m.handshaking || !m.l595UpLocked() && !(m.iran && m.stN > 0) {
+	if m.handshaking || !m.l595UpLocked() && !((m.iran || l604On.Load()) && m.stN > 0) {
 		return true
 	}
 	live := 0
@@ -297,6 +298,13 @@ func (m *mConn) l595ResendLocked(s, to *msub, now time.Time) (n, bytes int) {
 		}
 	}
 	cs := fx212SkipHeld(all[:k], to)
+	if cut := m.l607CutLocked(s, to, cs, now); len(cut) < len(cs) { // l607: a piece now, the rest at later visits
+		if cs = cut; len(cs) == 0 {
+			return 0, 0
+		}
+		l := cs[len(cs)-1]
+		end = max(s.l595End, l.off+uint64(l.n))
+	}
 	s.l595End = end
 	if len(cs) == 0 {
 		return 0, 0

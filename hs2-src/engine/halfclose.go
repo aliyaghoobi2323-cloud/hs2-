@@ -245,6 +245,7 @@ func (m *mConn) rawCloseWrite() (done bool, err error) {
 	}
 	m.wclosed = true
 	m.sendOff = uint64(m.rawSent.Load())
+	m.l608HcLocked()
 	m.mu.Unlock()
 	m.tr.ev("raw: half-close at %d", m.rawSent.Load())
 	if ct, ok := m.raw1.rw.(closeWriteTimeouter); ok {
@@ -252,7 +253,12 @@ func (m *mConn) rawCloseWrite() (done bool, err error) {
 		// not wait for the session's death; past rawFinTimeout CloseWrite
 		// fails and the relay takes the full close (the stream then counts
 		// as abandoned: smux CloseWriteTimeout)
-		return true, ct.CloseWriteTimeout(rawFinTimeout)
+		err := ct.CloseWriteTimeout(rawFinTimeout)
+		if err != nil && l608HcOK() && m.rscCut.Load() {
+			l608HStat.cutFin.Add(1) // a RESCUE waits for wmu: the FIN goes as a record
+			err = nil
+		}
+		return true, err
 	}
 	return true, cw.CloseWrite()
 }

@@ -141,6 +141,7 @@ type linkMeter struct {
 	l488Rec atomic.Int64
 	l488Tcp *net.TCPConn
 	stalls  atomic.Uint64 // write errors / timeouts
+	l607    l607Bucket    // l607: resend bytes put on this link in the window
 	// users: user connections riding this link on the exit; the LB
 	// rebalance retires only a link with none (lb_auto.go, lbRetirable).
 	users atomic.Int32

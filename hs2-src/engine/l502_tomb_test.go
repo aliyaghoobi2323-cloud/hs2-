@@ -22,7 +22,7 @@ func TestL502Tomb(t *testing.T) {
 	oOn, oCnt, oFor := l502TombOn.Load(), l502TombCount.Load(), l502TombFor
 	t.Cleanup(func() { l502TombOn.Store(oOn); l502TombCount.Store(oCnt); l502TombFor = oFor })
 	tbl := newMConnTable()
-	mc := &mConn{}
+	mc := &mConn{sendOff: 1} // it carried bytes (l606: one that did not refuses nothing)
 
 	// key off: nothing kept
 	l502TombOn.Store(false)

@@ -774,6 +774,7 @@ func (s *Stream) awRelease() {
 	a := s.aw
 	d := a.extra
 	a.extra, a.win, a.closed = 0, a.base, true
+	s.slowLift() // hs2 l609
 	a.grown.Store(false)
 	s.bufferLock.Unlock()
 	if d > 0 {
