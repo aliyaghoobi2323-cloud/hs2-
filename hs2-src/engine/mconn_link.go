@@ -566,7 +566,23 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 			}
 			continue
 		}
-		tries++ // a link can die between the pick and the open: try another
+		tries++                                 // a link can die between the pick and the open: try another
+		if !e.first && l627FirstOK(p, l, raw) { // HS2_L627_FIRSTWAIT (mconn_l627_iran.go)
+			st, nl, nrel := e.l576Open(p, avoid, l, rel, func(Link) byte { return mconnRoleFirst })
+			if st == nil {
+				why = b449gStream
+				e.failed = append(e.failed, l)
+				continue
+			}
+			e.l508HFFirst(nl)
+			e.first = true
+			e.zduPinTo(nl)
+			s := e.l576Sub(p, st, nl, nrel)
+			mconnPlaneGauge(p).Add(1)
+			e.subs = append(e.subs, s)
+			e.opened++
+			return s, nl, nil
+		}
 		st, err := l.OpenStream()
 		why = b449gStream
 		if err == nil {
@@ -1032,6 +1048,7 @@ func (t *mconnTable) remove(id uint64, mc *mConn) {
 	used := mc.l577Used()   // HS2_L577_TOMBRECHECK (mconn_l577_tombrecheck.go)
 	clean := mc.l606Clean() // HS2_L606_LATESUB (mconn_l606_latesub.go)
 	t.l620Put(mc)           // HS2_L620_KEEPANS (mconn_l620_keepans.go)
+	t.l627Put(mc, clean)    // HS2_L627_KEEPREC (mconn_l627_keeprec.go)
 	sh := t.shard(id)
 	sh.mu.Lock()
 	if s := sh.m[id]; s != nil && s.mc == mc {
@@ -1115,6 +1132,9 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			attachExitSub(st, mc, mconnRoleJoin, cfg.traffic, mtr)
 			return
 		}
+	}
+	if l627Late(st, tbl, id, port, role, cfg.traffic, mtr) { // HS2_L627_KEEPREC (mconn_l627_keeprec.go)
+		return
 	}
 	if role == mconnRoleRescueJoin { // er94 (mconn_rescue.go)
 		if !rescueOn.Load() {

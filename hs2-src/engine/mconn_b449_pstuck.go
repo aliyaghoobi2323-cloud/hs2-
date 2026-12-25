@@ -304,12 +304,15 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 	if ed > 0 && (d == 0 || ed < d) {
 		d = ed
 	}
+	if d == 0 {
+		d = m.l627LookLocked(live, now) // HS2_L627_HCLOOK (mconn_l627_iran.go)
+	}
 	return d
 }
 
 func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Duration {
 	if !b449On.Load() || !b449DarkOn.Load() || !m.iran || !m.lite || m.mode != planeLight || m.ended || m.closing ||
-		m.handshaking || m.peerFin || len(live) == 0 {
+		m.handshaking || m.peerFin && !m.l627GapLocked() || len(live) == 0 {
 		return 0
 	}
 	l574 := l574Part(1) && m.l574CallLocked(now) // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)

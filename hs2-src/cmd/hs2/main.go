@@ -275,6 +275,7 @@ func main() {
 		fmt.Printf("private: %s\npublic:  %s\n", hex.EncodeToString(k.Private), hex.EncodeToString(k.Public))
 	case "run":
 		startPprof()
+		startPprofWatch()
 		runCmd(os.Args[2:])
 	case "check":
 		checkCmd(os.Args[2:])

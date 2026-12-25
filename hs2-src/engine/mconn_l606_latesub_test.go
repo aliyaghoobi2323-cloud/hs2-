@@ -12,8 +12,9 @@ import (
 
 func l606Keys(t *testing.T, on bool) {
 	l577Keys(t, true)
-	a, b := l606Late.Load(), l606HedgeFin.Load()
-	t.Cleanup(func() { l606Late.Store(a); l606HedgeFin.Store(b) })
+	a, b, k := l606Late.Load(), l606HedgeFin.Load(), l627Rec.Load()
+	t.Cleanup(func() { l606Late.Store(a); l606HedgeFin.Store(b); l627Rec.Store(k) })
+	l627Rec.Store(false) // با l627 زیراتصال دیررس پاسخ می‌گیرد، نه بستن بی‌صدا
 	l606Late.Store(on)
 	l606HedgeFin.Store(on)
 }

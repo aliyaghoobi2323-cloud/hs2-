@@ -143,7 +143,7 @@ func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try 
 				return
 			}
 			if _, err = st.Write(mconnHeader(e.port, e.id, role)); err == nil {
-				if cs, ok := st.(*countedStream); ok && p == planeLight {
+				if cs, ok := st.(*countedStream); ok && p == planeLight && role != mconnRoleFirst {
 					cs.markCopy()
 				}
 			} else {
@@ -276,6 +276,10 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 	l, rel, ok = e.lm.pickPlaneCall(p, l480WithLiveAlways(av))
 	if !ok && l590Join.Load() { // a wish ("off that IP, unmarked, or none") is no reason to stay on a silent link
 		l, rel, ok = e.lm.pickPlaneCall(p, l480WithLiveAlways(l590NoWish(av)))
+	}
+	if ok && !e.first && !l627MConnOK(l) { // l627: the first sub needs an exit that reads kindMConn
+		rel()
+		ok = false
 	}
 	if !ok {
 		return nil, nil, false, false

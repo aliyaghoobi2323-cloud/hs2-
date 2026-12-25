@@ -79,19 +79,40 @@ func startPprof() {
 		runtime.SetBlockProfileRate(n * 1000)
 	}
 	log.Printf("pprof: serving profiles on %s/debug/pprof/ (HS2_PPROF)", pprofWhere(ln))
+	var h http.Handler = pprofMux()
 	if u, ok := ln.(*renamedUnix); ok {
 		pprofSock.Store(&u.path)
+		h = noFullStacks(h) // l630: the production form
 	}
-	go http.Serve(ln, pprofMux())
+	go http.Serve(ln, h)
+}
+
+// noFullStacks (l630) refuses goroutine?debug=2 (and above): it prints every
+// stack with the world stopped, 1.9 s with a production server's goroutines.
+// debug=0 and 1 stop it only for a moment.
+func noFullStacks(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "goroutine") {
+			if n, _ := strconv.Atoi(r.FormValue("debug")); n >= 2 { // as net/http/pprof reads it
+				http.Error(w, "goroutine?debug=2 stops the whole process and is refused here; use debug=1", http.StatusForbidden)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // pprofSock is the unix socket this process serves profiles on (nil: none).
 var pprofSock atomic.Pointer[string]
 
+// pprofStopped: removePprofSock ran, so no socket is to be opened any more.
+var pprofStopped atomic.Bool
+
 // removePprofSock (l618): os.Exit skips Close, so a stopped process, or the
 // old one of a ZDU hand-off at its drain's end, left its socket file behind
 // until the next start swept it. Called at the stop signal and at the drain's end.
 func removePprofSock() {
+	pprofStopped.Store(true)
 	if p := pprofSock.Swap(nil); p != nil {
 		os.Remove(*p)
 	}

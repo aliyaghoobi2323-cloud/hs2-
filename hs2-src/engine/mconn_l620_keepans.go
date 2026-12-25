@@ -63,7 +63,7 @@ func l620CapFrom(v string, total func() int64) int64 {
 func l620LogPart() string {
 	s := &l620Stat
 	return fmt.Sprintf(" · l620 keepans %v kept %d served %d ghosts %d proven %d expired %d evicted %d big %d idle %d mem %d KB peak %d KB", l620Keep.Load(),
-		s.kept.Load(), s.repeat.Load(), s.served.Load(), s.proven.Load(), s.expired.Load(), s.evict.Load(), s.big.Load(), s.idle.Load(), s.mem.Load()>>10, s.peak.Load()>>10) + l620SoftLogPart()
+		s.kept.Load(), s.repeat.Load(), s.served.Load(), s.proven.Load(), s.expired.Load(), s.evict.Load(), s.big.Load(), s.idle.Load(), s.mem.Load()>>10, s.peak.Load()>>10) + l620SoftLogPart() + l627LogPart()
 }
 
 // l620Ans: پاسخ کامل [0, len(data)) و بایت‌های درخواستی که خارج گرفته بود (rk، تا FIN).
@@ -75,6 +75,8 @@ type l620Ans struct {
 	tc    *net.TCPConn // لینک raw؛ nil: ناشناخته
 	acked uint64       // ACK لازم برای سند رسیدن
 	gone  bool
+	rec   bool  // l627: اتصال records، بی جانشین (mconn_l627_keeprec.go)
+	sub   *msub // l627: زیراتصال حامل، تا نوشتن همهٔ پاسخ و گرفتن نشان سند
 }
 
 func (a *l620Ans) cost() int64 { return int64(len(a.data)) + l620Over }
@@ -88,6 +90,7 @@ type l620Store struct {
 	// آزمون‌ها؛ صفر: l620Min، l620For و subTCPAck
 	min, life time.Duration
 	ack       func(*net.TCPConn) (linkAck, bool)
+	mark      func(*msub) (*net.TCPConn, uint64) // l627SubMark
 }
 
 func (st *l620Store) times() (keep, life time.Duration) {
@@ -123,8 +126,14 @@ func (m *mConn) l620TakeAns() {
 	if !ok {
 		return
 	}
-	a := &l620Ans{id: m.id, at: time.Now(), data: data, rk: uint64(m.rawRecvd.Load()), tc: subTCP(m.raw1)}
-	if a.tc != nil {
+	a := &l620Ans{id: m.id, at: time.Now(), data: data, rk: uint64(m.rawRecvd.Load())}
+	a.l620Mark(m.raw1)
+	m.l620Kept = a
+}
+
+// l620Mark: سند ACK لازم روی لینک s، در لحظهٔ پایان.
+func (a *l620Ans) l620Mark(s *msub) {
+	if a.tc = subTCP(s); a.tc != nil {
 		if la, ok := subTCPAck(a.tc); ok {
 			// بایت‌های در راه، و سقفی برای آنچه هسته هنوز نفرستاده
 			a.acked = la.acked + uint64(la.unacked)*1500 + 1<<20
@@ -132,7 +141,6 @@ func (m *mConn) l620TakeAns() {
 			a.tc = nil
 		}
 	}
-	m.l620Kept = a
 }
 
 // l620Put (mconnTable.remove، پیش از رفتن m از جدول).
@@ -142,7 +150,11 @@ func (t *mconnTable) l620Put(mc *mConn) {
 		return
 	}
 	mc.l620Kept = nil
-	st := &t.l620
+	l620Stat.kept.Add(1)
+	t.l620.put(a)
+}
+
+func (st *l620Store) put(a *l620Ans) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.m == nil {
@@ -154,7 +166,6 @@ func (t *mconnTable) l620Put(mc *mConn) {
 	st.m[a.id] = a
 	st.q = append(st.q, a)
 	st.mem += a.cost()
-	l620Stat.kept.Add(1)
 	l620Stat.mem.Add(a.cost())
 	for lim := l620CapV.Load(); st.mem > lim && len(st.q) > 0; st.q = st.q[1:] {
 		if !st.q[0].gone {
@@ -181,7 +192,7 @@ func (st *l620Store) dropLocked(a *l620Ans) {
 	}
 	st.mem -= a.cost()
 	l620Stat.mem.Add(-a.cost())
-	a.data, a.tc = nil, nil
+	a.data, a.tc, a.sub = nil, nil, nil
 }
 
 // l620LogAt: خط شمارنده‌ها در خارج، هر ۳۰ ثانیه تا انبار کار می‌کند (خط darkcall در خارج آرام چاپ نمی‌شود).
@@ -199,15 +210,22 @@ func (st *l620Store) run() {
 		look = subTCPAck
 	}
 	st.mu.Lock()
+	var late []*l620Ans // l627: هنوز بی نشان
 	for _, a := range st.q {
 		if now.Sub(a.at) < keep {
 			break
+		}
+		if a.sub != nil {
+			late = append(late, a)
 		}
 		if !a.gone && a.tc != nil {
 			acks[a.tc] = linkAck{}
 		}
 	}
 	st.mu.Unlock()
+	for _, a := range late {
+		st.l627Mark(a)
+	}
 	for tc := range acks {
 		if la, ok := look(tc); ok {
 			acks[tc] = la
@@ -227,7 +245,7 @@ func (st *l620Store) run() {
 			st.dropLocked(a)
 			continue
 		} else if age >= keep && a.tc != nil {
-			if la, ok := acks[a.tc]; ok && (la.unacked == 0 || la.acked >= a.acked) {
+			if la, ok := acks[a.tc]; ok && (la.unacked == 0 && !(a.rec && l627Ack.Load()) || la.acked >= a.acked) {
 				l620Stat.proven.Add(1)
 				st.dropLocked(a)
 				continue
@@ -246,10 +264,21 @@ func (st *l620Store) get(id uint64) (data []byte, rk uint64, ok bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	a := st.m[id]
-	if _, life := st.times(); a == nil || time.Since(a.at) >= life {
+	if _, life := st.times(); a == nil || a.rec || time.Since(a.at) >= life {
 		return nil, 0, false
 	}
 	return a.data, a.rk, true
+}
+
+// getRec: پاسخ اتصال records (l627)، یا nil.
+func (st *l620Store) getRec(id uint64) (*l620Ans, []byte) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	a := st.m[id]
+	if _, life := st.times(); a == nil || !a.rec || time.Since(a.at) >= life {
+		return nil, nil
+	}
+	return a, a.data
 }
 
 // l620Ghost (serveMConnSub، پیوستن): جانشین id، اگر پاسخش هست و اتصال زنده‌ای نیست.

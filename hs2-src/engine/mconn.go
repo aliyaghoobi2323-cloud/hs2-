@@ -1033,6 +1033,7 @@ func (m *mConn) attachWith(sub mSub, role byte, onClose func()) {
 	s := m.addSubLocked(sub, nil, false)
 	s.onClose = onClose
 	m.l597JoinLocked(s) // l597 HS2_L597_LINKDEAD
+	m.l627FinLocked(s)  // HS2_L627_LATEFIN (mconn_l627_keeprec.go)
 	m.sendCond.Broadcast()
 	m.mu.Unlock()
 	m.startSub(s)
@@ -1185,6 +1186,9 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		}
 		if err == nil && m.rscCap {
 			m.rrKeepLocked(p[:n]) // er97 (mconn_rescue_rec.go)
+		}
+		if err == nil && !m.iran {
+			m.l627KeepLocked(p[:n]) // HS2_L627_KEEPREC (mconn_l627_keeprec.go)
 		}
 		if err == nil && m.iran && l597Lone.Load() {
 			m.l597SentLocked(c.off) // l597 HS2_L597_LONEDARK
@@ -1622,6 +1626,7 @@ func (m *mConn) CloseWrite() error {
 		return m.writeErrLocked()
 	}
 	m.finLocked()
+	m.l627EOF = true // l627: the owner's own end, not Close's
 	return nil
 }
 

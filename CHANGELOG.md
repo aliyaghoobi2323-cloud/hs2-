@@ -22,6 +22,19 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p25 — GitHub release 2026-12-25: rel69r-rc15p24 + small requests keep their answer through a path cut, live heap profile (l627, l630)
+
+Source = branch l634 (code `7ea40158`), since rel69r-rc15p24 `f311d48d`. No wire change; the installer and the hand-off scripts are
+unchanged. `=0` on a key turns it off.
+
+- **on** `HS2_L627_KEEPREC`, `HS2_L627_ACKPROOF` (Kharej): the answer of a small half-closed request stays for a sub that arrives late,
+  and is sent again only when Iran is not known to have it. The target is never opened again.
+- **on** `HS2_L630_PPROFMARK`: a marker file opens the profiling socket of the running process for 15 minutes at most.
+  `goroutine?debug=2` is refused on it.
+- off: `HS2_L627_LATEFIN`, `HS2_L627_HCLOOK`, `HS2_L627_FIRSTWAIT`.
+- Lab against rc15p24, seven of eight addresses cut, 8 blocks: requests without an answer 391 and 383 -> 262. See
+  `RELEASE-rel69r15p25.md` for the limits.
+
 ## rel69r-rc15p24 — GitHub release 2026-12-25: rel69r-rc15p23 + a cut upload is no longer seen as finished (l618, l619, l623)
 
 Source = branch l624 (code `f311d48d`), since rel69r-rc15p23 `66d53b54`. No wire change. The installer adds an `ExecStop=` line to
