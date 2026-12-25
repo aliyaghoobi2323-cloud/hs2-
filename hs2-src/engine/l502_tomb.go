@@ -53,7 +53,7 @@ type l502Tombs struct {
 }
 
 func (tb *l502Tombs) rotate(now time.Time) {
-	if tb.cur == nil || now.Sub(tb.at) >= l502TombFor {
+	if tb.cur == nil || now.Sub(tb.at) >= l502TombFor || tb.l642Full(now) {
 		if tb.cur != nil && now.Sub(tb.at) < 2*l502TombFor {
 			tb.old, tb.oldClean = tb.cur, tb.clean
 		} else {

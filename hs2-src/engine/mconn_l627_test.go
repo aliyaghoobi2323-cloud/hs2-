@@ -33,17 +33,27 @@ func TestL627LateSubGetsAnswer(t *testing.T) {
 				live := l627Stat.live.Load()
 				cs, tbl, got := l577Exit(t)
 				id := uint64(6270 + i)
-				if s, err := l577Ask(cs, id, mconnRoleFirst); s != "re:request" || err != nil {
-					t.Fatal(s, err)
+				want := int32(0)
+				for try := 0; ; try++ {
+					want++
+					if s, err := l577Ask(cs, id, mconnRoleFirst); s != "re:request" || err != nil {
+						t.Fatal(s, err)
+					}
+					l606Empty(t, tbl)
+					// l637: زیر فشار گاهی ایران، که همهٔ پاسخ را گرفته، پیش از Close خارج می‌بندد؛ آن
+					// پایان «تمیز» نیست و نگه داشته نمی‌شود. شناسهٔ دیگر
+					if a, _ := tbl.l620.getRec(id); a != nil || !on || try == 20 {
+						break
+					}
+					id += 100
 				}
-				l606Empty(t, tbl)
 				for range 2 { // زیراتصال دوم هم، اگر نخستین در قطع گم شد
 					s, err := l577Ask(cs, id, role)
 					if ok := s == "re:request" && err == nil; ok != on {
 						t.Fatalf("کلید %v: %q %v", on, s, err)
 					}
 				}
-				if got.Load() != 1 {
+				if got.Load() != want {
 					t.Fatalf("مقصد %d درخواست دید", got.Load())
 				}
 				if v := l627Stat.live.Load(); v != live {
@@ -280,6 +290,7 @@ func l627Kept(t *testing.T, st *l620Store, id uint64, wrote bool, ack func(*net.
 	st.mark = func(*msub) (*net.TCPConn, uint64) { return tc, 1000 }
 	st.min, st.life, st.ack = time.Minute, time.Hour, ack
 	s := &msub{m: newMConnExit(id)}
+	t.Cleanup(s.m.abort) // l637: حلقهٔ manage باز می‌ماند و waitConnLoops هر آزمون بعدی را تا سقفش نگه می‌داشت
 	if wrote {
 		s.wrHi = 5
 	}

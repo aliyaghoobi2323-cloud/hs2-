@@ -299,6 +299,7 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 	if b449On.Load() && b449DarkOn.Load() {
 		ed = m.l502EarlyLocked(live, now) // HS2_L502_EARLY (l502_early.go)
 	}
+	opening := m.lightOpening
 	d := m.b449DarkOpenInnerLocked(live, now)
 	m.l613TraceOpenLocked(live, now, d)
 	if ed > 0 && (d == 0 || ed < d) {
@@ -307,7 +308,7 @@ func (m *mConn) b449DarkOpenLocked(live []*msub, now time.Time) time.Duration {
 	if d == 0 {
 		d = m.l627LookLocked(live, now) // HS2_L627_HCLOOK (mconn_l627_iran.go)
 	}
-	return d
+	return m.l637WakeLocked(live, now, d, m.lightOpening && !opening) // HS2_L637_HCWAKE (mconn_l637_hcwake.go)
 }
 
 func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Duration {

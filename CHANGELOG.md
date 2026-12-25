@@ -22,6 +22,17 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p26 — GitHub release 2026-12-25: rel69r-rc15p25 + a late request no longer reaches the target twice (l641, l642, l652)
+
+Source = branch l656 (code `94fb32b7`), since rel69r-rc15p25 `7ea40158`. No wire change; the installer and the hand-off scripts are
+unchanged.
+
+- **on** `HS2_L641_TOMBLONG` (Kharej, `=0` off): the id of a finished connection is remembered for 170 s (was 30 s), at most 2^20 ids
+  per generation, about 150 MB in the worst case.
+- off: `HS2_L637_HCWAKE`, `HS2_L641_FIRSTJOIN`.
+- Lab against rc15p25, the way out squeezed to 300 kbit/s for 52 s, 3 pairs: requests that reached the target twice 114 -> 0. See
+  `RELEASE-rel69r15p26.md` for the limits.
+
 ## rel69r-rc15p25 — GitHub release 2026-12-25: rel69r-rc15p24 + small requests keep their answer through a path cut, live heap profile (l627, l630)
 
 Source = branch l634 (code `7ea40158`), since rel69r-rc15p24 `f311d48d`. No wire change; the installer and the hand-off scripts are

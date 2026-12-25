@@ -406,6 +406,7 @@ type rescueState struct {
 	rrState                  // er97: records-mode rescue (mconn_rescue_rec.go)
 	rstState                 // rr155: unclean sub death (mconn_rescue_rst.go)
 	l627State                // l627 (mconn_l627_keeprec.go)
+	l637State                // l637 (mconn_l637_hcwake.go)
 	l620State                // l620 (mconn_l620_softhc.go, mconn_l620_keepans.go)
 	l580State                // l580: a raw call watched by its own link (mconn_l580_callsoon.go)
 }

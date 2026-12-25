@@ -126,6 +126,7 @@ func (m *mConn) l511TickLocked(live []*msub, now time.Time) time.Duration {
 func (m *mConn) l511Open(avoid []any) {
 	m.mu.Lock()
 	n0 := len(m.subs)
+	avoid = m.l641MarkLocked(avoid) // HS2_L641_FIRSTJOIN (mconn_l641_firstjoin.go)
 	m.mu.Unlock()
 	m.openLight(avoid)
 	m.mu.Lock()

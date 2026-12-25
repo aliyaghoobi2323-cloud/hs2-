@@ -61,7 +61,7 @@ func l627LogPart() string {
 	return fmt.Sprintf(" · l627 keeprec %v kept %d served %d sent %d (%d B) big %d full %d live %d KB ackproof %v acked %d waited %d unmarked %d latefin %v fin %d hclook %v look %d gap %d firstwait %v opens %d", l627Rec.Load(),
 		s.kept.Load(), s.served.Load(), s.sent.Load(), s.bytes.Load(), s.big.Load(), s.full.Load(), s.live.Load()>>10,
 		l627Ack.Load(), s.acked.Load(), s.waited.Load(), s.unmarked.Load(), l627Fin.Load(), s.fin.Load(),
-		l627Look.Load(), s.look.Load(), s.gap.Load(), l627First.Load(), s.first.Load())
+		l627Look.Load(), s.look.Load(), s.gap.Load(), l627First.Load(), s.first.Load()) + l637LogPart()
 }
 
 // l627State (زیر m.mu): رونوشت [0, len(buf)) پاسخ.
