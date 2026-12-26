@@ -362,7 +362,7 @@ func (m *mConn) rrRetryLocked(s *msub) bool {
 	m.rrSnap = nil
 	m.b375ReleaseLocked()
 	m.rrDead = s.key
-	m.lightOpening = true
+	m.lightOpening, m.l677Open = true, true
 	rs145Stat.retry.Add(1)
 	go m.rrStart()
 	return true

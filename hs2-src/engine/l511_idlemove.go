@@ -93,7 +93,7 @@ func l511Silent(s *msub, nowc int64) bool {
 func (m *mConn) l511TickLocked(live []*msub, now time.Time) time.Duration {
 	if !l511On.Load() || !m.iran || !m.lite || m.mode != planeLight || m.ended || m.closing || m.handshaking ||
 		m.rawW.Load() || m.peerFin || m.wclosed || m.wantBulk || m.stN > 0 || len(live) == 0 || len(live) > 2 ||
-		m.lightOpening || m.stOpening || now.Before(m.lightRetryAt) {
+		m.lightOpening && m.l663Up == nil || m.stOpening || now.Before(m.lightRetryAt) {
 		return 0
 	}
 	if !m.l511At.IsZero() && now.Sub(m.l511At) < l511Gap {
@@ -105,9 +105,23 @@ func (m *mConn) l511TickLocked(live []*msub, now time.Time) time.Duration {
 			return 0
 		}
 	}
+	if m.lightOpening { // l674: ارتقای در صف جایش را به این نجات می‌دهد (mconn_l663_pickprio.go)
+		m.l663LeaveLocked(now, func() bool { return l511Allow(now) }, func(ok bool) {
+			if live := m.l674Live(); ok && !m.ended && !m.closing && !m.peerFin && !m.wclosed && len(live) > 0 {
+				m.l511StartLocked(live, time.Now())
+			}
+		})
+		return mLitePoll
+	}
 	if !l511Allow(now) {
 		return mLitePoll
 	}
+	m.l511StartLocked(live, now)
+	return 0
+}
+
+// l511StartLocked: سهم ثانیه گرفته شده است.
+func (m *mConn) l511StartLocked(live []*msub, now time.Time) {
 	m.l511At = now
 	m.lightOpening = true
 	l511Stat.opens.Add(1)
@@ -119,7 +133,6 @@ func (m *mConn) l511TickLocked(live []*msub, now time.Time) time.Duration {
 	avoid = append(avoid, m.deadAvoidLocked()...)
 	avoid = l480WithLiveAlways(avoid)
 	go m.l511Open(avoid)
-	return 0
 }
 
 // l511Open: openLight, then the fresh sub is the preferred primary.
@@ -128,6 +141,7 @@ func (m *mConn) l511Open(avoid []any) {
 	n0 := len(m.subs)
 	avoid = m.l641MarkLocked(avoid) // HS2_L641_FIRSTJOIN (mconn_l641_firstjoin.go)
 	m.mu.Unlock()
+	defer m.l663Rescue()()
 	m.openLight(avoid)
 	m.mu.Lock()
 	if len(m.subs) > n0 {

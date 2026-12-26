@@ -200,8 +200,9 @@ func serveReverseLink(ctx context.Context, car *tlscarrier.Carrier, cfg KharejCo
 	if err != nil {
 		return "session setup failed: " + describeNetErr(err)
 	}
-	cfg.peers.add(mtr)    // the edge's ceiling this link reports counts only while it is up
-	zduExitBind(ctx, mtr) // HS2_ZDU: the slot learns its link's Iran instance (zdu_exit.go)
+	cfg.peers.add(mtr)               // the edge's ceiling this link reports counts only while it is up
+	l676Track(mtr, sess.CloseChan()) // l676 HS2_L676_TXDARK
+	zduExitBind(ctx, mtr)            // HS2_ZDU: the slot learns its link's Iran instance (zdu_exit.go)
 	var lbRetired atomic.Bool
 	if cfg.RevLB != nil {
 		cfg.RevLB.attach(car, lbHooks{

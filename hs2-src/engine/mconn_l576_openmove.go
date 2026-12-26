@@ -94,6 +94,10 @@ func l576Stuck(mtr *linkMeter, nowc int64, pend time.Duration) bool {
 	if mtr == nil {
 		return false
 	}
+	if l655Stuck(mtr) && pend >= l576First { // HS2_L655_TXSTUCK: it hears, but sends nothing
+		l655Stat.open.Add(1)
+		return true
+	}
 	th := max(l590StuckMin(), 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
 	rd, wr, ps := mtr.marks()
 	if rd == 0 || time.Duration(nowc-rd) < th {
@@ -103,7 +107,7 @@ func l576Stuck(mtr *linkMeter, nowc int64, pend time.Duration) bool {
 }
 
 func l576Heard(mtr *linkMeter, nowc int64) bool {
-	if mtr == nil {
+	if mtr == nil || l655Stuck(mtr) {
 		return false
 	}
 	rd := mtr.lastRd.Load()
@@ -331,7 +335,8 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 			return nil, nil, nil
 		}
 		next = l576Look
-		if moves < l576Moves && l576Stuck(linkMeterOf(t.l), ctrlNow(), time.Since(t.t0)) {
+		if mtr := linkMeterOf(t.l); moves < l576Moves && l576Stuck(mtr, ctrlNow(), time.Since(t.t0)) &&
+			(l655Stuck(mtr) || l627First.Load() || roleOf(t.l) != mconnRoleFirst) { // l662: بی HS2_L627_FIRSTWAIT نخستین تنها از لینک نشان‌دار
 			if !seen {
 				seen = true
 				l576Stat.stuck.Add(1)
@@ -345,6 +350,13 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 			case !t.giveUp():
 				nrel()
 			default:
+				if roleOf(t.l) == mconnRoleFirst {
+					if l655Stuck(linkMeterOf(t.l)) {
+						l655Stat.fMark.Add(1)
+					} else {
+						l655Stat.fSil.Add(1)
+					}
+				}
 				l576DbgLine(e, "moved", t.l, nl, time.Since(t.t0), "")
 				avoid = append(slices.Clone(avoid), avoidKey(t.l))
 				t = e.l576Start(p, nl, nrel, roleOf(nl))

@@ -101,16 +101,27 @@ func b457PickAcquireDG(ctx context.Context, exempt bool, e *mconnEdge) (rel func
 			defer mc.b449CapWait()()
 		}
 	}
+	q := e.l663Queue() // l663 HS2_L663_PICKPRIO (mconn_l663_pickprio.go)
+	defer q.done()
 	if e != nil && e.b460Watched() { // HS2_B460_DGBATCH (mconn_b460_dgbatch.go): released in batches
 		rc, unreg := e.lm.b460Join(*e.zduPin.Load())
 		defer unreg()
-		select {
-		case c <- struct{}{}:
-			return func() { <-c }, false
-		case <-done:
-			return b457Noop, false
-		case <-rc:
-			return b457Noop, true
+		for {
+			select {
+			case c <- struct{}{}:
+				return func() { <-c }, false
+			case q.lane <- struct{}{}:
+				l663Stat.lane.Add(1)
+				return l663LaneRel, false
+			case <-q.drop:
+				return b457Noop, true
+			case <-done:
+				return b457Noop, false
+			case <-rc:
+				return b457Noop, true
+			case <-q.sign:
+				q.enter() // نشانهٔ قطع آمد (mconn_l668_sign.go)
+			}
 		}
 	}
 	for {
@@ -125,9 +136,16 @@ func b457PickAcquireDG(ctx context.Context, exempt bool, e *mconnEdge) (rel func
 		select {
 		case c <- struct{}{}:
 			return func() { <-c }, false
+		case q.lane <- struct{}{}:
+			l663Stat.lane.Add(1)
+			return l663LaneRel, false
+		case <-q.drop:
+			return b457Noop, true
 		case <-done:
 			return b457Noop, false
 		case <-wake:
+		case <-q.sign:
+			q.enter()
 		}
 	}
 }

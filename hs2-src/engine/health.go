@@ -138,9 +138,15 @@ type linkMeter struct {
 	pendSince atomic.Int64
 	// wrStart: ctrlNow when the Write now in progress began (0: none), l613.
 	wrStart atomic.Int64
+	// l664At: HS2_L664_TXMARK: the path's sends are unanswered since then (0: no), lm_l664_txstall.go.
+	l664At atomic.Int64
+	// l676 (exit, mconn_l676_txdark.go): the last look with ACK progress or nothing in flight (0: not tracked); no progress for a while
+	l676At  atomic.Int64
+	l676Sus atomic.Bool
 	// l488 FRESHBACK (mconn_l488_freshback.go): ctrlNow of the read that
 	// ended a pending silence (0: not recovering), and the edge link's socket.
 	l488Rec atomic.Int64
+	l655Tx  atomic.Bool // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
 	l488Tcp *net.TCPConn
 	stalls  atomic.Uint64 // write errors / timeouts
 	l607    l607Bucket    // l607: resend bytes put on this link in the window

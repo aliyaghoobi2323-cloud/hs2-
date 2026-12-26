@@ -117,12 +117,22 @@ func (m *mConn) l612DarkLocked(live []*msub, now time.Time) {
 	}
 	if m.lightOpening || m.stOpening || now.Before(m.lightRetryAt) {
 		l612Stat.busy.Add(1)
+		m.l663LeaveLocked(now, func() bool { return l612Take(now) }, func(ok bool) { // l674: ارتقای در صف (mconn_l663_pickprio.go)
+			if live := m.l674Live(); ok && !m.ended && !m.closing && !m.peerFin && !m.wclosed && len(live) > 0 {
+				m.l612StartLocked(live, last, time.Now())
+			}
+		})
 		return
 	}
 	if !l612Take(now) {
 		l612Stat.held.Add(1) // b449 در ۱ ثانیه می‌ماند
 		return
 	}
+	m.l612StartLocked(live, last, now)
+}
+
+// l612StartLocked: سهم ثانیه گرفته شده است.
+func (m *mConn) l612StartLocked(live []*msub, last int64, now time.Time) {
 	m.l612N++
 	l612Stat.opens.Add(1)
 	if m.l612N > 1 {

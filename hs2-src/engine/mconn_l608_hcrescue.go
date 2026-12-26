@@ -47,7 +47,7 @@ func (m *mConn) l608HcLocked() {
 
 // l608FinDark: هستهٔ سیستم از FIN این سو (fin) به بعد هیچ ACK از لینک s نشنیده است؛
 // بی TCP_INFO: نادرست.
-func l608FinDark(s *msub, nowc, fin int64) bool {
+func l608FinDark(s *msub, key any, nowc, fin int64) bool {
 	d := time.Duration(nowc - fin)
 	if d < l597First {
 		return false
@@ -55,7 +55,7 @@ func l608FinDark(s *msub, nowc, fin int64) bool {
 	if h := l608AckHook.Load(); h != nil {
 		return (*h)(s) >= d || l613AckDark(true, (*h)(s), 0)
 	}
-	l, ok := s.key.(Link)
+	l, ok := key.(Link)
 	if !ok {
 		return false
 	}

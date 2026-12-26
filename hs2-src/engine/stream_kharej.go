@@ -107,6 +107,7 @@ func RunKharej(ctx context.Context, cfg KharejConfig) error {
 		logf = func(string, ...any) {}
 	}
 	setGuardLog(cfg.Log)
+	l675Up.Store(true) // the "rc15p27 keys" line (mconn_l666_earlylane.go)
 	var l3 *l3Set
 	if cfg.TUN != nil {
 		l3 = newL3Set()
@@ -188,6 +189,7 @@ func RunKharej(ctx context.Context, cfg KharejConfig) error {
 				}
 			}()
 			cfg.peers.add(mtr)
+			l676Track(mtr, sess.CloseChan())
 			defer exitQueue.track(car, true)()   // accepted from our listener (m4f251)
 			defer ccExit.track(tcpConnOf(car))() // cc203 (link_ccrefresh.go)
 			defer cfg.peers.zduExitMark()        // HS2_ZDU (zdu_exitl3.go); runs after remove

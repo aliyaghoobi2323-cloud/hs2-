@@ -387,12 +387,15 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 		m.l478N, m.l574N = 0, 0
 	}
 	if m.lightOpening || m.stOpening || now.Before(m.lightRetryAt) {
+		if m.l674DarkLeaveLocked(fast, now) { // l674: ارتقای در صف جایش را به این نجات می‌دهد (mconn_l663_pickprio.go)
+			return b449DarkFast
+		}
 		if l574 {
 			m.l574SecondOpenLocked(live, now)
 		}
 		return b449DarkFast
 	}
-	if fast && !l478OpenOK() {
+	if fast && !m.l674TakeResv() && !l478OpenOK() {
 		return b449DarkFast
 	}
 	m.b449DarkRx = last

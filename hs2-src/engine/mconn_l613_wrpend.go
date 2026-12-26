@@ -21,8 +21,15 @@ func (m *linkMeter) marks() (rd, wr, ps int64) {
 	rd, wr, ps = m.lastRd.Load(), m.lastWr.Load(), m.pendSince.Load()
 	if rd != 0 && wr <= rd && l613WrPend.Load() {
 		if ws := m.wrStart.Load(); ws != 0 {
-			return rd, rd + 1, max(ws, rd+1)
+			wr, ps = rd+1, max(ws, rd+1)
 		}
+	}
+	// l664 HS2_L664_TXMARK: خواندن پس از واپسین تأیید ارسال، پاسخ نوشته‌های ما نیست
+	if a := m.l664At.Load(); a != 0 && a < rd {
+		if wr > a {
+			ps = a + 1
+		}
+		rd = a
 	}
 	return
 }

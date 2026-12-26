@@ -245,14 +245,19 @@ func TestL584EndToEnd(t *testing.T) {
 // everything or ends, it never hangs.
 func TestL584Fuzz(t *testing.T) {
 	l584Keys(t, true)
+	setL669(t, l669On.Load(), 2*time.Second) // l669: خارج بی‌زیراتصال پیش از مهلت ۱۵ ثانیهٔ این آزمون پایان بگیرد
 	seeds := 24
 	if testing.Short() {
 		seeds = 6
 	}
 	var whole, ended atomic.Int64
 	c0, a0 := l584Stat.chunks.Load(), l584Stat.arms.Load()
-	for seed := 0; seed < seeds; seed++ {
+	s0 := envIntDef("L669_SEED0", 0) // l669: تکرار انبوه با بذرهای دیگر
+	seeds = envIntDef("L669_SEEDS", seeds)
+	tl := l669TraceLog(t)
+	for seed := s0; seed < s0+seeds; seed++ {
 		n, iran, exit := newLitePair(t)
+		tl.start(iran, exit)
 		r := rand.New(rand.NewPCG(uint64(seed), 584))
 		ms := []*mConn{iran, exit}
 		stop := make(chan struct{})
@@ -334,6 +339,7 @@ func TestL584Fuzz(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(15 * time.Second):
+			l669Dump(t, tl, iran, exit)
 			t.Fatalf("seed %d: hangs (iran %v, exit %v)", seed, iran.err, exit.err)
 		}
 		all := true

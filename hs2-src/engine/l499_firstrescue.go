@@ -49,5 +49,5 @@ func (m *mConn) l499FirstRescueLocked(avoid []any) []any {
 	l499FirstRescueN.Add(1)
 	l499LogStart()
 	m.tr.ev("l499: nothing received yet: the dark open goes as first-or-join (hedge role)")
-	return append(avoid, hedgeMark{})
+	return m.l666MarkAvoid(append(avoid, hedgeMark{})) // HS2_L666_EARLYLANE
 }

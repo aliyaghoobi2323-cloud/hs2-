@@ -56,6 +56,7 @@ func (m *mConn) l498OpenLight(avoid []any) {
 	m.mu.Lock()
 	n0 := len(m.subs)
 	m.mu.Unlock()
+	defer m.l663Rescue()()
 	m.openLight(avoid)
 	m.mu.Lock()
 	var key any

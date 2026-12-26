@@ -74,7 +74,7 @@ func l590StuckMin() time.Duration {
 
 // l590Heard: همین حالا خوانده شده، پس خاموشی تازهٔ نشانی به آن نرسیده است.
 func l590Heard(mtr *linkMeter, nowc int64) bool {
-	if mtr == nil {
+	if mtr == nil || l655Stuck(mtr) {
 		return false
 	}
 	rd := mtr.lastRd.Load()

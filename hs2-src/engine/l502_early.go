@@ -66,6 +66,10 @@ func l502Sick(s *msub, nowc int64) (rdOld, sick bool) {
 	if mtr == nil {
 		return false, false
 	}
+	if l655Stuck(mtr) {
+		l655Stat.early.Add(1)
+		return true, true
+	}
 	rd, wr, _ := mtr.marks()
 	if rd == 0 || wr <= rd || nowc-rd < l502RdNs.Load() {
 		return false, false

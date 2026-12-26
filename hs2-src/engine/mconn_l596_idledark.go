@@ -159,7 +159,7 @@ func (m *mConn) l596VisitLocked(now time.Time, nowc int64) bool {
 		}
 	}
 	m.l477TailResLocked(nil, now, nowc)
-	return silent || since < l596Calm
+	return silent || since < l596Calm || m.l676SuspLocked()
 }
 
 // l596SilentHook: tests replace the link's silence check.

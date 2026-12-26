@@ -123,7 +123,7 @@ func (m *mConn) l604RawTickLocked(now time.Time) (rescue, wait bool) {
 		return false, false
 	}
 	nowc := ctrlNow()
-	if !l597Dark(m.raw1, nowc) {
+	if !l597Dark(m.raw1, m.raw1.key, nowc) {
 		// ارتقا روی لینکی که همین دم ساکت شده: خارج نمی‌تواند پاسخ دهد و راه RESCUE هم
 		// بسته می‌شود (lab B26/44688: ارتقا ۰٫۲ ثانیه پس از واپسین بایت). تا خواندن
 		// دوباره یا تاریکی صبر می‌کنیم.

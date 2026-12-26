@@ -7,6 +7,8 @@ func hasHedgeMark(a []any) bool { _, ok := takeHedgeMark(a); return ok }
 // The dark open goes as first-or-join only with the key, on an Iran
 // hedge3-capable connection that has received nothing; never twice.
 func TestL499FirstRescueMark(t *testing.T) {
+	o666 := l666On.Swap(false) // l666: its extra mark is TestL666MarkOnlyRescue's
+	t.Cleanup(func() { l666On.Store(o666) })
 	old := l499FirstRescueOn.Load()
 	t.Cleanup(func() { l499FirstRescueOn.Store(old) })
 	m := &mConn{iran: true, h3: true}

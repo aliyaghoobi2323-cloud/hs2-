@@ -10,6 +10,8 @@ import (
 // retransmit; never with a healthy link, after a byte, twice, or with the
 // key off.
 func TestL502EarlyRescue(t *testing.T) {
+	o666 := l666On.Swap(false) // l666: its extra mark is TestL666MarkOnlyRescue's
+	t.Cleanup(func() { l666On.Store(o666) })
 	oOn, oFR, oMin := l502On.Load(), l499FirstRescueOn.Load(), l502MinNs.Load()
 	sick := map[any]bool{}
 	h := func(s *msub, _ int64) (bool, bool) { return sick[s.key], sick[s.key] }

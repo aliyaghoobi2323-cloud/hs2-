@@ -96,7 +96,7 @@ func l477TargetOK(x, s *msub, nowc int64) bool {
 	// link with no write pending yet is not silent, yet no carrier: lab3 u2C/u3C
 	// kept the 5 s mode with v2)
 	mtr := dcMeterOf(x)
-	return mtr != nil && time.Duration(nowc-mtr.lastRd.Load()) < l477DarkMin
+	return mtr != nil && mtr.l664At.Load() == 0 && time.Duration(nowc-mtr.lastRd.Load()) < l477DarkMin
 }
 
 // l477TailResLocked (under m.mu; the darkcall lite visit, and addSubLocked

@@ -80,7 +80,10 @@ func (m *mConn) l619Hold() bool {
 		}
 		time.Sleep(l619Step)
 	}
-	alt := age >= dark && l597AltHeard(m.raw1, ctrlNow()) // پیش از سهم سقف: بی نشانی زنده سهمی نمی‌رود
+	m.mu.Lock()
+	rw := m.raw1.rw // l677: releaseRaw1
+	m.mu.Unlock()
+	alt := age >= dark && l597AltHeard(m.raw1, rw, ctrlNow()) // پیش از سهم سقف: بی نشانی زنده سهمی نمی‌رود
 	m.mu.Lock()
 	if m.l619At.IsZero() {
 		m.l619At = t0

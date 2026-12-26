@@ -408,6 +408,7 @@ type msub struct {
 	// b296: dcSubMeter(s) taken once at addSubLocked (s.rw is fixed while live);
 	// the darkcall timer reads it instead of 3 pointer hops per sub per tick
 	dcMtr *linkMeter
+	dcSet bool // l677: dcMtr was taken (nil: s has no meter)
 
 	bulk     atomic.Bool  // this is the connection's bulk sub
 	lastRecv atomic.Int64 // UnixNano of the last record read from it
@@ -420,9 +421,10 @@ type msub struct {
 	curMore    []*mchunk // HS2_MCONN_BATCH: the records written with cur in one batch
 	batch      []byte    // HS2_MCONN_BATCH: the batch buffer (writer only)
 	dead       bool
-	retired    bool // closed on purpose (a light sub after the switch)
-	rrAband    bool // er97: abandoned by a records rescue (its bytes are resent; its death ends nothing)
-	closeAfter bool // close once the queue (an RST) is written
+	retired    bool    // closed on purpose (a light sub after the switch)
+	l677       l677Sub // HS2_L677_BADREC (mconn_l677_badrec.go)
+	rrAband    bool    // er97: abandoned by a records rescue (its bytes are resent; its death ends nothing)
+	closeAfter bool    // close once the queue (an RST) is written
 	lastHole   time.Time
 	lastPush   time.Time     // lite: when a chunk was last queued on it (idle rule)
 	gated      bool          // raw upgrade: queue but do not write yet (mconn_raw.go)
@@ -456,9 +458,11 @@ type msub struct {
 	l480RxN    int           // l480 trace: chunks traced on this sub (l480RxTraceLocked)
 	l477End    uint64        // l477: end of what this episode's tails covered
 	l596End    uint64        // l596: end of what was resent early (mconn_l596_idledark.go)
-	b270To     *msub         // l608: the last txDark resend's target
-	b270Trig   bool          // b270: half dead at the last visit
-	wrLo, wrHi uint64        // b262: the newest contiguous DATA range its writer handed to its stream (mconn_b262.go)
+	l664Wr     uint64        // l664: the link's wrBytes after s's last write (l664Set)
+	l664Set    bool
+	b270To     *msub  // l608: the last txDark resend's target
+	b270Trig   bool   // b270: half dead at the last visit
+	wrLo, wrHi uint64 // b262: the newest contiguous DATA range its writer handed to its stream (mconn_b262.go)
 	// under m.r.mu (hs119, HS2_MCONN_STRIPE_KEEPSTALL): bytes this sub put
 	// past every reorder limit for the hole at r.next == hxNext
 	hxNext  uint64
@@ -709,6 +713,11 @@ type mConn struct {
 	lightOpen2  bool         // b449e: the slow open's second open is pending
 	l485SoT0    time.Time    // l485: the lightOpenT0 the slow open already doubled
 	b449capW    atomic.Int32 // b449e CAPWAIT: picks of this conn waiting for a b457 cap slot now
+	l663Resc    atomic.Int32 // l663: گشایش‌های نجات در راه (mconn_l663_pickprio.go)
+	l663Up      chan struct{}
+	l663Then    func(ok bool) // l674: openLight پس از رها کردن صف
+	l674Resv    bool          // l674: سهم l478 از پیش گرفته شده
+	l663N       uint8
 	b449capEnd  atomic.Int64 // b449e CAPWAIT: monoNano when the last such wait ended
 
 	// heavy detection (this side's sending direction): the rate window, and
@@ -791,6 +800,8 @@ type mConn struct {
 	wantBulk     bool // Iran: switch to bulk (own heavy, or WANTBULK)
 	bulkOpening  bool
 	lightOpening bool
+	l669Gen      uint32 // l669: the exit left with no sub (mconn_l669_exitorphan.go); a stale timer sees another value
+	l669T        *time.Timer
 	l540Pend     *msub // l540 LASTOPEN: the last sub left by retire while an open ran (l540_lastopen.go)
 	// b455 HS2_LITE_HEDGE2 (mconn_b455_hedge.go): the hedge sub opened with
 	// the connection, its window's end, and the early buffer.
@@ -1044,6 +1055,7 @@ func (m *mConn) GetDieCh() <-chan struct{} { return m.die }
 
 func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.l562ExtraAddLocked() // l569: a later third sub is no handshake extra
+	m.l669StopLocked()     // l669: joined in time
 	s := &msub{m: m, rw: rw, key: key, kick: make(chan struct{}, 1), done: make(chan struct{})}
 	obs.msubsLive.Add(1)
 	memTrack(s, &memObjMSubs)
@@ -1060,7 +1072,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	s.idx = m.nsubs
 	m.nsubs++
 	m.subs = append(m.subs, s)
-	s.dcMtr = dcSubMeter(s)
+	s.dcMtr, s.dcSet = dcSubMeter(s), true
 	m.dcWrBump() // b296: a new sub ends the darkcall idle proof
 	if l496Call && m.l496Mk && !bulk {
 		setUpdCallOf(rw, true) // l496b: a sub joining a call (a switch, a rescue) gets the time UPD from its first read
@@ -1084,6 +1096,7 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	if !bulk {
 		m.l477TailResLocked(s, now, ctrlNow()) // l477 HS2_L477_TAILRES (mconn_l477_tailres.go)
 		m.l599JoinLocked(s, ctrlNow())         // l599 HS2_L599_JOINWATCH (mconn_l599_joinwatch.go)
+		m.l676WatchLocked()                    // l676 HS2_L676_TXDARK (mconn_l676_txdark.go)
 	}
 	return s
 }
@@ -1209,6 +1222,11 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		m.l546WEnd = time.Now()
 		m.mu.Unlock()
 	}
+	if l676Stat.susp.Load() != 0 && !m.iran { // l676: a reply written while a link of ours sends nothing
+		m.mu.Lock()
+		m.l676WatchLocked()
+		m.mu.Unlock()
+	}
 	if m.tr != nil {
 		m.tr.sent.Add(int64(written))
 		m.mu.Lock()
@@ -1260,6 +1278,7 @@ func (m *mConn) sendLocked(c *mchunk) error {
 			if !m.lite {
 				m.maybeSwitchPrimaryLocked()
 			}
+			m.l650ReplyLocked() // l650 HS2_L650_REPLYLIVE (mconn_l650_replylive.go)
 			p := m.primary.Load()
 			if p == nil || !m.hedge10FitsLocked(p, c.n) {
 				m.b449ArmLocked()    // b449: watch a primary that stops writing (mconn_b449_pstuck.go)
@@ -1769,6 +1788,7 @@ func (s *msub) writeLoop() {
 		// in the lab u8 (rel49, docs §11.9.5).
 		if err == nil {
 			s.noteWrittenLocked(c, more) // b262
+			s.l664NoteLocked()           // l664 HS2_L664_REPLYACK
 		}
 		kept := (err == nil || stripeResend.Load()) && m.stripeKeepOnLocked(s)
 		all := append(more, c) // gc295: more's spare capacity (writeLoop's spare)
@@ -2393,6 +2413,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 		}
 		m.sendCond.Broadcast()
 		m.tr.ev("sub- %d abandoned by rescue-rec cause=%v subs=%d", s.idx, cause, len(m.subs))
+		m.l669ArmLocked()
 		m.mu.Unlock()
 		return
 	}
@@ -2429,6 +2450,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 		stripeLogf("stripe %x: sub- %d stripe=%v cause=%v retired=%v lost=%v holeRecent=%v quiet=%v iran=%v subs=%d", m.id&0xffffff, s.idx, s.stripe, cause, s.retired, lost, m.holeRecentLocked(), m.stripeQuietLocked(s), m.iran, len(m.subs))
 	}
 	if m.ended || m.closedCleanLocked(s) && !m.l537LastRetireLocked(s) { // l537 HS2_L537_LASTSUB (l537_lastsub.go)
+		m.l669ArmLocked() // l669 HS2_L669_EXITORPHAN (mconn_l669_exitorphan.go): the exit's last sub
 		m.mu.Unlock()
 		return
 	}
@@ -2534,6 +2556,7 @@ func (m *mConn) end(err error, rst bool) {
 	}
 	m.ended, m.err = true, err
 	m.l618Rst = rst                // l618 (l618_rstflush.go)
+	m.l669StopLocked()             // l669 (mconn_l669_exitorphan.go)
 	m.hedge4EndLocked(err, rst)    // b460
 	m.b461EndLocked(err, rst)      // b461: always-on baseline counter
 	m.l527EndLocked(err, rst)      // l527: RST ends by cause (mconn_l527_rstcause.go)
@@ -2777,6 +2800,9 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		m.rescueCensusLocked(live) // diagnostics (lb_rescue_cut.go)
 		m.rescueCensusLocked(live) // diagnostics (lb_rescue_cut.go)
 
+		if d := m.l663TickLocked(live); d > 0 { // l663 HS2_L663_PICKPRIO (mconn_l663_pickprio.go)
+			at(d)
+		}
 		if d := m.b449DarkOpenLocked(live, now); d > 0 { // b449 (mconn_b449_pstuck.go)
 			at(d)
 		}
@@ -2820,6 +2846,8 @@ func (m *mConn) tick(now time.Time) time.Duration {
 					at(m.lightRetryAt.Sub(now))
 				} else if m.l568WaitLocked(live[0], now) { // l568 HS2_L568_CUTLOOP (lb_l568_cutloop.go)
 					m.tr.ev("l568: no good link for a second sub yet")
+				} else if m.l663HoldLocked(live[0], now) { // l663: صف گزینش پر است؛ تیک بعدی
+					m.tr.ev("l663: pick queue full, upgrade later")
 				} else {
 					m.lightOpening = true
 					m.l560AskLocked(true)
@@ -3076,9 +3104,16 @@ func (m *mConn) openLight(avoid []any) {
 	sub, key, err := m.open(planeLight, avoid)
 	m.mu.Lock()
 	m.lightOpening, m.lightOpenT0 = false, time.Time{}
+	then := m.l663Then
+	m.l663Then = nil
+	if then != nil {
+		then(err != nil) // l674: صف را برای نجات رها کرده بود؛ نجات در همین قفل آغاز می‌شود
+	}
 	if err != nil {
-		m.lightRetryAt = time.Now().Add(mReopenBackoff)
-		m.deadKeys = nil // maybe only those links were left
+		if then == nil {
+			m.lightRetryAt = time.Now().Add(mReopenBackoff)
+			m.deadKeys = nil // maybe only those links were left
+		}
 		m.mu.Unlock()
 		m.kickMgr()
 		return

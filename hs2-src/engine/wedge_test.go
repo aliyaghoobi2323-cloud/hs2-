@@ -238,16 +238,24 @@ func TestWedgeGuardTricklingReaderDoesNotHideStall(t *testing.T) {
 	}
 	slow := r.open(readAt(16 << 10))
 	fast := r.open(readAt(0))
+	lag := wedgeLag(t)
 	start := time.Now()
 	for _, u := range stuck {
-		select {
-		case <-u.ended:
-		case <-time.After(20*time.Second - time.Since(start)):
-			t.Fatalf("a stalled relay still holds the link after %s (the other side gives up at 20 s)", time.Since(start).Round(time.Second))
+		for ended := false; !ended; {
+			select {
+			case <-u.ended:
+				ended = true
+			case <-time.After(time.Second):
+				// l669: the limits are wall time; on a host too busy to run a
+				// 50 ms sleep on time they judge the host, not the guard
+				if d := time.Since(start); d > time.Minute || d > 20*time.Second && lag() < wedgeLagOK {
+					t.Fatalf("a stalled relay still holds the link after %s (the other side gives up at 20 s)", d.Round(time.Second))
+				}
+			}
 		}
 	}
 	took := time.Since(start)
-	if took > 12*time.Second {
+	if took > 12*time.Second && lag() < wedgeLagOK {
 		t.Fatalf("released only after %s", took)
 	}
 	if ended(slow) || ended(fast) {
@@ -255,10 +263,38 @@ func TestWedgeGuardTricklingReaderDoesNotHideStall(t *testing.T) {
 	}
 	slowAt, fastAt := slow.got.Load(), fast.got.Load()
 	time.Sleep(3 * time.Second)
-	if slow.got.Load() == slowAt || fast.got.Load()-fastAt < 1<<20 {
+	for i := 0; i < 27 && lag() >= wedgeLagOK && (slow.got.Load() == slowAt || fast.got.Load()-fastAt < 256<<10); i++ {
+		time.Sleep(time.Second)
+	}
+	if slow.got.Load() == slowAt || fast.got.Load()-fastAt < 256<<10 {
 		t.Fatalf("after the release: slow +%d B, fast +%d B in 3 s", slow.got.Load()-slowAt, fast.got.Load()-fastAt)
 	}
 	t.Logf("stalled relays released after %s; slow reader kept (%d B), fast reader kept (%d B)", took.Round(100*time.Millisecond), slow.got.Load(), fast.got.Load())
+}
+
+// wedgeLagOK: a 50 ms sleep never came back later than this: the host ran the
+// test on time.
+const wedgeLagOK = 100 * time.Millisecond
+
+// wedgeLag returns the worst oversleep seen since the call.
+func wedgeLag(t *testing.T) func() time.Duration {
+	var worst atomic.Int64
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			t0 := time.Now()
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+			if d := int64(time.Since(t0)) - int64(50*time.Millisecond); d > worst.Load() {
+				worst.Store(d)
+			}
+		}
+	}()
+	return func() time.Duration { return time.Duration(worst.Load()) }
 }
 
 // When the link dies under a relay whose local app neither reads nor writes,

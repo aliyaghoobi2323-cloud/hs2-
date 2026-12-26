@@ -127,19 +127,31 @@ func (m *LinkManager) l517WidenNLocked(avoid []any, mk *l517DivMark, both bool) 
 
 // l517Pick (pickPlaneCallSkip): the diverse picks first, then pick(avoid).
 func (m *LinkManager) l517Pick(avoid []any, mk *l517DivMark, pick func([]any) (Link, func(), bool)) (Link, func(), bool) {
-	m.mu.Lock()
-	wb, nb := m.l517WidenNLocked(avoid, mk, true)
-	var wi []any
+	rd := l663On.Load() && l668Cut() // l663: فهرست‌ها تنها خوانده می‌شوند
+	var wb, wi []any
+	var nb, ni int
+	if rd {
+		m.mu.RLock()
+		wb, wi, nb, ni = m.l663WidenRLocked(avoid, mk)
+	} else {
+		m.mu.Lock()
+		wb, nb = m.l517WidenNLocked(avoid, mk, true)
+	}
 	skipB, skipI := false, false
 	if wb != nil {
-		var ni int
-		wi, ni = m.l517WidenNLocked(avoid, mk, false)
+		if !rd {
+			wi, ni = m.l517WidenNLocked(avoid, mk, false)
+		}
 		if l557DivSkip.Load() { // l557 HS2_L557_DIVSKIP (mconn_l557_divskip.go)
 			// every link added (each at most once): the list covers the pool
 			skipB, skipI = nb == len(m.links), ni == len(m.links)
 		}
 	}
-	m.mu.Unlock()
+	if rd {
+		m.mu.RUnlock()
+	} else {
+		m.mu.Unlock()
+	}
 	if wb == nil {
 		l517Stat.none.Add(1)
 		return pick(avoid)

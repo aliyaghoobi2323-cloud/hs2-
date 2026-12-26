@@ -481,10 +481,11 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		return
 	}
 	s, fin := m.subs[0], m.l608FinAt
-	m.mu.Unlock() // نگاه به لینک قفل LinkManager را می‌گیرد
+	key, rw := s.key, s.rw // l677: releaseRaw1 زیر m.mu آن‌ها را عوض می‌کند؛ نگاه‌های بی قفل پایین همین رونوشت را می‌خوانند
+	m.mu.Unlock()          // نگاه به لینک قفل LinkManager را می‌گیرد
 	l597Stat.looks.Add(1)
 	soft := hcw && l620Soft.Load() // HS2_L620_SOFTHC: این نگاه چیزی را نمی‌شکند، پس زودتر
-	if soft && !l620Dark(s, nowc) || !soft && !l597Dark(s, nowc) {
+	if soft && !l620Dark(s, key, nowc) || !soft && !l597Dark(s, key, nowc) {
 		m.l613TraceLook("notdark", at, nowc)
 		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at || hcw {
 			if hcw {
@@ -494,12 +495,12 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		}
 		return
 	}
-	if !l597AltHeard(s, nowc) {
+	if !l597AltHeard(s, rw, nowc) {
 		l597Stat.noAlt.Add(1)
 		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
-	hc := raw && fin != 0 && (soft || l608FinDark(s, nowc, fin)) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
+	hc := raw && fin != 0 && (soft || l608FinDark(s, key, nowc, fin)) // HS2_L608_HCRESCUE (mconn_l608_hcrescue.go)
 	m.mu.Lock()
 	ok := !m.ended && !m.closing && !m.lightOpening && !m.stOpening && !m.handshaking && len(m.subs) == 1 && m.subs[0] == s &&
 		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now) || m.wclosed && hc && m.l608EligibleLocked(now)) && l573Take(now)
@@ -530,7 +531,7 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	avoid := l480WithLiveAlways(append([]any{avoidKey(s.key)}, m.deadAvoidLocked()...))
 	m.mu.Unlock()
 	l597Stat.rec.Add(1)
-	m.l511Open(m.l573OffIP(avoid, s.key))
+	m.l511Open(m.l573OffIP(avoid, key))
 	m.mu.Lock()
 	// l596 تماس‌ها (callOn) را رد می‌کند و rc15f تنها در خارج است: بایت‌های مانده روی
 	// لینک تاریک باید همین‌جا روی زیراتصال تازه بروند (lab C5: دو تماس ۴.۸ ثانیه ساکت).
@@ -549,12 +550,12 @@ func (m *mConn) l597Look(at int64, off uint64) {
 
 // l597Dark: لینک نوشته‌ای بی‌پاسخ دارد، چیزی نخوانده و هستهٔ سیستم هم بسته‌ای (حتی
 // ACK) از آن نشنیده است. مقصد کندی پشت لینکی آرام پاسخ نمی‌دهد ولی ACK می‌دهد:
-// بی این شرط در اجرای سالم O1 ‏۲۲۹ نجات بی‌جا شمرده شد.
-func l597Dark(s *msub, nowc int64) bool {
+// بی این شرط در اجرای سالم O1 ‏۲۲۹ نجات بی‌جا شمرده شد. key: s.key، خوانده‌شده زیر m.mu.
+func l597Dark(s *msub, key any, nowc int64) bool {
 	if !l596Silent(s, nowc) {
 		return false
 	}
-	if l, ok := s.key.(Link); ok {
+	if l, ok := key.(Link); ok {
 		if ts, ok := linkTCPStatsOf(l); ok && ts.lastAckOK && ts.lastAck < max(l589Fresh, 2*time.Duration(ts.rttUs)*time.Microsecond) {
 			l597Stat.acked.Add(1)
 			return false
@@ -568,11 +569,12 @@ var l597AltHook atomic.Pointer[func(*msub) bool]
 
 // l597AltHeard: لینکی از نشانی ایران دیگری همین حالا شنیده شده (پرش همهٔ شبکه یا
 // کندی خود پروسه چیزی را جابه‌جا نمی‌کند).
-func l597AltHeard(s *msub, nowc int64) bool {
+// rw: s.rw، خوانده‌شده زیر m.mu.
+func l597AltHeard(s *msub, rw mSub, nowc int64) bool {
 	if h := l597AltHook.Load(); h != nil {
 		return (*h)(s)
 	}
-	ms, ok := s.rw.(*mconnSub)
+	ms, ok := rw.(*mconnSub)
 	mtr := dcMeterOf(s)
 	return ok && mtr != nil && ms.edge != nil && ms.edge.lm != nil && ms.edge.lm.l580Alt(pathHost(mtr.path), nowc)
 }
@@ -580,7 +582,7 @@ func l597AltHeard(s *msub, nowc int64) bool {
 // l597TickLocked (rawTick، پیش از ارتقا): لینک خاموش و بایت تازه در راه: RESCUE، نه
 // ارتقایی که آن بایت‌ها را روی لینک تاریک جا می‌گذارد.
 func (m *mConn) l597TickLocked(now time.Time) (rescue, wait bool) {
-	if !l597Lone.Load() || m.raw1 == nil || now.Before(m.lightRetryAt) || !m.rescueEligibleLocked(now) || !m.l619HeldLocked() && !m.l580WroteLocked(m.raw1) || !l597Dark(m.raw1, ctrlNow()) {
+	if !l597Lone.Load() || m.raw1 == nil || now.Before(m.lightRetryAt) || !m.rescueEligibleLocked(now) || !m.l619HeldLocked() && !m.l580WroteLocked(m.raw1) || !l597Dark(m.raw1, m.raw1.key, ctrlNow()) {
 		return false, false
 	}
 	if !l573Take(now) {
@@ -594,7 +596,10 @@ func (m *mConn) l597TickLocked(now time.Time) (rescue, wait bool) {
 
 // l597TickRun (rawTick، lightOpening روشن، بی قفل).
 func (m *mConn) l597TickRun() {
-	if l597AltHeard(m.raw1, ctrlNow()) {
+	m.mu.Lock()
+	rw := m.raw1.rw
+	m.mu.Unlock()
+	if l597AltHeard(m.raw1, rw, ctrlNow()) {
 		l597Stat.tick.Add(1)
 		m.l578Rescue()
 		return

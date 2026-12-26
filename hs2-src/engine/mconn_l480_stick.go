@@ -104,7 +104,7 @@ func (m *mConn) l480SkipSubLocked() *msub {
 	if ok {
 		if mtr := dcMeterOf(s); mtr == nil {
 			ok = false // no meter: no evidence it is dead
-		} else if mtr.lastRd.Load() != m.l480Rd {
+		} else if mtr.lastRd.Load() != m.l480Rd && !l676Marked(s, mtr) {
 			// its link reads again: hold l480Hold more (u1B: a link back from
 			// a blackhole still drains ~35 KB of backlog at cwnd 1; a reply
 			// paired onto it right away waited ~4 s)
@@ -190,7 +190,7 @@ func (m *LinkManager) l480LiveAvoid(avoid []any) []any {
 			continue
 		}
 		rd := ml.mtr.lastRd.Load()
-		if rd != 0 && now-rd < l480LiveFor {
+		if rd != 0 && now-rd < l480LiveFor && !l655Stuck(ml.mtr) {
 			live++
 		} else {
 			add = append(add, k)

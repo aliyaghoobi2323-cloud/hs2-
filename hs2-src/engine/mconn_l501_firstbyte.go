@@ -111,7 +111,7 @@ func (m *mConn) l501TickLocked(live []*msub, now time.Time) time.Duration {
 		avoid = append(avoid, avoidKey(s.key))
 	}
 	avoid = append(avoid, m.deadAvoidLocked()...)
-	avoid = append(avoid, hedgeMark{}, l501FastMark{})
+	avoid = m.l666MarkAvoid(append(avoid, hedgeMark{}, l501FastMark{})) // HS2_L666_EARLYLANE
 	go m.openLight(avoid)
 	return 0
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func setL539(t *testing.T, on bool) {
@@ -170,7 +171,10 @@ func TestL539SkipFastConcurrentChurn(t *testing.T) {
 			}
 		}(g)
 	}
-	for i := 0; i < 300; i++ {
+	// l669: under load the 300 folds were over before any goroutine ran
+	// ("no fast skip pick", new code and rc15p26 alike): go on until one picked
+	f0, t0 := l539Stat.fast.Load(), time.Now()
+	for i := 0; i < 300 || l539Stat.fast.Load() == f0 && time.Since(t0) < 30*time.Second; i++ {
 		m.mu.Lock()
 		for _, ml := range m.links {
 			ml.degraded = r.IntN(8) == 0
@@ -188,7 +192,7 @@ func TestL539SkipFastConcurrentChurn(t *testing.T) {
 	if users != 0 || m.users.Load() != 0 {
 		t.Fatalf("users left: links %d pool %d", users, m.users.Load())
 	}
-	if l539Stat.fast.Load() == 0 {
+	if l539Stat.fast.Load() == f0 {
 		t.Fatal("no fast skip pick")
 	}
 }

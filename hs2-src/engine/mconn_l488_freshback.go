@@ -104,7 +104,7 @@ func l488Recovering(m *linkMeter, nowc int64) bool {
 
 // l488Avoid: l480's pending-silence test, plus recovering links when on.
 func l488Avoid(m *linkMeter, nowc int64) bool {
-	if l480LinkSilent(m, nowc) {
+	if l480LinkSilent(m, nowc) || l655Stuck(m) { // HS2_L655_TXSTUCK
 		return true
 	}
 	if l488Recovering(m, nowc) {

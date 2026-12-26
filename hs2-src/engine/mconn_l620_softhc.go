@@ -31,12 +31,12 @@ var l620Waits = []time.Duration{700 * time.Millisecond, 700 * time.Millisecond, 
 const l620DarkMin = 450 * time.Millisecond
 
 // l620Dark (l597Look با HCWATCH): سنجهٔ لینک برای نجات نرم.
-func l620Dark(s *msub, nowc int64) bool {
+func l620Dark(s *msub, key any, nowc int64) bool {
 	if h := l608AckHook.Load(); h != nil { // آزمون‌ها
 		return l596Silent(s, nowc) && (*h)(s) >= l620DarkMin
 	}
 	mtr := dcMeterOf(s)
-	l, ok := s.key.(Link)
+	l, ok := key.(Link)
 	if mtr == nil || !ok {
 		return false
 	}

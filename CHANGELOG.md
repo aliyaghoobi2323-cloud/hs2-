@@ -22,6 +22,19 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p27 — GitHub release 2026-12-26: rel69r-rc15p26 + light users through a path cut (l650, l655, l662-l664, l666, l668, l669, l676, l677)
+
+Source = branch l678 (code `57646511`), since rel69r-rc15p26 `94fb32b7`. No wire change; the installer and the hand-off scripts are
+unchanged.
+
+- **on** (Kharej): `HS2_L676_TXDARK` (a link whose sending side alone is dead counts as dark), `HS2_L650_REPLYLIVE` +
+  `HS2_L664_REPLYACK` (a short reply leaves a dead primary link), `HS2_L669_EXITORPHAN` (a connection without subs ends after 180 s).
+- **on** (Iran): `HS2_L663_PICKPRIO`, `HS2_L666_EARLYLANE`, `HS2_L668_SIGN` (during a cut, rescues do not wait behind upgrades),
+  `HS2_L655_TXSTUCK` + `HS2_L662_HEARDMARK` (no new connection on a link that hears but does not send), `HS2_L677_BADREC`.
+- off: `HS2_L664_TXSTALL`, `HS2_L664_TXMARK`.
+- Lab against rc15p26, Kharej->Iran cut, 5 blocks (two rc15p26 arms : rc15p27): idle timeouts 163:231 -> 0, broken light connections
+  231:292 -> 3. An Iran->Kharej cut is not fixed. See `RELEASE-rel69r15p27.md` for the limits.
+
 ## rel69r-rc15p26 — GitHub release 2026-12-25: rel69r-rc15p25 + a late request no longer reaches the target twice (l641, l642, l652)
 
 Source = branch l656 (code `94fb32b7`), since rel69r-rc15p25 `7ea40158`. No wire change; the installer and the hand-off scripts are

@@ -278,6 +278,8 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 	}
 	var obs []b399Obs
 	var mls []*managedLink
+	var tx l664Judge // l664 HS2_L664_TXSTALL (lm_l664_txstall.go)
+	var mtrs []*linkMeter
 	for {
 		select {
 		case <-ctx.Done():
@@ -297,6 +299,18 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 			obs = append(obs, b399Obs{path: ml.mtr.path, lastRd: rd, pendSn: ps})
 		}
 		m.mu.RUnlock()
+		if l664Tx.Load() {
+			mtrs = mtrs[:0]
+			for _, ml := range mls {
+				mtrs = append(mtrs, ml.mtr)
+			}
+			tx.apply(obs, mtrs, now, x, func(i int) (srtt time.Duration, acked uint64, unacked uint32, rto, ok bool) {
+				if tc := linkTCPConn(mls[i].link); tc != nil {
+					srtt, acked, unacked, rto, ok = tcpAckState(tc)
+				}
+				return
+			})
+		}
 		for _, o := range obs {
 			if _, ok := pathUp[o.path]; !ok && o.path != "" {
 				pathUp[o.path] = now
@@ -329,8 +343,8 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 			if s.fast {
 				fast = " l591 fast " + strconv.FormatUint(l591Fast.Add(1), 10)
 			}
-			m.log("b399 stallpick: path %s stalled: %d/%d links unanswered >= %s, no read on the path for %s (marks %d)%s",
-				p, s.pend, s.links, time.Duration(x), time.Duration(now-s.maxRd).Round(time.Millisecond), b399Stat.stalls.Load(), fast)
+			m.log("b399 stallpick: path %s stalled: %d/%d links unanswered >= %s, no read on the path for %s (marks %d)%s%s",
+				p, s.pend, s.links, time.Duration(x), time.Duration(now-s.maxRd).Round(time.Millisecond), b399Stat.stalls.Load(), fast, l664LogPart())
 		}
 		for p, t0 := range since {
 			if _, ok := st[p]; !ok {

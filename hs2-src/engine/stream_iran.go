@@ -75,6 +75,7 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 		logf = func(string, ...any) {}
 	}
 	setGuardLog(cfg.Log)
+	l675Up.Store(true) // the "rc15p27 keys" line (mconn_l666_earlylane.go)
 	reverse := cfg.RevServer != nil
 	var lm *LinkManager
 	if reverse {

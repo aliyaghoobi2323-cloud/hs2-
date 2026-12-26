@@ -99,7 +99,7 @@ func utoa(v uint64) string { return strconv.FormatUint(v, 10) }
 
 // dcMeterOf: s's link meter, cached at addSubLocked (b296), else looked up.
 func dcMeterOf(s *msub) *linkMeter {
-	if s.dcMtr != nil {
+	if s.dcMtr != nil || s.dcSet { // dcSet: addSubLocked looked (s.rw is not read unlocked: releaseRaw1 writes it)
 		return s.dcMtr
 	}
 	return dcSubMeter(s)

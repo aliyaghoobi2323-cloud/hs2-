@@ -568,7 +568,9 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 		}
 		tries++                                 // a link can die between the pick and the open: try another
 		if !e.first && l627FirstOK(p, l, raw) { // HS2_L627_FIRSTWAIT (mconn_l627_iran.go)
+			seen := e.l655Watch(l)
 			st, nl, nrel := e.l576Open(p, avoid, l, rel, func(Link) byte { return mconnRoleFirst })
+			seen(nl, st != nil)
 			if st == nil {
 				why = b449gStream
 				e.failed = append(e.failed, l)
@@ -583,7 +585,12 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 			e.opened++
 			return s, nl, nil
 		}
+		seen := func(Link, bool) {}
+		if !e.first {
+			seen = e.l655Watch(l)
+		}
 		st, err := l.OpenStream()
+		seen(l, err == nil)
 		why = b449gStream
 		if err == nil {
 			autoWinOffForStripe(e.lm, st) // HS2_SMUX_AUTOWIN (smux_autowin.go)
@@ -661,6 +668,7 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	l, rel = e.l499FirstPick(l, rel)           // HS2_L499_WAITMS (l499_waitskip.go)
 	l, rel = e.l573FirstPick(l, rel)           // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	l, rel = e.l526FirstPick(p, avoid, l, rel) // HS2_L526_LITEFAST (mconn_l526_litefast.go)
+	l, rel = e.l655FirstPick(l, rel)           // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
 		rel()

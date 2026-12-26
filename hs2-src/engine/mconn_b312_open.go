@@ -62,6 +62,7 @@ func b312OpenLine() string {
 // The loop is the old one's join branch line for line.
 func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R bool, t0 time.Time) (mSub, any, error) {
 	b312Open.nolock.Add(1)
+	avoid, early := takeL666Mark(avoid) // HS2_L666_EARLYLANE (mconn_l666_earlylane.go): a rescue, not an ordinary hedge
 	deadline := t0.Add(mconnNextWait)
 	lat := e.b458Latency() // b458 (mconn_b458_capstat.go)
 	joined, skipped := false, false
@@ -82,13 +83,18 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 		// HS2_B457_PICKCAP (mconn_b457_pickcap.go), HS2_B458_CAPLAT
 		var capRel func()
 		var dead bool
-		if hedgeR && rc15cHedgeQuiet() { // rc15c HS2_RC15C_CAPQUIET_MS (mconn_rc15c_burst.go)
+		if hedgeR && !early && rc15cHedgeQuiet() { // rc15c HS2_RC15C_CAPQUIET_MS (mconn_rc15c_burst.go)
 			skipped = true
 			break
 		}
 		if hedgeR && rc15HedgeNoWait && !(lat && b458CapLat.Load()) { // rc15b (mconn_rc15b_hedgefix.go): a hedge never queues for a slot
 			var ok bool
-			if capRel, ok = b457PickTry(); !ok {
+			if early {
+				capRel, ok = l666Acquire(e.ctx)
+			} else {
+				capRel, ok = b457PickTry()
+			}
+			if !ok {
 				rc15bStat.noWait.Add(1)
 				skipped = true
 				break

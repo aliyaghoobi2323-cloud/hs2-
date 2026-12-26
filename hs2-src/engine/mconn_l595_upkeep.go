@@ -156,6 +156,9 @@ func l595Link(s *msub, nowc int64) (dark, live bool) {
 	if mtr == nil {
 		return false, false
 	}
+	if l676Marked(s, mtr) { // ACK روی دادهٔ ایران هم تازه می‌ماند؛ سند، bytes_acked است
+		return true, false
+	}
 	if !cs226Silent(s, nowc) {
 		return false, time.Duration(nowc-mtr.lastRd.Load()) < l595Fresh
 	}

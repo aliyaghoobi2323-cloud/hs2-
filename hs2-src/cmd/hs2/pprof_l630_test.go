@@ -238,6 +238,26 @@ func TestL630PprofMarkExitAndEnv(t *testing.T) {
 	}
 }
 
+// l662: a late second Close of an old listener (http.Server.Serve's own, when
+// its goroutine ends after the switch) must leave the next one's socket alone.
+func TestL662PprofLateClose(t *testing.T) {
+	_, sock, _ := l630Setup(t)
+	a, err := pprofListen("unix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	b, err := pprofListen("unix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	a.Close()
+	if _, err := os.Lstat(sock); err != nil {
+		t.Fatal("the late Close of the old listener removed the new socket")
+	}
+}
+
 func TestL630PprofWatchLoop(t *testing.T) {
 	w, sock, _ := l630Setup(t)
 	old := pprofMarkPoll

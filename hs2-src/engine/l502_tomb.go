@@ -139,13 +139,13 @@ var l502TombLogOnce sync.Once
 func l502TombLogStart() {
 	l502TombLogOnce.Do(func() {
 		go func() {
-			var last [4]uint64
+			var last [5]uint64
 			for range time.Tick(30 * time.Second) {
-				c := [4]uint64{l502TombStat.kept.Load(), l502TombStat.hits.Load(), l502TombStat.hitsRJ.Load(), l502TombStat.refused.Load()}
+				c := [5]uint64{l502TombStat.kept.Load(), l502TombStat.hits.Load(), l502TombStat.hitsRJ.Load(), l502TombStat.refused.Load(), l650Stat.moves.Load()}
 				if c != last {
 					last = c
-					log.Printf("l502 tomb (HS2_L502_TOMB=%v): kept=%d late-creating-subs=%d (rescue-join %d) refused=%d",
-						l502TombOn.Load(), c[0], c[1], c[2], c[3])
+					log.Printf("l502 tomb (HS2_L502_TOMB=%v): kept=%d late-creating-subs=%d (rescue-join %d) refused=%d%s",
+						l502TombOn.Load(), c[0], c[1], c[2], c[3], l650LogPart())
 				}
 			}
 		}()

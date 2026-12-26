@@ -46,7 +46,7 @@ func l613RdAge(x *msub) (time.Duration, bool) {
 		return 0, false
 	}
 	rd := mtr.lastRd.Load()
-	return max(0, time.Duration(ctrlNow()-rd)), rd != 0
+	return l676ProofAge(x, mtr, max(0, time.Duration(ctrlNow()-rd))), rd != 0
 }
 
 // l613Proof (جاروی TCP، زیر m.mu): زمانی که سن تکه‌های x تا آن شمرده می‌شود، و سن لازم.

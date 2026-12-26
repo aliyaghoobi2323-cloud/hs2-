@@ -112,6 +112,9 @@ const (
 )
 
 type LinkManager struct {
+	// HS2_L655_TXSTUCK: replacements asked in this window (l655Loop only)
+	l655WinAt int64
+	l655WinN  int
 	// l497Want: l497ApartLocked runs (m.mu write lock): cs286PickLocked takes fresh links only (mconn_l497.go).
 	l497Want bool
 	cen      *censorEdge            // censor351: the reverse edge's read-only path view (nil unless the detector is on)
@@ -718,6 +721,12 @@ func (m *LinkManager) Run(ctx context.Context) {
 	m.mu.Unlock()
 	if rescueOn.Load() {
 		go m.rescueWatch(ctx) // er92: HS2_MCONN_RESCUE trigger (mconn_rescue_watch.go)
+	}
+	if l655On.Load() {
+		go m.l655Loop(ctx) // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
+	}
+	if l663On.Load() && l668On.Load() {
+		go m.l668Loop(ctx) // HS2_L668_SIGN (mconn_l668_sign.go)
 	}
 	if m.accept {
 		m.runAccept(ctx)

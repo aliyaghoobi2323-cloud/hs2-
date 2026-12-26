@@ -146,6 +146,7 @@ type rrState struct {
 	rrLate    bool   // rs169: a replaced join's answer did the resend
 	rrSnapP   []byte // rs169: the replaced RREC's snapshot [rrSnapP0, its Bi), until the retry's RREC
 	rrSnapP0  uint64
+	l677Open  bool   // l677: the retry's join is opening (rrSub is still the replaced one)
 	rrExt0    uint64 // b375: the snapshot's start before the extension (^0: none)
 
 	// b375: retired subs' DATA chunks below b375HoldBi (referenced, no copy)
@@ -382,14 +383,23 @@ func (m *mConn) rrStart() {
 		rtrace("%x iran rrec start failed err=%v", m.id, err)
 		m.mu.Lock()
 		orphan := m.rrRetried && len(m.rrLiveSubsLocked()) == 0 && !m.ended
+		done, lost := m.l677RetryFailedLocked() // HS2_L677_BADREC (mconn_l677_badrec.go)
 		m.mu.Unlock()
+		for _, x := range done {
+			go x.close()
+		}
+		if lost {
+			rrStat.noCover.Add(1)
+			m.end(errMConnLost, true)
+			return
+		}
 		if orphan { // rs145: the retry found no path and no sub is left
 			rs145Stat.retryFail.Add(1)
 			m.end(errMConnSubsDied, false)
 		}
 		return
 	}
-	m.lightOpening = false
+	m.lightOpening, m.l677Open = false, false
 	old := m.rrLiveSubsLocked()
 	bi := m.sendOff
 	tH := time.Now()
@@ -427,6 +437,7 @@ func (m *mConn) rrStart() {
 	m.rrMergeSnapLocked(bi) // rs169
 	m.rrExt0 = ^uint64(0)
 	s2.push(rescueRec(mRecRRescue, bi, ri))
+	s2.l677.asked, s2.l677.ri = true, ri
 	m.rrPhase, m.rrBi, m.rrSub, m.rrT0 = 1, bi, s2, time.Now()
 	m.rrWait.Store(true)
 	m.tr.ev("rescue-rec: RREC(%d,%d) on sub %d, %d old", bi, ri, s2.idx, len(old))
@@ -511,6 +522,7 @@ func (m *mConn) onRRescue(s *msub, bi, ri uint64) bool {
 // onRRescueAns (Iran): ACK or NAK(bk, rk): resend [rk, Bi).
 func (m *mConn) onRRescueAns(s *msub, nak bool, bk, rk uint64) bool {
 	m.mu.Lock()
+	again, same := s.l677.note(nak, bk, rk)
 	if m.iran && s != m.rrSub && rs169Fix.Load() && (m.rrRetried || slices.Contains(m.rrOld, s)) {
 		return m.rrLateAnsLocked(s, nak, bk, rk) // rs169 (H1)
 	}
@@ -528,7 +540,11 @@ func (m *mConn) onRRescueAns(s *msub, nak bool, bk, rk uint64) bool {
 		return true
 	}
 	if !m.iran || m.rrPhase != 1 || s != m.rrSub {
+		if m.iran && l677On.Load() {
+			return m.l677AnsLocked(s, again, same)
+		}
 		m.mu.Unlock()
+		l677Stat.bad.Add(1)
 		return false
 	}
 	m.rrPhase = 2

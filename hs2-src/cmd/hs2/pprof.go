@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -202,16 +203,23 @@ func sweepStalePprofSocks(dir string) {
 }
 
 // renamedUnix reports (and on Close removes) the socket's final path.
+// l662: only the first Close removes it. http.Server.Serve closes its listener
+// once more when its goroutine ends, and by then the path (one per pid) may
+// already be the next listener's: its socket file vanished.
 type renamedUnix struct {
 	net.Listener
 	path string
+	once sync.Once
+	err  error
 }
 
 func (r *renamedUnix) Addr() net.Addr { return &net.UnixAddr{Name: r.path, Net: "unix"} }
 func (r *renamedUnix) Close() error {
-	err := r.Listener.Close()
-	os.Remove(r.path)
-	return err
+	r.once.Do(func() {
+		r.err = r.Listener.Close()
+		os.Remove(r.path)
+	})
+	return r.err
 }
 
 func pprofMux() *http.ServeMux {
