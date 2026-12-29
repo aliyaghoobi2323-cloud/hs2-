@@ -265,6 +265,7 @@ func newSession(conn net.Conn, server bool, sampler *obfs.LengthSampler, meter *
 	var c net.Conn = newShapedConn(conn, sampler)
 	if meter != nil {
 		meter.path = connPathKey(conn) // before the link is shared: no race
+		meter.direct = isDirectConn(conn, !server)
 		c = &meteredConn{Conn: c, m: meter}
 	}
 	w := &watchConn{Conn: c}

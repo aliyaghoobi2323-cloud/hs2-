@@ -144,6 +144,9 @@ type LinkManager struct {
 	// cutPaths (nil: off) is the dialing side's cut paths and the links each
 	// keeps (HS2_LB_CUT_DRAIN, lb_cutdrain.go).
 	cutPaths func() map[string]int
+	// wantTurn (nil: off): a link of this path and direction is to be replaced
+	// by one the other way (l689, lb_turn.go).
+	wantTurn func(path string, direct bool) bool
 
 	dialer  LinkDialer
 	accept  bool // reverse edge: links are injected via AddLink, never dialed
@@ -429,6 +432,7 @@ type managedLink struct {
 	reclaiming   atomic.Bool // an idle-reclaim goroutine is running for it
 	heldLogAt    time.Time
 	cutDrain     bool      // retired off a cut path (HS2_LB_CUT_DRAIN): its slot is replaced
+	turn         bool      // retired to change its direction (lb_turn.go): its slot is replaced
 	cutKey       string    // ... the cut report key of its path (HS2_B339_CUTGRACE, b339.go)
 	cutLate      bool      // ... re-marked: it was already retiring when its path was cut, its slot is not replaced (b339.go)
 	steer        steerLink // HS2_LB_STEER (lb_auto2.go), under LinkManager.mu
@@ -991,6 +995,16 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 		}
 		retiring = r
 	}
+	serving, turned := m.turnLocked(serving, now, T) // l689 (lb_turn.go)
+	if m.wantTurn != nil {
+		r := retiring[:0]
+		for _, ml := range retiring {
+			if !ml.turn {
+				r = append(r, ml)
+			}
+		}
+		retiring = r
+	}
 	if len(serving) < T && len(retiring) > 0 {
 		sort.Slice(retiring, func(i, j int) bool {
 			a, b := retiring[i], retiring[j]
@@ -1060,6 +1074,9 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 	m.mu.Unlock()
 	if len(cutOut) > 0 {
 		m.log("%s", cutDrainNote(cutOut))
+	}
+	if turned != nil {
+		m.log("lb direct: link %d on %s takes no new connections (its %d stay until they end); one in the path's direction replaces it", turned.id, mlPath(turned), turned.open)
 	}
 	m.retireLog.note(time.Now(), back, gone, up, S, R) // b271 Q6: per-minute summary past the first few (retire_summary.go)
 	if m.accept || m.dialer == nil {
@@ -1272,6 +1289,9 @@ func (m *LinkManager) drainTick() {
 	for _, ml := range closing {
 		if ml.cutDrain {
 			ml.cutDrain, ml.cutLate, cutClosed = false, false, true
+		}
+		if ml.turn {
+			ml.turn, cutClosed = false, true
 		}
 	}
 	ctlChanged := false
@@ -1671,7 +1691,7 @@ func (m *LinkManager) replacingLocked() int {
 			n++
 		}
 	}
-	return n + m.cutDrainingLocked()
+	return n + m.cutDrainingLocked() + m.turningLocked()
 }
 
 // ctlTarget is the link count the reverse exit is asked to hold: the serving

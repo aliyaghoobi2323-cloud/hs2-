@@ -22,6 +22,17 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p29 — GitHub release 2026-12-29: rel69r-rc15p28 + direction per load-balancing address (l689)
+
+Source = branch p29-dir (code `23a4c8ce`), since rel69r-rc15p28 `6a28a128`. No wire change.
+
+- each Iran address of the load balancer is `reverse` (default), `direct` (Iran dials the Kharej domain) or `auto`; IPv4, IPv6 and
+  `auto6`; `hs2 lb dir`, `hs2 lb direct-listen`; applies on reload, no user connection is closed.
+- installer: a DIR column in the live load-balancing screen (main table, [p] paths, [k] Kharej IPs), refreshed with it; menu items
+  `d` (direction) and `a` (accept direct paths). Both appear only with an hs2 that has directions.
+- `hs2 lb add-ip|remove-ip|weights|mode|park|dir|direct-listen` on a running load balancer apply with a reload; they used to restart
+  the tunnel (l690).
+
 ## rel69r-rc15p28 — GitHub release 2026-12-29: rel69r-rc15p27 + light users through an Iran->Kharej cut (l664, l671, l683)
 
 Source = branch p28 (code `6a28a128`), since rel69r-rc15p27 `57646511`. No wire change; the installer and the hand-off scripts are

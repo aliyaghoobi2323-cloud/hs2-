@@ -32,7 +32,8 @@ import (
 // Type=notify, so 30-zdu.conf may stay installed; a binary without it (rel69p
 // and older) needs the drop-in removed before it starts (R3).
 // "zduwin" (b430): `hs2 zdu-window` answers the end-of-hour check.
-var zduFeatures = []string{"zdu", "zduwin"}
+// "lbdir" (l689): `hs2 lb dir` / `direct-listen`; the menu shows the items by it.
+var zduFeatures = []string{"zdu", "zduwin", "lbdir"}
 
 // featuresLine is the second line of `hs2 version --features`.
 func featuresLine() string { return "features: " + strings.Join(zduFeatures, " ") }

@@ -44,6 +44,8 @@ type LBPathView struct {
 	EffPct   float64  `json:"eff_pct,omitempty"`       // mode auto: the effective share
 	Target   int      `json:"target"`                  // links its share asks for now
 	Links    int      `json:"links"`                   // live links on it (dials in flight excluded)
+	Direct   int      `json:"direct_links,omitempty"`  // ... of them dialed by the Iran side (l689)
+	Dir      string   `json:"dir,omitempty"`           // configured direction, when this side knows it (l689)
 	Serving  int      `json:"serving"`                 // ... taking new connections
 	Users    int      `json:"users"`                   // user connections on it
 	DownMbit float64  `json:"down_mbit"`               // Kharej → Iran, last lbViewWindow
@@ -94,6 +96,7 @@ type pathLink struct {
 	local, remote string // its socket's IPs (remote shown on listening rows)
 	rx, tx        uint64 // payload bytes this side received / sent
 	users         int
+	direct        bool // l689: the Iran side dialed it
 	ts            tcpStat
 	tsOK          bool
 	peerRt        uint64 // edge: the exit's cumulative retransmits (this side's rx loss)
@@ -242,6 +245,9 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		v.tot.cum.add(d)
 
 		r.Links++
+		if l.direct {
+			r.Direct++
+		}
 		r.Users += l.users
 		if l.serving {
 			r.Serving++
@@ -303,6 +309,9 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 	mtKeep := map[string]bool{}
 	for i := range rows {
 		r := &rows[i]
+		if LBDirOf != nil {
+			r.Dir = LBDirOf(pathIPs(rowPath(r)))
+		}
 		a := v.acc[r.key]
 		if a == nil {
 			a = &pathAcc{}
@@ -322,6 +331,7 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		tot.SharePct += r.SharePct
 		tot.Target += r.Target
 		tot.Links += r.Links
+		tot.Direct += r.Direct
 		tot.Serving += r.Serving
 		tot.Users += r.Users
 		tot.Degraded += r.Degraded
@@ -482,7 +492,7 @@ func meterLinks(ms []*linkMeter, keyOf func(*linkMeter) string) []pathLink {
 		}
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: m, path: k, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true}
+			users: int(m.users.Load()), serving: true, direct: m.direct}
 		if m.tcp != nil {
 			pl.ts, pl.tsOK = tcpStats(m.tcp)
 		}
@@ -558,7 +568,7 @@ func (b *LB) viewLinks() []pathLink {
 		m := x.h.mtr
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: x.key, path: x.path, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true}
+			users: int(m.users.Load()), serving: true, direct: m.direct}
 		if x.h.stats != nil {
 			pl.ts, pl.tsOK = x.h.stats()
 		}
@@ -598,6 +608,7 @@ func (m *LinkManager) viewLinks(keyOf func(ml *managedLink) string) []pathLink {
 		if ml.mtr != nil {
 			pl.local, pl.remote = pathIPs(ml.mtr.path)
 			pl.path = ml.mtr.path
+			pl.direct = ml.mtr.direct
 			pl.rx, pl.tx = ml.mtr.rdBytes.Load(), ml.mtr.wrBytes.Load()
 			pl.peerOK = ml.mtr.peerSeen.Load()
 			pl.peerRt = ml.mtr.peerRetrans.Load()

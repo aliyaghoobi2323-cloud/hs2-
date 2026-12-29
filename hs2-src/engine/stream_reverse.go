@@ -63,41 +63,48 @@ func acceptReverseLinks(ctx context.Context, ln net.Listener, srv tlscarrier.Acc
 			from = h
 		}
 		go guardAccept(ctx, srv, conn, logf, func(car *tlscarrier.Carrier) {
-			// This server's ceiling holds in reverse too: an exit that dials
-			// far more (an older one, or its min_links above our max) would
-			// otherwise make a small edge hold hundreds of sessions.
-			if n := lm.alive(); n >= reverseAcceptCap(lm.max) { // live links: dead ones are on their way out
-				if k, since := lm.noteOverCap(); k > 0 {
-					when := ""
-					if since > 0 {
-						when = " in the last " + fmtDur(since)
-					}
-					logf("mtcp: refused %d reverse link(s)%s (latest from %s): this server holds at most %d (twice its max_links %d + %d) — check the Kharej server's min_links/max_links",
-						k, when, from, reverseAcceptCap(lm.max), lm.max, reverseAcceptSlack)
-				}
-				select { // see reverseRefuseHold
-				case <-ctx.Done():
-				case <-time.After(reverseRefuseHold):
-				}
-				car.Close()
-				return
-			}
-			l, err := newEdgeLink(car, sampler)
-			if err != nil {
-				car.Close()
-				return
-			}
-			lm.AddLink(l, from)
-			// Hold the carrier open until the link's smux session ends, then take
-			// it out of the pool at once (and log why) instead of waiting for the
-			// next health tick.
-			select {
-			case <-ctx.Done():
-				l.Close()
-			case <-l.closed():
-				lm.DropLink(l, from)
-			}
+			serveEdgeCarrier(ctx, car, from, lm, sampler, logf)
 		})
+	}
+}
+
+// serveEdgeCarrier runs one authenticated link of a reverse edge until it
+// ends: accepted from the exit, or dialed by this side and started by the
+// exit (l689, lb_direct.go).
+func serveEdgeCarrier(ctx context.Context, car *tlscarrier.Carrier, from string, lm *LinkManager, sampler *obfs.LengthSampler, logf func(string, ...any)) {
+	// This server's ceiling holds in reverse too: an exit that dials
+	// far more (an older one, or its min_links above our max) would
+	// otherwise make a small edge hold hundreds of sessions.
+	if n := lm.alive(); n >= reverseAcceptCap(lm.max) { // live links: dead ones are on their way out
+		if k, since := lm.noteOverCap(); k > 0 {
+			when := ""
+			if since > 0 {
+				when = " in the last " + fmtDur(since)
+			}
+			logf("mtcp: refused %d reverse link(s)%s (latest from %s): this server holds at most %d (twice its max_links %d + %d) — check the Kharej server's min_links/max_links",
+				k, when, from, reverseAcceptCap(lm.max), lm.max, reverseAcceptSlack)
+		}
+		select { // see reverseRefuseHold
+		case <-ctx.Done():
+		case <-time.After(reverseRefuseHold):
+		}
+		car.Close()
+		return
+	}
+	l, err := newEdgeLink(car, sampler)
+	if err != nil {
+		car.Close()
+		return
+	}
+	lm.AddLink(l, from)
+	// Hold the carrier open until the link's smux session ends, then take
+	// it out of the pool at once (and log why) instead of waiting for the
+	// next health tick.
+	select {
+	case <-ctx.Done():
+		l.Close()
+	case <-l.closed():
+		lm.DropLink(l, from)
 	}
 }
 

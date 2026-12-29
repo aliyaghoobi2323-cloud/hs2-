@@ -29,6 +29,9 @@ type lbIP struct {
 	// front (reality phase 1, tlscarrier/front.go): the front this IP runs.
 	// Absent or {"kind":"tls"}: today's front, nothing announced.
 	Front *tlscarrier.FrontProfile `json:"front,omitempty"`
+	// l689 (lb_direct.go), Iran's own addresses: who dials this path.
+	Dir        string `json:"dir,omitempty"`         // reverse (default) | direct | auto
+	DirectHost string `json:"direct_host,omitempty"` // direct/auto: the Kharej domain[:port]
 }
 
 type lbConfig struct {
@@ -36,6 +39,8 @@ type lbConfig struct {
 	Mode    string `json:"mode"` // "fixed" (default) | "auto" (stage 2)
 	Iran    []lbIP `json:"iran"`
 	Kharej  []lbIP `json:"kharej"`
+	// Direct (l689, Kharej): the listener for the paths Iran dials.
+	Direct *lbDirectListen `json:"direct,omitempty"`
 }
 
 func lbOn(fc fileConfig) bool { return fc.LB != nil && fc.LB.Enabled }
@@ -148,6 +153,9 @@ func validateLB(fc fileConfig) error {
 		return err
 	}
 	if _, _, err := lbSideWeights("kharej", fc.LB.Kharej, kh, dials || (!iranLocal && kh != "")); err != nil {
+		return err
+	}
+	if err := validateLBDirect(fc); err != nil {
 		return err
 	}
 	return validateLBFronts(fc)

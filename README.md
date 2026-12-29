@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p28 && chmod 755 /usr/local/bin/hs2-rel69r15p28
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p28 6635841c
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p29 && chmod 755 /usr/local/bin/hs2-rel69r15p29
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p29 034f85c7
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,9 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p29** (no wire change, a mixed rc15p28/rc15p29 pair works; upgrade Kharej first, then Iran; go back Iran first):
+  a load-balancing address may now be `direct` or `auto` (`hs2 lb dir`); unset = reverse, as before. Set every address to reverse before
+  going back to an older binary.
 - **before rel69r-rc15p28** (no wire change, a mixed rc15p27/rc15p28 pair works; upgrade Kharej first, then Iran; go back Iran first):
   Iran `HS2_L664_TXSTALL`, `HS2_L664_TXMARK` are now **on** (each off with `=0`);
 - **before rel69r-rc15p27** (no wire change, a mixed rc15p26/rc15p27 pair works; upgrade Kharej first, then Iran; go back Iran first):
@@ -2322,6 +2325,8 @@ hs2 lb show    -u U [--lang fa]          # config summary + live path table + cu
 hs2 lb history -u U [--hours 24]         # cut / recovering / flapping events per path (journal)
 hs2 lb suggest -u U [--peer IP]          # ping the peer from every local public IP, rank, suggest the primary
 hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tls]
+hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT][,DOMAIN…]]   # Iran server: who dials this path
+hs2 lb direct-listen -u U --cert F --key F [--port N] | off             # Kharej server: accept direct paths
 hs2 lb remove-ip -u U --ip X
 hs2 lb weights -u U ip=w,ip=w,… | --equal   # every IP of this side, sum 100
 hs2 lb mode    -u U fixed|auto
@@ -2341,6 +2346,21 @@ Common flags (before or after the positional value): `--confirm-within 5m`,
 - **Suggest**: 5 pings from each local public IP to each peer IP (the peer's
   primary + its lb list, or `--peer`), ranked by loss (1 % steps) then RTT;
   the current primary stays first within 1 ms / 1 %. It only suggests.
+- **Direction per address** (l689, reverse tunnels): each Iran address —
+  IPv4, IPv6 or `auto6` — is `reverse` (default: Kharej dials it), `direct`
+  (Iran dials the Kharej domain from it) or `auto` (reverse first; changes
+  when a dial fails or the path is cut, at most every 5 minutes). direct
+  and auto need a domain (`direct_host`; A record for IPv4, AAAA for IPv6)
+  and the listener on Kharej with that domain's certificate. Both apply on
+  reload: idle links turn one by one, a busy one stops taking new
+  connections and is replaced; no user connection is closed. The TLS
+  session and the shared-key proof on it are the same in both directions.
+  When Iran's connections do not arrive for 30 s the path is dialed in
+  reverse again, so a wrong domain never takes a path down. Direction only
+  changes who opens the connection: on many paths the loss of the Kharej→Iran data stays; measure each one.
+  Before going back to a binary without it set every address to reverse: with
+  all of them direct the old binary gets no links and the hand-over is refused
+  (nothing is cut).
 - **auto6** (b333): `--ip auto6` (or `auto6:eth0`) — or `{"ip": "auto6"}`
   in this side's lb list — stands for this server's current global IPv6
   (not link-local / ULA / deprecated / temporary; the default-route

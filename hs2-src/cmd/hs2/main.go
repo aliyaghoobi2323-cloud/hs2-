@@ -626,6 +626,10 @@ func runStream(ctx context.Context, fc fileConfig, withTUN bool, links int) {
 			srv.BackendFor = coverBackends(fc, logf)
 			cfg.RevServer = realityAcceptor(fc, srv, logf) // the front's listen side (tlscarrier/front.go)
 			cfg.RevListener = ln
+			if lbOn(fc) { // l689 (lb_direct.go)
+				cfg.RevDirect = newDirectKeeper(fc, key, logf)
+				engine.LBDirOf = lbDirSet(fc, nil)
+			}
 			logf("stream edge (reverse): listening for kharej links on %s", fc.Addr)
 		} else {
 			cfg.Dialer = tunnelDialer(fc, key)
@@ -690,6 +694,10 @@ func runStream(ctx context.Context, fc fileConfig, withTUN bool, links int) {
 				lbDialFailed(err) // b333: a gone source address re-resolves auto6 at once
 				return c, err
 			}
+			dx := &directExit{} // l689 (lb_direct.go)
+			cfg.RevDialPath = dx.dialPath(ctx, cfg.RevLB, cfg.RevDialPath)
+			engine.LBDirOf = lbDirSet(fc, dx)
+			go dx.run(ctx, fc, cfg.RevLB, key, logf)
 		}
 		logf("stream exit (reverse): dynamic link pool %d–%d to edge %s (edge drives the count)", min, max, fc.Addr)
 		cfg.Ready = func() { notifyReady("stream exit (reverse), link pool started") }

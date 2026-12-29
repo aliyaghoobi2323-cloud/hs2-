@@ -124,6 +124,8 @@ type linkMeter struct {
 	// path is the link's path key (connPathKey: "local>remote" IPs), set
 	// once in newSession before the link is used (HS2_DUP_PATHS).
 	path string
+	// direct (l689): the edge dialed this link (set with path).
+	direct bool
 	// tcp is the link's kernel socket on the exit (set before it is shared;
 	// nil elsewhere): the per-path status view reads its TCP_INFO (lbview.go).
 	tcp     *net.TCPConn

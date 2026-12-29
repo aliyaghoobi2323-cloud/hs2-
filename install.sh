@@ -4713,6 +4713,23 @@ def is_cut(p, i, k):
     q = rp.get((i, k))
     return (p.get("auto_reason") or "").startswith("cut") or bool(q and q.get("cut"))
 
+# l689: who dials a path: what is set, and what runs when it differs. An hs2
+# without directions reports no "dir": no DIR column then.
+HASDIR = any(p.get("dir") for p in list(paths) + list(pairs))
+ARW = "→" if UTF else ">"
+dirset = {}
+for p in list(paths) + list(pairs):
+    if p.get("dir"):
+        a, b = p.get("local", ""), p.get("remote", "")
+        dirset.setdefault(a if iran_side else b, p["dir"])
+def dir_txt(d, n, links):
+    live = "direct" if n else "reverse"
+    if not d: return live if links else "-"
+    if 0 < n < links: return "%s %d/%d" % ("direct" if d == "direct" else d + ARW + "direct", n, links)
+    return d if not links or d == live else d + ARW + live
+def dir_col(d, n, links):
+    if d == "direct" and links and not n: return Y   # set direct, running reverse
+    return ""
 def agg(keyf, skip=()):
     """rows per IP; pairs whose Iran IP is in skip (cut as a whole) do not
     colour the row (a Kharej IP is not to blame for a cut Iran IP)"""
@@ -4743,6 +4760,7 @@ def agg(keyf, skip=()):
             if CUTS is not None:
                 r["cuts"] += cuts_of(i if i != "(default)" else "", k)
             r["dn"] += p.get("down_mbit", 0); r["up"] += p.get("up_mbit", 0)
+            r["dl"] = r.get("dl", 0) + p.get("direct_links", 0); r.setdefault("dirs", set()).add(p.get("dir") or dirset.get(i, ""))
             r["share"] += (p.get("eff_pct") if auto and p.get("eff_pct") is not None else p.get("share_pct", 0)) or 0
             if p.get("loss_up_pct") is not None:   # ↑: the Iran side's resends (where it reads them)
                 uw = max(p.get("up_mbit", 0), 0.01); ulw += uw; uls += p["loss_up_pct"] * uw
@@ -4767,6 +4785,9 @@ def agg(keyf, skip=()):
                 yel.append("replacing %d" % (p.get("degraded", 0) + p.get("suspect", 0)))
             if p.get("fails"): yel.append("dial fails %d" % p["fails"])
         if r["mtulo"] and r["mtu"] and r["mtulo"] >= r["mtu"]: r["mtulo"] = 0
+        ds = r.get("dirs") or {""}
+        r["dset"] = list(ds)[0] if len(ds) == 1 else "mixed"
+        r["dir"] = dir_txt(r["dset"], r.get("dl", 0), r["links"]) if len(ds) == 1 else "%d/%d direct" % (r.get("dl", 0), r["links"])
         r["loss"] = ls / lw if lw else None
         r["uloss"] = uls / ulw if ulw else None
         r["est"] = est
@@ -4877,16 +4898,18 @@ def health():
 # (cells are bare numbers). Narrow terminals drop RTT, CUTS, UP, MTU, then
 # LINKS, in that order; a column nobody has a reading for is left out.
 ipw = min(22, max([15] + [len(r["ip"]) for r in ir_rows + kh_rows]))
-GROUP = {"ip": 0, "share": 1, "links": 1, "dn": 2, "up": 2, "users": 2, "loss": 3, "rtt": 3, "mtu": 3, "cuts": 4, "state": 4}
+GROUP = {"ip": 0, "dir": 0, "share": 1, "links": 1, "dn": 2, "up": 2, "users": 2, "loss": 3, "rtt": 3, "mtu": 3, "cuts": 4, "state": 4}
 anyr = ir_rows + kh_rows
 mtuw = max([4] + [len(mtu_txt(r["mtu"], r["mtulo"])) for r in anyr])
+dirw = max([7] + [len(r["dir"]) for r in anyr])
 def cols_for(width):
-    cs = [("ip", ipw), ("share", 15), ("links", 7), ("dn", 7), ("up", 7), ("users", 7),
+    cs = [("ip", ipw), ("dir", dirw), ("share", 15), ("links", 7), ("dn", 7), ("up", 7), ("users", 7),
           ("loss", 6), ("rtt", 6), ("mtu", mtuw), ("cuts", 4), ("state", 12)]
     if all(r["rtt"] is None for r in anyr): cs = [c for c in cs if c[0] != "rtt"]
     if all(r["loss"] is None and r["uloss"] is None for r in anyr): cs = [c for c in cs if c[0] != "loss"]
     if all(not r["mtu"] for r in anyr): cs = [c for c in cs if c[0] != "mtu"]
     if CUTS is None: cs = [c for c in cs if c[0] != "cuts"]
+    if not HASDIR: cs = [c for c in cs if c[0] != "dir"]
     def need(cs):
         g = len({GROUP[k] for k, _ in cs})
         return 4 + sum(w + 1 for _, w in cs) + 2 * (g - 1)
@@ -4906,6 +4929,9 @@ def joincols(parts):
     return out
 def cell(r, key, w, top):
     if key == "ip": return short_ip(r["ip"], w).ljust(w)
+    if key == "dir":
+        c = r["dir"].ljust(w); k = dir_col(r["dset"], r.get("dl", 0), r["links"])
+        return k + c + Z if k else c
     if key == "share": return bar(r["share"], top) + ("%4.0f%%" % r["share"])
     if key == "links":
         c = ("%d/%d" % (r["links"], r["tgt"])).rjust(w)
@@ -4938,9 +4964,9 @@ def cell(r, key, w, top):
     if key == "state":
         c = r["col"] if r["state"] != "ok" else G
         return c + r["state"] + Z
-TITLES = {"share": "SHARE %", "links": "LINKS", "users": "STREAMS", "dn": "↓Mbit/s", "up": "↑Mbit/s",
+TITLES = {"dir": "DIR", "share": "SHARE %", "links": "LINKS", "users": "STREAMS", "dn": "↓Mbit/s", "up": "↑Mbit/s",
           "loss": "LOSS %", "rtt": "RTT ms", "mtu": "MTU", "cuts": "CUTS", "state": "STATE"}
-LEFT = ("ip", "share", "mtu", "state")
+LEFT = ("ip", "dir", "share", "mtu", "state")
 def title_row(label):
     out = []
     for key, w in COLSET:
@@ -5088,7 +5114,7 @@ def paths_view():
         ld = [x.get("last_drop_s") for x in (p.get("pmtu_down"), p.get("pmtu_up")) if x and x.get("pmtu_drops") and x.get("last_drop_s", 10**9) < 600]
         return du + (" (min %d)" % lo if lo else "") + (" drop %ds ago" % min(ld) if ld else ""), lvl
     mw = max([9] + [len(pmt(p)[0]) for p in paths])
-    W = (15, 15, 7 if auto else 5, 8, 4, 5, 4, 7, 7, 7, 11 if up else 8, 8, mw, 4, 11)
+    W = (15, 15, 7 if auto else 5, 8, 4, 5, 4, 7, 7, 7, 11 if up else 8, 8, mw, 4, 11, max([7] + [len(dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))) for p in paths]))
     def cells_of(p, total):
         links, target = p.get("links", 0), p.get("target", 0)
         lo, hi = ("total", "") if total else (p.get("local", ""), p.get("remote", ""))
@@ -5106,16 +5132,19 @@ def paths_view():
                 "" if total else pmt(p)[0],
                 "" if total else ("-" if cuts_of(p.get("local", ""), p.get("remote", "")) is None
                                   else str(cuts_of(p.get("local", ""), p.get("remote", "")))),
-                size(p.get("down_mb", 0)) + "/" + size(p.get("up_mb", 0))], lbad
+                size(p.get("down_mb", 0)) + "/" + size(p.get("up_mb", 0)),
+                "" if total else dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))], lbad
     # AUTO and NEW only when some path has them; MTU / CUTS only with readings
     drop = {i for i, key in ((5, "auto_factor"), (6, "new_pct")) if all(p.get(key) is None for p in paths)}
     if all(pmtu(p) is None for p in paths): drop.add(12)
     if CUTS is None: drop.add(13)
-    J = lambda cells, start=0: " ".join(c for i, c in enumerate(cells) if i >= start and i not in drop)
+    if not HASDIR: drop.add(15)
+    ORDER = [0, 1, 15] + list(range(2, 15))
+    J = lambda cells, start=0: " ".join(cells[i] for i in ORDER if i >= start and i not in drop)
     def pad(cells):
-        return [c.ljust(W[i]) if i < 2 or i == 12 else c.rjust(W[i]) for i, c in enumerate(cells)]
-    print("  " + B + J(pad(["THIS SERVER", "OTHER SERVER", "SHARE", "LINKS", "NOW", "AUTO", "NEW", "STREAMS", "DOWN", "UP", "LOSS D/U" if up else "LOSS D", "RTT ms", "MTU D/U", "CUTS", "TOTAL D/U"])) + "  STATE" + Z)
-    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", (time.strftime("%m-%d %H:%M", time.localtime(since)) if since else "bytes")])) + Z)
+        return [c.ljust(W[i]) if i < 2 or i in (12, 15) else c.rjust(W[i]) for i, c in enumerate(cells)]
+    print("  " + B + J(pad(["THIS SERVER", "OTHER SERVER", "SHARE", "LINKS", "NOW", "AUTO", "NEW", "STREAMS", "DOWN", "UP", "LOSS D/U" if up else "LOSS D", "RTT ms", "MTU D/U", "CUTS", "TOTAL D/U", "DIR"])) + "  STATE" + Z)
+    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", (time.strftime("%m-%d %H:%M", time.localtime(since)) if since else "bytes"), "set%snow" % ARW])) + Z)
     for p in paths:
         c, lbad = cells_of(p, False)
         c = pad(c)
@@ -5127,6 +5156,8 @@ def paths_view():
         if lbad: c[10] = R + c[10] + Z
         ml = pmt(p)[1]
         if ml: c[12] = (R if ml == 2 else Y) + c[12] + Z
+        k = dir_col(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))
+        if k: c[15] = k + c[15] + Z
         if c[13].strip() not in ("", "-", "0"): c[13] = Y + c[13] + Z
         s, sc = pstate(p)
         print("  " + J(c) + "  " + sc + s + Z)
@@ -5150,6 +5181,7 @@ def paths_view():
     print("  " + D + " · ".join(l1) + Z)
     print("  " + D + " · ".join(l2) + Z)
     print("  " + D + " · ".join(l3) + Z)
+    if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
     if side == "listen":
         print("  " + D + "Rows are the addresses this server is reached on; " +
               ("targets and shares as the Kharej server reports them." if rep else "targets split the live links by its shares.") + Z)
@@ -5213,6 +5245,7 @@ def legend():
     print("  " + D + "cut N% = auto took it out at N% loss and keeps probing it · cut a/b = a of its b paths cut" + Z)
     print("  " + D + "STREAMS = user streams on its links (a connection rides 2+) · LINKS = live/target · CUTS = auto cuts in the last 24 h" + Z)
     print("  " + D + "MTU = path MTU median, the lower direction (min = its lowest link) · red under 1280, yellow a link under 1280 or a drop in 10 min" + Z)
+    if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
     more = []
     src = {"advert": "the other server's announcement", "local": "this config",
            "announces": "this config (announced to the other server)"}.get(st.get("lb_source", ""), "")
@@ -6451,6 +6484,7 @@ nm_tunnel_actions(){ # unit
 # (Go); this screen renders its output and passes the choices through. Every
 # change: semantic diff + safe apply (auto-rollback) under the admin lock. A
 # binary without `hs2 lb` falls back to the classic LB screen.
+nm_has_dir(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbdir( |$)"; }   # l689
 nm_has_lb(){ [ -x "$BIN" ] && "$BIN" lb --supported >/dev/null 2>&1; }
 nm_lbx(){ "$BIN" lb "$@" --lang "$NM_LANG" </dev/tty || true; }   # never trips set -e
 nm_lb_classic(){
@@ -6474,6 +6508,10 @@ nm_lb(){
     say "   4) $(nm_t "Add a local IP" "افزودن IP محلی")   5) $(nm_t "Remove a local IP" "حذف IP محلی")"
     say "   6) $(nm_t "Split weights equally" "تقسیم مساوی وزن‌ها")"
     say "   7) $(nm_t "Park an IP for N hours (weight 0, restored by itself)" "پارک یک IP برای N ساعت (وزن ۰، خودکار برمی‌گردد)")   8) $(nm_t "Unpark" "خروج از پارک")"
+    if nm_has_dir; then
+      say "   d) $(nm_t "Direction of an IP: reverse / direct / auto (Iran server)" "جهت مسیر یک IP: ریورس / دایرکت / خودکار (سرور ایران)")"
+      say "   a) $(nm_t "Accept direct paths: domain certificate (Kharej server)" "پذیرش مسیر دایرکت: گواهی دامنه (سرور خارج)")"
+    fi
     if [ "$NM_MODE" = advanced ]; then
       say "   9) $(nm_t "Weights editor (ip=w,…; sum 100)" "ویرایش وزن‌ها (ip=w,…؛ جمع ۱۰۰)")   m) $(nm_t "Mode fixed / auto" "حالت ثابت / خودکار")"
       say "   c) $(nm_t "Classic LB screen" "صفحهٔ کلاسیک LB")"
@@ -6503,6 +6541,22 @@ nm_lb(){
          [ -n "$ip" ] && [ -n "$h" ] && nm_lock && { nm_lbx park -u "$NM_U" --ip "$ip" --hours "$h"; nm_unlock; nm_pause; } ;;
       8) nm_ask ip "$(nm_t "IP to unpark: " "IP برای خروج از پارک: ")"
          [ -n "$ip" ] && nm_lock && { nm_lbx unpark -u "$NM_U" --ip "$ip"; nm_unlock; nm_pause; } ;;
+      d|D) nm_has_dir || continue
+         nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
+         nm_ask w "$(nm_t "Direction (reverse/direct/auto): " "جهت (reverse/direct/auto): ")"
+         ex=()
+         case "$w" in
+           direct|auto) nm_ask h "$(nm_t "Domain(s) of the Kharej server, comma separated, [:port] optional (Enter = the one already set): " "دامنه(های) سرور خارج با ویرگول انگلیسی، پورت اختیاری (Enter = همان دامنهٔ تنظیم‌شده): ")"
+             [ -n "$h" ] && ex+=(--host "$h") ;;
+           reverse) ;;
+           *) continue ;;
+         esac
+         nm_lock && { nm_lbx dir -u "$NM_U" --ip "$ip" ${ex[@]+"${ex[@]}"} "$w"; nm_unlock; nm_pause; } ;;
+      a|A) nm_has_dir || continue
+         nm_ask w "$(nm_t "Certificate file of the domain (or off): " "فایل گواهی دامنه (یا off برای خاموش): ")"; [ -n "$w" ] || continue
+         if [ "$w" = off ]; then nm_lock && { nm_lbx direct-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
+         nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
+         nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;
       9) [ "$NM_MODE" = advanced ] || continue
          nm_ask w "$(nm_t "Weights (ip=w,ip=w; sum 100): " "وزن‌ها (ip=w,ip=w؛ جمع ۱۰۰): ")"
          [ -n "$w" ] && nm_lock && { nm_lbx weights -u "$NM_U" "$w"; nm_unlock; nm_pause; } ;;

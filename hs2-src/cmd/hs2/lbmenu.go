@@ -8,6 +8,8 @@ package main
 //	hs2 lb history -u U [--hours 24]              cut / recovery / flap events per path
 //	hs2 lb suggest -u U [--peer IP]               ping the peer(s) from every local IP, rank, suggest the primary
 //	hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tls]
+//	hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT]]  who dials this path (Iran; lb_direct.go)
+//	hs2 lb direct-listen -u U --cert F --key F [--port N] | off            Kharej: accept direct paths
 //	hs2 lb remove-ip -u U --ip X
 //	hs2 lb mode    -u U fixed|auto
 //	hs2 lb weights -u U ip=w,ip=w… | --equal
@@ -27,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -68,7 +71,7 @@ func lbCmd(args []string) {
 		lbSuggestCmd(rest)
 	case "parks":
 		lbParksCmd(rest)
-	case "add-ip", "remove-ip", "mode", "weights", "park", "unpark":
+	case "add-ip", "remove-ip", "mode", "weights", "park", "unpark", "dir", "direct-listen":
 		os.Exit(lbChangeCmd(sub, rest))
 	default:
 		fmt.Println("unknown lb command: " + sub)
@@ -84,7 +87,9 @@ func lbTableRows(ls liveStatus) [][]string {
 		rows = append(rows, lbRow(p.Local+" > "+p.Remote, p))
 	}
 	if ls.LBTotal != nil {
-		rows = append(rows, lbRow(tr("total", "جمع"), *ls.LBTotal))
+		t := lbRow(tr("total", "جمع"), *ls.LBTotal)
+		t[1] = "" // a total has no direction
+		rows = append(rows, t)
 	}
 	return rows
 }
@@ -120,7 +125,7 @@ func lbRow(name string, p engine.LBPathView) []string {
 	if mtu == "" {
 		mtu = "-"
 	}
-	return []string{name, share, fmt.Sprintf("%d/%d", p.Links, p.Target), strconv.Itoa(p.Users),
+	return []string{name, lbDirText(p), share, fmt.Sprintf("%d/%d", p.Links, p.Target), strconv.Itoa(p.Users),
 		fmt.Sprintf("↓%.1f ↑%.1f", p.DownMbit, p.UpMbit), loss, rtt, mtu, auto, lbPathState(p)}
 }
 
@@ -133,7 +138,7 @@ func renderLBTable(ls liveStatus, hist map[string]int) string {
 	}
 	// ou180: a path's count is the user streams on its links (mconn subs: a
 	// connection rides two or more), on both sides — named so, not "users"
-	hdr := []string{tr("path", "مسیر"), tr("share/eff", "سهم/مؤثر"), tr("links", "لینک"), tr("subs", "زیراتصال"),
+	hdr := []string{tr("path", "مسیر"), tr("direction", "جهت"), tr("share/eff", "سهم/مؤثر"), tr("links", "لینک"), tr("subs", "زیراتصال"),
 		"Mbit", tr("loss", "افت"), "RTT ms", "MTU", tr("auto", "خودکار"), tr("state", "وضعیت")}
 	if hist != nil {
 		hdr = append(hdr, tr("cuts 24h", "قطع ۲۴س"))
@@ -1069,6 +1074,9 @@ func lbChangeCmd(sub string, args []string) int {
 	cert := fs.String("cert", "", "add-ip: certificate on this IP (listening side)")
 	key := fs.String("key", "", "add-ip: key on this IP")
 	front := fs.String("front", "tls", "add-ip: front on this IP (tls; then hs2 reality front … for reality / both)")
+	host := fs.String("host", "", "dir / add-ip --dir: the Kharej server's domain[:port], several comma separated (direct and auto need it)")
+	dirF := fs.String("dir", "", "add-ip: direction of this IP (Iran server): reverse | direct | auto")
+	port := fs.Int("port", 0, "direct-listen: port (default: the tunnel's port)")
 	equal := fs.Bool("equal", false, "weights: split equally")
 	hours := fs.Float64("hours", 0, "park: hours")
 	sweep := fs.Bool("sweep", false, "park: restore expired parks (the timer)")
@@ -1083,12 +1091,12 @@ func lbChangeCmd(sub string, args []string) int {
 		return parkSweep(time.Now())
 	}
 	switch sub {
-	case "add-ip", "remove-ip", "park", "unpark":
+	case "add-ip", "remove-ip", "park", "unpark", "dir":
 		// "[2001:db8::1]" (as written in addr) is accepted; a zone
 		// (fe80::1%eth0) or a non-IP is refused HERE — park/unpark went
 		// on with net.ParseIP(...) == nil, i.e. the IP "<nil>".
 		v, ok := userIP(*ip)
-		if _, auto := lbAutoSpec(*ip); auto && (sub == "add-ip" || sub == "remove-ip") {
+		if _, auto := lbAutoSpec(*ip); auto && (sub == "add-ip" || sub == "remove-ip" || sub == "dir") {
 			v, ok = lbEntryKey(*ip), true // b333: this server's current IPv6 (lbauto6.go)
 		}
 		if !ok {
@@ -1119,7 +1127,7 @@ func lbChangeCmd(sub string, args []string) int {
 		if _, auto := lbAutoSpec(*ip); auto { // b333: follows this server's IPv6 (Hetzner: new one each boot)
 			fmt.Println("lb: " + checkAuto6Line(*ip))
 			nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) {
-				return addIPList(fc, l, lbIP{IP: *ip, SNI: *sni, CertFile: *cert, KeyFile: *key}, *weight, localPublicIPs())
+				return addIPList(fc, l, lbIP{IP: *ip, SNI: *sni, CertFile: *cert, KeyFile: *key, Dir: *dirF, DirectHost: *host}, *weight, localPublicIPs())
 			})
 			break
 		}
@@ -1140,7 +1148,7 @@ func lbChangeCmd(sub string, args []string) int {
 			return 1
 		}
 		nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) {
-			return addIPList(fc, l, lbIP{IP: p.String(), SNI: *sni, CertFile: *cert, KeyFile: *key}, *weight, localPublicIPs())
+			return addIPList(fc, l, lbIP{IP: p.String(), SNI: *sni, CertFile: *cert, KeyFile: *key, Dir: *dirF, DirectHost: *host}, *weight, localPublicIPs())
 		})
 	case "remove-ip":
 		p := net.ParseIP(*ip)
@@ -1151,6 +1159,49 @@ func lbChangeCmd(sub string, args []string) int {
 			rfc.BindLocalIP = ""
 		}
 		nb, err = withOwnList(cur, rfc, func(l []lbIP) ([]lbIP, error) { return removeIP(l, *ip) })
+	case "dir": // l689: who dials this path (lb_direct.go)
+		if len(pos) != 1 {
+			fmt.Println("usage: hs2 lb dir -u U --ip IP reverse|direct|auto [--host DOMAIN[:PORT]]")
+			return 2
+		}
+		if fc.Mode != "dial" {
+			fmt.Println(tr("ERROR: the direction is set on the Iran server, for its own addresses", "خطا: جهت مسیر روی سرور ایران و برای نشانی‌های همان سرور تنظیم می‌شود"))
+			return 1
+		}
+		nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) { return setDirIP(fc, l, *ip, pos[0], *host) })
+	case "direct-listen": // l689: Kharej's listener for the direct paths
+		off := len(pos) == 1 && pos[0] == "off"
+		if !off && (*cert == "" || *key == "") {
+			fmt.Println("usage: hs2 lb direct-listen -u U --cert FILE --key FILE [--port N] | off")
+			return 2
+		}
+		m, e := loadConfigMap(cur)
+		if e != nil || !lbOn(fc) {
+			fmt.Println(tr("ERROR: lb is off — add a local IP first", "خطا: lb خاموش است — اول یک IP محلی اضافه کنید"))
+			return 1
+		}
+		if !off {
+			if _, e := newCertReloader(*cert, *key); e != nil {
+				fmt.Printf(tr("ERROR: certificate: %v\n", "خطا: گواهی: %v\n"), e)
+				return 1
+			}
+		}
+		lb := *fc.LB
+		lb.Direct = nil
+		if !off {
+			lb.Direct = &lbDirectListen{Port: *port, CertFile: *cert, KeyFile: *key}
+		}
+		nfc := fc
+		nfc.LB = &lb
+		if e := validateLB(nfc); e != nil {
+			fmt.Println("ERROR: " + e.Error())
+			return 1
+		}
+		m["lb"] = lb
+		nb, err = marshalConfig(m)
+		if err == nil {
+			nb = keepPrivateKeys(cur, nb)
+		}
 	case "mode":
 		if len(pos) != 1 || (pos[0] != "fixed" && pos[0] != "auto") {
 			fmt.Println("usage: hs2 lb mode -u U fixed|auto")
@@ -1217,7 +1268,10 @@ func lbChangeCmd(sub string, args []string) int {
 		fmt.Println("ERROR: " + err.Error())
 		return 1
 	}
-	rc := safeApplyNew(*unit, path, cur, nb, "lb-"+sub, *within, *yes, *dry)
+	// A change inside a running lb is taken with a reload (lbreload.go), so no
+	// user is cut; a restart only when lb goes on or off, or the running hs2
+	// does not say it reads the section again (lb_reload in its status).
+	rc := safeApplyMode(*unit, path, cur, nb, "lb-"+sub, *within, *yes, *dry, lbReloads(path, cur, nb))
 	if rc == 0 && !*dry && after != nil {
 		if st, ok := loadState(*unit); ok && st.live() {
 			after()
@@ -1228,6 +1282,30 @@ func lbChangeCmd(sub string, args []string) int {
 			"دوطرفه: فهرست‌های lb روی هر دو سرور هستند. اگر خط بالا خواست، کد چاپ‌شدهٔ `hs2 tunnel join --update` را روی سرور مقابل اجرا کنید."))
 	}
 	return rc
+}
+
+// lbReloads: from cur to nb only the lb section changes, it stays on, and the
+// running process (its fresh status file) takes it on SIGHUP.
+func lbReloads(path string, cur, nb []byte) bool {
+	var a, b fileConfig
+	if json.Unmarshal(cur, &a) != nil || json.Unmarshal(nb, &b) != nil || !lbOn(a) || !lbOn(b) {
+		return false
+	}
+	var ma, mb map[string]any
+	if json.Unmarshal(cur, &ma) != nil || json.Unmarshal(nb, &mb) != nil {
+		return false
+	}
+	delete(ma, "lb")
+	delete(mb, "lb")
+	if !reflect.DeepEqual(ma, mb) {
+		return false
+	}
+	raw, err := os.ReadFile(statusPath(path))
+	var st struct {
+		Updated int64 `json:"updated"`
+		Reload  bool  `json:"lb_reload"`
+	}
+	return err == nil && json.Unmarshal(raw, &st) == nil && st.Reload && time.Now().Unix()-st.Updated < 30
 }
 
 func setLang(l string) {

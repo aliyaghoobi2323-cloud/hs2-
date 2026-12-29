@@ -54,6 +54,9 @@ func lbPathLine(name string, p engine.LBPathView) string {
 	if m := lbPmtuText(p); m != "" {
 		s += " · mtu " + m
 	}
+	if p.Dir != "" && name != "total" {
+		s += " · " + lbDirText(p)
+	}
 	return s + " · " + lbPathState(p)
 }
 

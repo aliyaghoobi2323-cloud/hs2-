@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/obfs"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
 )
 
@@ -39,6 +40,7 @@ type IranConfig struct {
 	// dials in.
 	RevServer   tlscarrier.Acceptor // reverse: the listen side of the link front (nil: direct)
 	RevListener net.Listener
+	RevDirect   *DirectKeeper // l689: paths this side dials itself (nil: none)
 	// LB advertises capLB to the exit (lb enabled on this side: it listens on,
 	// or dials, extra IPs). A Dialer built by NewLBLinkDialer reports its
 	// per-path state in the stats.
@@ -281,10 +283,17 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 	if edgeQueue.on {
 		go edgeQueue.run(ctx, logf)
 	}
+	if reverse && cfg.RevDirect != nil {
+		lm.wantTurn = cfg.RevDirect.WantTurn
+	}
 	go lm.Run(ctx)
 	l559Start(ctx, lm, cfg.Ports) // HS2_L559_PROBE (l559_probe.go)
 	if reverse {
 		go acceptReverseLinks(ctx, cfg.RevListener, cfg.RevServer, lm, logf)
+		if k := cfg.RevDirect; k != nil {
+			sampler := obfs.NewHTTPSLengthSampler()
+			go k.run(ctx, func(car *tlscarrier.Carrier, from string) { serveEdgeCarrier(ctx, car, from, lm, sampler, logf) })
+		}
 	}
 
 	for _, p := range cfg.Ports {
