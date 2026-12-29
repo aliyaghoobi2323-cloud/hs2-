@@ -90,6 +90,21 @@ func tcpAckState(tc *net.TCPConn) (srtt time.Duration, acked uint64, unacked uin
 	return
 }
 
+// l683AckState: tcpAckState و شمار بسته‌های دادهٔ فرستاده، بازفرست‌ها هم (HS2_L664_TXSTALL).
+func l683AckState(tc *net.TCPConn) (srtt time.Duration, acked uint64, unacked, sent uint32, rtoLoss, ok bool) {
+	rc, err := tc.SyscallConn()
+	if err != nil {
+		return
+	}
+	rc.Control(func(fd uintptr) {
+		if i, e := tcpInfo(int(fd)); e == nil {
+			srtt, acked, unacked, sent, ok = time.Duration(i.Rtt)*time.Microsecond, i.Bytes_acked, i.Unacked, i.Data_segs_out, true
+			rtoLoss = i.Ca_state == 4 && i.Backoff > 0
+		}
+	})
+	return
+}
+
 // tcpDarkInfo (HS2_MCONN_DARKCALL, mconn_darkcall.go): cumulative bytes
 // acked, bytes in flight, the RTO backoff exponent and the socket's total
 // retransmits (ok=false: unknown).

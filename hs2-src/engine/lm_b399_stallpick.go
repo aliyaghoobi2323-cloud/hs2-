@@ -304,9 +304,9 @@ func (m *LinkManager) b399Loop(ctx context.Context) {
 			for _, ml := range mls {
 				mtrs = append(mtrs, ml.mtr)
 			}
-			tx.apply(obs, mtrs, now, x, func(i int) (srtt time.Duration, acked uint64, unacked uint32, rto, ok bool) {
+			tx.apply(obs, mtrs, now, x, func(i int) (srtt time.Duration, acked uint64, unacked, sent uint32, rto, ok bool) {
 				if tc := linkTCPConn(mls[i].link); tc != nil {
-					srtt, acked, unacked, rto, ok = tcpAckState(tc)
+					srtt, acked, unacked, sent, rto, ok = l683AckState(tc)
 				}
 				return
 			})

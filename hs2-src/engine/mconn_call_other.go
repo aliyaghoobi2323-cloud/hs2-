@@ -17,6 +17,10 @@ func tcpAckState(*net.TCPConn) (time.Duration, uint64, uint32, bool, bool) {
 	return 0, 0, 0, false, false
 }
 
+func l683AckState(*net.TCPConn) (srtt time.Duration, acked uint64, unacked, sent uint32, rtoLoss, ok bool) {
+	return
+}
+
 func tcpDarkInfo(*net.TCPConn) (acked uint64, unacked uint32, backoff uint8, retrans uint32, ok bool) {
 	return 0, 0, 0, 0, false
 }

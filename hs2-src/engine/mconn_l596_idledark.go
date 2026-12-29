@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -180,8 +181,23 @@ func l596Silent(s *msub, nowc int64) bool {
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= th && time.Duration(nowc-ps) >= th
 }
 
+// l683AnyFrom: s has a sequence chunk at or past from (else l596ResendLocked has nothing to send; it is asked every
+// tick for as long as the link is silent, and built and sorted the whole list each time).
+func l683AnyFrom(s *msub, from uint64) bool {
+	for _, r := range s.sent {
+		if r.c.off >= from {
+			return true
+		}
+	}
+	at := func(c *mchunk) bool { return c.seq() && c.off >= from }
+	return slices.ContainsFunc(s.q, at) || s.cur != nil && at(s.cur) || slices.ContainsFunc(s.curMore, at)
+}
+
 // l596ResendLocked: what s kept from the lone copy on goes to a live sub too.
 func (m *mConn) l596ResendLocked(s *msub, now time.Time, nowc int64) {
+	if !l683AnyFrom(s, max(m.l596Off, s.l596End, s.l595End)) {
+		return
+	}
 	var b *msub
 	for _, x := range m.subs {
 		if l477TargetOK(x, s, nowc) && !l596Silent(x, nowc) && (b == nil || x.qBytes < b.qBytes) {

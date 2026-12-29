@@ -22,6 +22,16 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p28 — GitHub release 2026-12-29: rel69r-rc15p27 + light users through an Iran->Kharej cut (l664, l671, l683)
+
+Source = branch p28 (code `6a28a128`), since rel69r-rc15p27 `57646511`. No wire change; the installer and the hand-off scripts are
+unchanged.
+
+- **on** (Iran): `HS2_L664_TXSTALL`, `HS2_L664_TXMARK`: when a path still receives but nothing sent on it arrives, it counts as cut and
+  its links as dark. Other kinds of cut are left alone.
+- the l596 resend no longer rebuilds and sorts its list on every look when it has nothing new to send (both ends, no key).
+- Lab, 11 cut blocks (two rc15p27 arms : rc15p28): idle timeouts 2915:3352 -> 44, broken light connections 3137:3605 -> 81.
+
 ## rel69r-rc15p27 — GitHub release 2026-12-26: rel69r-rc15p26 + light users through a path cut (l650, l655, l662-l664, l666, l668, l669, l676, l677)
 
 Source = branch l678 (code `57646511`), since rel69r-rc15p26 `94fb32b7`. No wire change; the installer and the hand-off scripts are

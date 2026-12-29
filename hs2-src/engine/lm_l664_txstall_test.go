@@ -47,9 +47,9 @@ func (s *l664Sim) tick(key, fwd, rx, write bool) bool {
 		obs[i] = b399Obs{path: map[bool]string{true: "A>k", false: "B>k"}[i < 6], lastRd: m.lastRd.Load(), pendSn: m.pendSince.Load()}
 	}
 	if key {
-		s.j.apply(obs, s.mtr, s.now, int64(300*time.Millisecond), func(i int) (time.Duration, uint64, uint32, bool, bool) {
+		s.j.apply(obs, s.mtr, s.now, int64(300*time.Millisecond), func(i int) (time.Duration, uint64, uint32, uint32, bool, bool) {
 			s.calls++
-			return 80 * time.Millisecond, s.acked[i], 1, s.backoff[i] > 0 && s.rto, true
+			return 80 * time.Millisecond, s.acked[i], 1, 0, s.backoff[i] > 0 && s.rto, true
 		})
 	}
 	st, _ := b399Judge(obs, s.now, int64(300*time.Millisecond), s.prev, 0, nil)
@@ -116,11 +116,11 @@ func TestL664TxOneLink(t *testing.T) {
 			obs[i].lastRd = s.now
 			s.mtr[i].lastWr.Store(s.now)
 		}
-		s.j.apply(obs, s.mtr, s.now, int64(300*time.Millisecond), func(i int) (time.Duration, uint64, uint32, bool, bool) {
+		s.j.apply(obs, s.mtr, s.now, int64(300*time.Millisecond), func(i int) (time.Duration, uint64, uint32, uint32, bool, bool) {
 			if i == 0 {
-				return 0, ack, 1, false, true
+				return 0, ack, 1, 0, false, true
 			}
-			return 0, 7, 1, true, true // دو لینک مانده در backoff
+			return 0, 7, 1, 0, true, true // دو لینک مانده در backoff
 		})
 		for i, o := range obs {
 			if o.lastRd != s.now {
@@ -136,12 +136,12 @@ func TestL664TxOneLink(t *testing.T) {
 		mo[i] = b399Obs{path: "A>k", lastRd: s.now}
 	}
 	n := 0
-	(&l664Judge{}).apply(mo, many, s.now, 1, func(int) (time.Duration, uint64, uint32, bool, bool) { n++; return 0, 1, 0, false, true })
+	(&l664Judge{}).apply(mo, many, s.now, 1, func(int) (time.Duration, uint64, uint32, uint32, bool, bool) { n++; return 0, 1, 0, 0, false, true })
 	if n != l664Per {
 		t.Fatalf("%d reads, cap %d", n, l664Per)
 	}
 	n = 0
-	(&l664Judge{}).apply(mo, many, s.now+2*b399Live, 1, func(int) (time.Duration, uint64, uint32, bool, bool) { n++; return 0, 1, 0, false, true })
+	(&l664Judge{}).apply(mo, many, s.now+2*b399Live, 1, func(int) (time.Duration, uint64, uint32, uint32, bool, bool) { n++; return 0, 1, 0, 0, false, true })
 	if n != 0 {
 		t.Fatalf("%d reads of links that wrote nothing", n)
 	}
