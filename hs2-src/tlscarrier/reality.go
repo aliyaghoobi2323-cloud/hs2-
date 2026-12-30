@@ -28,6 +28,7 @@ package tlscarrier
 // FallbackRateBps; FallbackMaxSeconds caps the duration).
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/aes"
@@ -1549,7 +1550,8 @@ func (r *RealityServer) serveTunnel(ctx context.Context, raw net.Conn, pre []byt
 	if r.inner != nil {
 		key = r.inner.SharedKey
 	}
-	nonce, more, ok := parseClientAuth(key, ekm, b[:n])
+	shared := key
+	key, nonce, more, ok := authKeyOf(shared, ekm, b[:n])
 	if !ok {
 		// The signal proves the reality key, not the tunnel key: a peer of a
 		// different tunnel sharing the reality key. Nothing to cover here.
@@ -1576,7 +1578,7 @@ func (r *RealityServer) serveTunnel(ctx context.Context, raw net.Conn, pre []byt
 	realityStats.authed.Add(1)
 	r.Counters.Reality.Add(1)
 	r.Peers.Learn(raw.RemoteAddr())
-	onTunnel(&Carrier{conn: tconn})
+	onTunnel(&Carrier{conn: tconn, probe: !bytes.Equal(key, shared)})
 }
 
 // fallback splices client <-> target byte for byte (pending = client bytes

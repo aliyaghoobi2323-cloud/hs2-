@@ -1,0 +1,384 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tou"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
+)
+
+// The carrier of an lb path: plain TCP, or the same TCP inside an encrypted
+// UDP carrier (package tou, a process of its own). cmd/hs2/lb_tou.go decides;
+// here is what the engine needs for it: the block the two sides exchange, the
+// links' mark, and the path probe.
+//
+// Block: at the very end of either side's lb advert (version 4), after the
+// report, front and serving blocks:
+//
+//	[touBlockMagic][1][len u16 BE][JSON TouBlock]
+//
+// A side with nothing to say sends none and the bytes are as before. An older
+// peer stops reading before it.
+
+const (
+	lbAdvertVerTou = 4
+	touBlockMagic  = 0xF7
+	touBlockVer    = 1
+	touBlockMax    = 32 << 10 // 32 pairs need about 9 KB
+)
+
+var touBlockLost atomic.Uint64
+
+// TouBlock is one side's part. Iran says what it wants, Kharej (which dials
+// every link of a reverse tunnel, so it decides) what is.
+type TouBlock struct {
+	// Iran
+	Want map[string]string  `json:"want,omitempty"` // its address -> udp | auto
+	Auto *tou.AutoConf      `json:"auto,omitempty"`
+	Loss map[string]float64 `json:"loss,omitempty"` // path -> UDP loss of what Iran sends, %
+	// Kharej
+	Listen bool      `json:"listen,omitempty"` // it has a UDP port open
+	Pairs  []TouPair `json:"pairs,omitempty"`
+}
+
+// TouPair is one path's carrier.
+type TouPair struct {
+	K    string `json:"k"`             // Kharej address of the path
+	I    string `json:"i"`             // Iran address of the path
+	UDP  string `json:"udp"`           // Kharej's outer ip:port
+	KIn  string `json:"k_in"`          // inner addresses
+	IIn  string `json:"i_in"`          //
+	MTU  int    `json:"mtu,omitempty"` // outer
+	On   bool   `json:"on,omitempty"`  // new links go through it now
+	Why  string `json:"why,omitempty"` // of the last change
+	At   int64  `json:"at,omitempty"`  // its time, unix s
+	Loss string `json:"loss,omitempty"`
+	// Kharej's carrier refuses Iran's hellos: Iran's clock is this many seconds behind
+	Clock int64 `json:"clock,omitempty"`
+}
+
+// SetTou connects the carrier block (before the tunnel starts): mine builds
+// this side's block, peer gets the other side's after each exchange (nil: it
+// sent none).
+func (a *LBAdvert) SetTou(mine func() *TouBlock, peer func(*TouBlock)) {
+	a.mu.Lock()
+	a.tou, a.onTou = mine, peer
+	a.mu.Unlock()
+}
+
+// Kick asks for an exchange now (the edge's side only).
+func (a *LBAdvert) Kick() {
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (a *LBAdvert) touOut() []byte {
+	a.mu.Lock()
+	f := a.tou
+	a.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	t := f()
+	if t == nil {
+		return nil
+	}
+	js, err := json.Marshal(t)
+	if err == nil && len(js) > touBlockMax { // first without what is only shown
+		c := *t
+		c.Loss, c.Pairs = nil, slices.Clone(t.Pairs)
+		for i := range c.Pairs {
+			c.Pairs[i].Why, c.Pairs[i].Loss = "", ""
+		}
+		js, err = json.Marshal(&c)
+	}
+	if err != nil || len(js) > touBlockMax {
+		if touBlockLost.Add(1) == 1 {
+			log.Printf("lb via: the block about the UDP carriers is not sent to the other server: %d bytes, at most %d (%v)", len(js), touBlockMax, err)
+		}
+		return nil
+	}
+	b := []byte{touBlockMagic, touBlockVer, 0, 0}
+	binary.BigEndian.PutUint16(b[2:], uint16(len(js)))
+	return append(b, js...)
+}
+
+func (a *LBAdvert) gotTou(br *bufio.Reader, ver byte) {
+	a.mu.Lock()
+	f := a.onTou
+	a.mu.Unlock()
+	if f == nil {
+		return
+	}
+	if ver < lbAdvertVerTou {
+		f(nil)
+		return
+	}
+	if t, err := readTouBlock(br); err == nil {
+		f(t)
+	}
+}
+
+var errTouBlock = errors.New("lb advert: malformed carrier block")
+
+func readTouBlock(r io.Reader) (*TouBlock, error) {
+	var h [4]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(h[2:]))
+	if h[0] != touBlockMagic || h[1] < 1 || n > touBlockMax {
+		return nil, errTouBlock
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, err
+	}
+	var t TouBlock
+	if json.Unmarshal(b, &t) != nil {
+		return nil, errTouBlock
+	}
+	return &t, nil
+}
+
+// readReplyTail is readFrontTail that leaves a carrier block unread: with
+// version 4 the report and the front block may both be absent before it.
+func readReplyTail(br *bufio.Reader, l []LBAdvertIP, ver byte) (rep LBReport, got bool) {
+	if ver < lbAdvertVerTou {
+		return readFrontTail(br, l)
+	}
+	next := func(magic byte) bool {
+		b, err := br.Peek(1)
+		return err == nil && b[0] == magic
+	}
+	if next(lbReportMagic) {
+		rep, got = readReport(br)
+	}
+	if next(frontExtMagic) {
+		if m, err := readFrontExt(br); err == nil {
+			attachFronts(l, m)
+		}
+	}
+	return rep, got
+}
+
+// ---- links ---------------------------------------------------------------------
+
+func insideTou(c net.Conn) bool { return touaddr.Inside(c) }
+
+var (
+	// LBUDPWant (Iran, set once before the tunnel starts): should links of a
+	// path ("local>remote") run over UDP; known false: leave them.
+	LBUDPWant func(path string) (udp, known bool)
+	// LBViaOf: the configured carrier of a status row's path.
+	LBViaOf func(local, remote string) string
+)
+
+// LBUDPDead (Iran, set once before the tunnel starts): the path's carrier is
+// down now. Its links hear nothing, but the ordinary rule takes 12 s to see
+// that; they take no new connections at once, and again when it is back.
+var LBUDPDead func(path string) bool
+
+func deadCarrier(m *linkMeter) bool {
+	return LBUDPDead != nil && m != nil && m.udp && LBUDPDead(m.path)
+}
+
+// SpareLinks asks the pool for up to n links beyond its target (0: no pool,
+// at its cap, or enough pending). It returns how many were started.
+func (b *LB) SpareLinks(n int) int {
+	b.mu.Lock()
+	f := b.spare
+	b.mu.Unlock()
+	if f == nil {
+		return 0
+	}
+	return f(n)
+}
+
+func wrongCarrier(m *linkMeter) bool {
+	if LBUDPWant == nil {
+		return false
+	}
+	udp, known := LBUDPWant(m.path)
+	return known && udp != m.udp
+}
+
+// SetCarrier tells the balancer what carries a path's new links. On a change
+// everything it measured there was about the other carrier: the path starts
+// afresh, and links still on the other one do not count for it any more.
+func (b *LB) SetCarrier(name string, udp bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.carrier[name] == udp {
+		return
+	}
+	if b.carrier == nil {
+		b.carrier = map[string]bool{}
+	}
+	b.carrier[name] = udp
+	delete(b.acc2, name)
+	delete(b.judgeCool, name)
+	if b.judge != nil {
+		delete(b.judge.p, name)
+	}
+	if i := b.indexLocked(name); i >= 0 {
+		b.until[i], b.fails[i], b.mult[i], b.qual[i] = time.Time{}, 0, 1, lbQual{}
+		b.dials[i], b.dfails[i], b.cfails[i] = 0, 0, 0
+		if i < len(b.backoff) {
+			b.backoff[i] = time.Time{}
+		}
+	}
+}
+
+// TurnCarrier closes one idle link that runs over the other carrier than its
+// path uses now (see TurnLinks). warm: the path keeps its plain links.
+func (b *LB) TurnCarrier(udp func(p LBPath) bool, warm func(path string) bool) string {
+	return b.turnIdle(udp, func(m *linkMeter) (bool, bool) { return m.udp, m.udp || !warm(m.path) })
+}
+
+// LinkCount is one live link's TCP counters.
+type LinkCount struct {
+	Link         any
+	Path         string
+	UDP          bool
+	Segs, Resent uint64
+}
+
+// LinkCounts reads the dialing side's live links.
+func (b *LB) LinkCounts() []LinkCount {
+	type one struct {
+		LinkCount
+		f func() (tcpStat, bool)
+	}
+	b.mu.Lock()
+	var ls []one
+	for k, h := range b.hooks {
+		if i, ok := b.held[k]; ok && h.mtr != nil && h.stats != nil {
+			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp}, h.stats})
+		}
+	}
+	b.mu.Unlock()
+	out := make([]LinkCount, 0, len(ls))
+	for _, l := range ls {
+		if !l.UDP {
+			st, ok := l.f()
+			if !ok {
+				continue
+			}
+			l.Segs, l.Resent = uint64(st.segsOut), st.retrans
+		}
+		out = append(out, l.LinkCount)
+	}
+	return out
+}
+
+// ---- the path probe ---------------------------------------------------------------
+
+// A probe (tlscarrier/probe.go) carries probeBytes each way over the path's
+// plain TCP, so its loss is known also while the links run over UDP or stand
+// idle. Each side counts what it resent.
+const (
+	probeBytes = 128 << 10
+	probeTO    = 12 * time.Second
+	probeDead  = 40 // segments a failed dial counts as, all lost
+)
+
+// PathProbe is one probe's outcome: segments sent and resent by each side.
+type PathProbe struct {
+	Down, DownRe, Up, UpRe uint64
+}
+
+// probeSegs: data segments only; segs_out also counts the bare ACKs of what
+// came in, about as many here, and would halve the loss.
+func probeSegs(st tcpStat) (segs, resent uint64) {
+	return uint64(probeBytes/max(int(st.sndMss), 500)) + st.retrans, st.retrans
+}
+
+func servePathProbe(car *tlscarrier.Carrier) {
+	defer car.Close()
+	c := car.RawConn()
+	c.SetDeadline(time.Now().Add(probeTO))
+	if _, err := io.CopyN(io.Discard, c, probeBytes); err != nil {
+		return
+	}
+	if _, err := c.Write(make([]byte, probeBytes)); err != nil {
+		return
+	}
+	var one [1]byte
+	if _, err := io.ReadFull(c, one[:]); err != nil { // all of it arrived: the counts are final
+		return
+	}
+	var b [8]byte
+	if tc := car.TCPConn(); tc != nil {
+		if st, ok := tcpStats(tc); ok {
+			n, re := probeSegs(st)
+			binary.BigEndian.PutUint32(b[:], uint32(n))
+			binary.BigEndian.PutUint32(b[4:], uint32(re))
+		}
+	}
+	c.Write(b[:])
+}
+
+// ProbePath runs one probe from the Kharej side. A path that does not answer
+// counts as lost both ways.
+func ProbePath(ctx context.Context, dial func() (*tlscarrier.Carrier, error)) (p PathProbe, err error) {
+	car, err := dial()
+	if err != nil {
+		return PathProbe{probeDead, probeDead, probeDead, probeDead}, err
+	}
+	defer car.Close()
+	c := car.RawConn()
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
+	defer stop()
+	c.SetDeadline(time.Now().Add(probeTO))
+	var b [8]byte
+	step := func(f func() error) {
+		if err == nil {
+			err = f()
+		}
+	}
+	step(func() error { _, e := c.Write(make([]byte, probeBytes)); return e })
+	step(func() error { _, e := io.CopyN(io.Discard, c, probeBytes); return e })
+	step(func() error { _, e := c.Write([]byte{1}); return e })
+	step(func() error { _, e := io.ReadFull(c, b[:]); return e })
+	if tc := car.TCPConn(); tc != nil {
+		if st, ok := tcpStats(tc); ok {
+			p.Down, p.DownRe = probeSegs(st)
+		}
+	}
+	if err != nil { // too slow or cut off: what was sent, and a dead stretch
+		p.Down, p.DownRe = p.Down+probeDead, p.DownRe+probeDead
+		return p, err
+	}
+	p.Up, p.UpRe = uint64(binary.BigEndian.Uint32(b[:])), uint64(binary.BigEndian.Uint32(b[4:]))
+	return p, nil
+}
+
+// PathLinks counts a path's live links on the dialing side by carrier.
+func (b *LB) PathLinks(name string) (udp, plain int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, h := range b.hooks {
+		if i, ok := b.held[k]; ok && h.mtr != nil && b.paths[i].Name() == name {
+			if h.mtr.udp {
+				udp++
+			} else {
+				plain++
+			}
+		}
+	}
+	return
+}

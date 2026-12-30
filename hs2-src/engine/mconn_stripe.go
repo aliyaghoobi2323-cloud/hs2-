@@ -881,7 +881,7 @@ func (m *LinkManager) pickStripeWhyCore(avoid []any) (Link, func(), bool, bool) 
 	bestRes, bestCut := false, false // bestCut: HS2_LB_STRIPE_STEER (mconn_stripe_steer.go)
 	ties := 0
 	for _, ml := range m.links {
-		if m.gateInfo && ml.mtr != nil && !ml.mtr.infoDone.Load() || !linkMConn(ml, pool) {
+		if m.gateInfo && ml.mtr != nil && !ml.mtr.infoDone.Load() || !linkMConn(ml, pool) || touLast(ml.mtr) {
 			continue
 		}
 		res := stripeAlone && !ml.stripeRes.IsZero()

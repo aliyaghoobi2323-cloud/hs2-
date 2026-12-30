@@ -93,7 +93,8 @@ func l655LogPart() string {
 }
 
 // l655Stuck: تنها با کلید روشن می‌تواند درست باشد (نشان را تنها حلقه می‌گذارد).
-func l655Stuck(mtr *linkMeter) bool { return mtr != nil && mtr.l655Tx.Load() }
+// یا لینک درون حامل UDP مرده (lb_touwarm.go، تنها با via و HS2_TOU_KICK).
+func l655Stuck(mtr *linkMeter) bool { return mtr != nil && (mtr.l655Tx.Load() || mtr.touDead.Load()) }
 
 // l655St وضع یک لینک در حلقه.
 type l655St struct {

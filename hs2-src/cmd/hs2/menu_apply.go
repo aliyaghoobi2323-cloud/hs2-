@@ -478,6 +478,7 @@ func doRollback(ops sysOps, unit, why string) {
 		res = "rollback FAILED: " + err.Error()
 		withState(unit, func(s *applyState) error { s.State, s.Detail = stFailed, why+"; "+res; return nil })
 	}
+	touSync(ops, st.Cfg)
 	ops.stopTimer(st.Timer)
 	audit(ops.now(), st.Who, st.TTY, unit, "auto-rollback", why, st.Summary, fmt.Sprintf("%s to v%d", res, st.From))
 }
@@ -545,6 +546,7 @@ func confirmApply(ops sysOps, unit string) error {
 		return err
 	}
 	ops.stopTimer(st.Timer)
+	touSync(ops, st.Cfg)
 	cw, ct := whoAmI()
 	audit(ops.now(), cw, ct, unit, "confirm", st.Reason, st.Summary, fmt.Sprintf("confirmed v%d", st.To))
 	return nil

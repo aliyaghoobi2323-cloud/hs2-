@@ -126,6 +126,28 @@ type linkMeter struct {
 	path string
 	// direct (l689): the edge dialed this link (set with path).
 	direct bool
+	// udp: the link runs inside a TCP-over-UDP carrier (lb_tou.go, set with path).
+	udp bool
+	// touDead: that carrier is down now (Iran, lb_touwarm.go).
+	touDead atomic.Bool
+	// touLast: take this link after every other one (lb_toulast.go).
+	touLast atomic.Bool
+	// touLastAt: ctrlNow when the mark came on (lb_toumove.go).
+	touLastAt atomic.Int64
+	// touDeadAt: ctrlNow when its carrier was last seen down (touStands; one goroutine).
+	touDeadAt int64
+	// touLossy: a marked plain link loses packets (touLossTick); the counts it
+	// was last judged from (that goroutine only).
+	touLossy        atomic.Bool
+	touSegs, touBad uint64
+	// touSlow: a plain link standing in an RTO while a carrier is down.
+	touSlow atomic.Bool
+	// touLate: ... or with an ack overdue (touOverdue).
+	touLate atomic.Bool
+	// touFall: a plain link of a path whose carrier died lately.
+	touFall atomic.Bool
+	// touOut: ... nothing we send gets through (touMute).
+	touOut atomic.Bool
 	// tcp is the link's kernel socket on the exit (set before it is shared;
 	// nil elsewhere): the per-path status view reads its TCP_INFO (lbview.go).
 	tcp     *net.TCPConn
@@ -322,6 +344,7 @@ type tcpStat struct {
 	// retrans is — per segment on the wire, whatever the frame sizes and
 	// padding (payload bytes / mss misread a link of small frames, up to 10×).
 	segsOut, segsIn uint32
+	oooIn           uint32 // segments received out of order (Linux ≥ 5.4)
 	// Smoothed and lowest round trip (µs) and bytes the peer acknowledged:
 	// the queue controller's view of the path (queuectl.go).
 	rttUs, minRttUs uint32

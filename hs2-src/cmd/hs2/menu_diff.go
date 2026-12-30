@@ -34,6 +34,20 @@ func isBilateral(path string) bool {
 	if strings.HasPrefix(path, "lb.") && strings.Contains(path, ".front") {
 		return false
 	}
+	// One side's own, told to the other by the lb advert: no code to carry over
+	// (and none printed: it holds the tunnel's key).
+	if strings.HasPrefix(path, "lb.") {
+		for _, k := range []string{"lb.udp_listen", "lb.udp_auto", "lb.direct"} {
+			if path == k || strings.HasPrefix(path, k+".") {
+				return false
+			}
+		}
+		for _, k := range []string{".via", ".dir", ".direct_host"} {
+			if strings.HasSuffix(path, k) {
+				return false
+			}
+		}
+	}
 	for _, k := range bilateralKeys {
 		if path == k || strings.HasPrefix(path, k+".") {
 			return true

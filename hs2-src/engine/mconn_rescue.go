@@ -403,6 +403,7 @@ type rescueState struct {
 	rscAband   []*msub       // Iran: rescue joins a retry replaced (rs169: their answer still counts; closed at the end)
 	rscSrv     rescueServed  // Kharej: the answer given (rs169: a repeated RESCUE gets it again)
 	rscFreshI  bool          // Iran: the RESCUE went on a role-4 join (rs169: so does its retry)
+	lateState                // HS2_RESCUE_LATE (mconn_rescue_late.go)
 	rrState                  // er97: records-mode rescue (mconn_rescue_rec.go)
 	rstState                 // rr155: unclean sub death (mconn_rescue_rst.go)
 	l627State                // l627 (mconn_l627_keeprec.go)

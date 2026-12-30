@@ -82,7 +82,7 @@ func stripeReserveN() int {
 
 // stripeReserveIdle: ml (set aside) still counts toward the reserve.
 func stripeReserveIdle(ml *managedLink) bool {
-	return !ml.stripeRes.IsZero() && ml.link.Alive() && ml.heavy == 0 && ml.flowing == 0 && ml.users.Load() == 0
+	return !ml.stripeRes.IsZero() && ml.link.Alive() && ml.heavy == 0 && ml.flowing == 0 && ml.users.Load() == 0 && !touLast(ml.mtr)
 }
 
 // stripeReserveLocked (stripeExtra, under m.mu, each health tick): keep the

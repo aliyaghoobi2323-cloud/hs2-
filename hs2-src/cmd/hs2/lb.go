@@ -7,6 +7,7 @@ import (
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tou"
 )
 
 // Multipath load balancing config (stage 1, fixed weights). See lb-spec.md.
@@ -32,6 +33,8 @@ type lbIP struct {
 	// l689 (lb_direct.go), Iran's own addresses: who dials this path.
 	Dir        string `json:"dir,omitempty"`         // reverse (default) | direct | auto
 	DirectHost string `json:"direct_host,omitempty"` // direct/auto: the Kharej domain[:port]
+	// lb_tou.go, Iran's own addresses: what carries this path.
+	Via string `json:"via,omitempty"` // tcp (default) | udp | auto
 }
 
 type lbConfig struct {
@@ -41,6 +44,9 @@ type lbConfig struct {
 	Kharej  []lbIP `json:"kharej"`
 	// Direct (l689, Kharej): the listener for the paths Iran dials.
 	Direct *lbDirectListen `json:"direct,omitempty"`
+	// TCP over UDP (lb_tou.go): Kharej's port, Iran's limits of via auto.
+	UDPListen *lbUDPListen  `json:"udp_listen,omitempty"`
+	UDPAuto   *tou.AutoConf `json:"udp_auto,omitempty"`
 }
 
 func lbOn(fc fileConfig) bool { return fc.LB != nil && fc.LB.Enabled }
@@ -156,6 +162,9 @@ func validateLB(fc fileConfig) error {
 		return err
 	}
 	if err := validateLBDirect(fc); err != nil {
+		return err
+	}
+	if err := validateLBVia(fc); err != nil {
 		return err
 	}
 	return validateLBFronts(fc)

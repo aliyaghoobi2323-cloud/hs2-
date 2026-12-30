@@ -1,6 +1,7 @@
 package tlscarrier
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/censor"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 )
 
 // Server terminates real TLS (standard crypto/tls, real cert), then decides per
@@ -182,7 +184,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, onTunnel func(*Carrie
 		tconn.Close()
 		return
 	}
-	nonce, more, ok := parseClientAuth(s.SharedKey, ekm, first)
+	key, nonce, more, ok := authKeyOf(s.SharedKey, ekm, first)
 	if censor.Active() {
 		out := censor.AcceptOK
 		if !ok {
@@ -197,7 +199,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, onTunnel func(*Carrie
 		tconn.SetDeadline(time.Time{})
 		backend := s.BackendAddr
 		if s.BackendFor != nil {
-			if b := s.BackendFor(raw.LocalAddr(), cs.ServerName); b != "" {
+			if b := s.BackendFor(touaddr.Of(raw.LocalAddr()), cs.ServerName); b != "" {
 				backend = b
 			}
 		}
@@ -215,13 +217,13 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, onTunnel func(*Carrie
 		tconn.Close()
 		return
 	}
-	if _, err := tconn.Write(makeServerProof(s.SharedKey, nonce, ekm)); err != nil {
+	if _, err := tconn.Write(makeServerProof(key, nonce, ekm)); err != nil {
 		tconn.Close()
 		return
 	}
 	tconn.SetDeadline(time.Time{})
 	s.peers().Learn(raw.RemoteAddr())
-	onTunnel(&Carrier{conn: tconn})
+	onTunnel(&Carrier{conn: tconn, probe: !bytes.Equal(key, s.SharedKey)})
 }
 
 // peers: the allowlist an authenticated link's IP is learned into (b388).

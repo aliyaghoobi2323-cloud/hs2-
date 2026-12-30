@@ -196,6 +196,7 @@ func (e *mconnEdge) l576Sub(p mPlane, st stream, l Link, rel func()) *mconnSub {
 // l576Late: a given-up join whose header went out after all.
 func (e *mconnEdge) l576Late(p mPlane, st stream, l Link, rel func()) {
 	s := e.l576Sub(p, st, l, rel)
+	s.plainJoin = true // a first or hedge open is never given up after its header
 	m := e.b458MC.Load()
 	if m == nil || !e.install(s) {
 		st.Close()

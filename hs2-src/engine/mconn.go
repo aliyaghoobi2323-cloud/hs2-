@@ -462,6 +462,7 @@ type msub struct {
 	l664Set    bool
 	b270To     *msub  // l608: the last txDark resend's target
 	b270Trig   bool   // b270: half dead at the last visit
+	touLead    bool   // HS2_TOU_MOVE made it the primary (lb_toumove.go)
 	wrLo, wrHi uint64 // b262: the newest contiguous DATA range its writer handed to its stream (mconn_b262.go)
 	// under m.r.mu (hs119, HS2_MCONN_STRIPE_KEEPSTALL): bytes this sub put
 	// past every reorder limit for the hole at r.next == hxNext
@@ -830,6 +831,10 @@ type mConn struct {
 	h8Made       time.Time // b466 (Kharej, HS2_B466_DBG): when the hedge sub created this conn (mconn_b466_hedge8.go)
 	bulkRetryAt  time.Time
 	lightRetryAt time.Time
+	touAgainAt   time.Time // Iran: the last open off a dead UDP carrier or a standing link after it (lb_touwarm.go)
+	touAgain     uint8     // ... the latter kind, within touFallFor
+	touMoveN     uint8     // subs opened to move it into a carrier (lb_toumove.go)
+	touMoveAt    time.Time // ... the last
 	echoAt       time.Time // Iran: the peer echoed BULK
 	retired      bool
 	lingerAt     time.Time
@@ -2057,6 +2062,9 @@ func (r *mrecv) dropLocked() {
 // waiting while the buffer it would go to is full. It owns c.
 func (m *mConn) deliver(s *msub, off uint64, c *mchunk, n int) {
 	if n > 0 {
+		if d := m.rscLate.Load(); d != nil {
+			m.rescueLateRx(d, s, off+uint64(n)) // HS2_RESCUE_LATE (mconn_rescue_late.go)
+		}
 		m.l525Rx()  // HS2_L525_TRACE
 		m.l532Rx(s) // HS2_L532_TTFB
 	}
@@ -2389,6 +2397,7 @@ func (m *mConn) subGone(s *msub, cause error) {
 		m.l597ArmLocked(s) // l597 HS2_L597_LINKDEAD (mconn_l597_lone.go): before its chunks go
 	}
 	s.dead = true
+	m.rescueLateGoneLocked(s)       // HS2_RESCUE_LATE (mconn_rescue_late.go)
 	m.rescueSubDiedLocked(s, cause) // er94 (mconn_rescue.go)
 	m.rrSubDiedLocked(s)            // er97 (mconn_rescue_rec.go)
 	m.removeSubLocked(s)
@@ -2803,6 +2812,13 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		if d := m.l663TickLocked(live); d > 0 { // l663 HS2_L663_PICKPRIO (mconn_l663_pickprio.go)
 			at(d)
 		}
+		if d := m.touKickLocked(live, now); d > 0 { // lb_touwarm.go
+			at(d)
+		}
+		moved, d := m.touMoveLocked(live, now) // HS2_TOU_MOVE (lb_toumove.go)
+		if d > 0 {
+			at(d)
+		}
 		if d := m.b449DarkOpenLocked(live, now); d > 0 { // b449 (mconn_b449_pstuck.go)
 			at(d)
 		}
@@ -2865,7 +2881,7 @@ func (m *mConn) tick(now time.Time) time.Duration {
 			at(mLitePoll)
 		case len(live) >= 2:
 			p := m.primary.Load()
-			hs := false
+			hs := moved
 			if d := m.hedgeTickLocked(now); d > 0 { // HS2_LITE_HEDGE2 (mconn_b455_hedge.go)
 				at(d)
 			}
@@ -3096,6 +3112,7 @@ func (m *mConn) openLight(avoid []any) {
 	m.mu.Lock()
 	m.lightOpenT0 = time.Now()          // b449e (mconn_b449_slowopen.go)
 	avoid = m.l517DivAvoidLocked(avoid) // l517 HS2_L517_CALLDIV (mconn_l517_calldiv.go)
+	avoid = m.touFirstMarkLocked(avoid) // HS2_TOU_FIRSTJOIN (lb_toufirst.go)
 	m.mu.Unlock()
 	// no kickMgr here: the next ordinary tick arms the slow-open look. An
 	// extra manager pass at every light open broke CALLMOVE's move

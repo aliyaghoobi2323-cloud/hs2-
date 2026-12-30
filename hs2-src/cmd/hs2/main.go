@@ -311,6 +311,8 @@ func main() {
 		lbCmd(os.Args[2:])
 	case "perf":
 		perfCmd(os.Args[2:])
+	case "tou": // TCP over UDP for lb paths: a process of its own
+		touCmd(os.Args[2:])
 	default:
 		fmt.Println("unknown command")
 		os.Exit(2)
@@ -629,6 +631,7 @@ func runStream(ctx context.Context, fc fileConfig, withTUN bool, links int) {
 			if lbOn(fc) { // l689 (lb_direct.go)
 				cfg.RevDirect = newDirectKeeper(fc, key, logf)
 				engine.LBDirOf = lbDirSet(fc, nil)
+				startTou(ctx, fc, key, nil, cfg.Advert, logf) // lb_tou.go
 			}
 			logf("stream edge (reverse): listening for kharej links on %s", fc.Addr)
 		} else {
@@ -694,8 +697,9 @@ func runStream(ctx context.Context, fc fileConfig, withTUN bool, links int) {
 				lbDialFailed(err) // b333: a gone source address re-resolves auto6 at once
 				return c, err
 			}
-			dx := &directExit{} // l689 (lb_direct.go)
-			cfg.RevDialPath = dx.dialPath(ctx, cfg.RevLB, cfg.RevDialPath)
+			dx := &directExit{}                                       // l689 (lb_direct.go)
+			tm := startTou(ctx, fc, key, cfg.RevLB, cfg.Advert, logf) // lb_tou.go
+			cfg.RevDialPath = tm.dialPath(ctx, dx.dialPath(ctx, cfg.RevLB, cfg.RevDialPath))
 			engine.LBDirOf = lbDirSet(fc, dx)
 			go dx.run(ctx, fc, cfg.RevLB, key, logf)
 		}
@@ -1247,6 +1251,11 @@ func listenLB(fc fileConfig, logf func(string, ...any)) (net.Listener, error) {
 			return nil, fmt.Errorf("lb: listen on %s: %v", ip, err)
 		}
 		lns = append(lns, x)
+	}
+	for _, ip := range touInnerListen(fc) { // lb_tou.go; tried again when it fails
+		if x, err := engine.ListenLink(net.JoinHostPort(ip, port)); err == nil {
+			lns = append(lns, x)
+		}
 	}
 	if len(extra) > 0 {
 		logf("lb: also listening on %s (port %s)", strings.Join(extra, ", "), port)

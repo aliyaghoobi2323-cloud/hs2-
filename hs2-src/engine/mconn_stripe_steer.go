@@ -132,6 +132,9 @@ func (m *mConn) stripeSteerHoldLocked(now time.Time) time.Time {
 // stripeCutLocked: ml is on a path the steering has cut (HS2_LB_STRIPE_STEER
 // on, a fresh report). Caller holds m.mu.
 func (m *LinkManager) stripeCutLocked(ml *managedLink) bool {
+	if ml != nil && (ml.warm || touLast(ml.mtr)) { // lb_touwarm.go: no download there
+		return true
+	}
 	if !lbStripeSteer || ml == nil {
 		return false
 	}
@@ -226,11 +229,11 @@ func (m *LinkManager) stripeSteerMarkLocked() {
 // stripeSubCutLocked (the stripe sender, either side): s rides a link on a
 // cut path (Iran: the steering's report; the exit: its own judge).
 func (m *mConn) stripeSubCutLocked(s *msub) bool {
-	if !lbStripeSteer || s == nil {
+	if s == nil || !lbStripeSteer && touLastStat.links.Load() == 0 {
 		return false
 	}
 	mt := m.subMeterOf(s)
-	return mt != nil && mt.steerCut.Load()
+	return mt != nil && (lbStripeSteer && mt.steerCut.Load() || mt.touLast.Load())
 }
 
 // stripeHasHealthyLocked (Iran, pickStripe): one of the connection's own

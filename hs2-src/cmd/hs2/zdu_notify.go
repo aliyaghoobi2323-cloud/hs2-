@@ -33,7 +33,8 @@ import (
 // and older) needs the drop-in removed before it starts (R3).
 // "zduwin" (b430): `hs2 zdu-window` answers the end-of-hour check.
 // "lbdir" (l689): `hs2 lb dir` / `direct-listen`; the menu shows the items by it.
-var zduFeatures = []string{"zdu", "zduwin", "lbdir"}
+// "lbvia": `hs2 lb via` / `udp-listen` (lb_tou.go).
+var zduFeatures = []string{"zdu", "zduwin", "lbdir", "lbvia"}
 
 // featuresLine is the second line of `hs2 version --features`.
 func featuresLine() string { return "features: " + strings.Join(zduFeatures, " ") }

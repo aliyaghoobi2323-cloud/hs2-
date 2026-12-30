@@ -191,6 +191,8 @@ type LBAdvert struct {
 	// exit's listener.
 	serving   func() []edgePathCount
 	onServing func([]edgePathCount)
+	tou       func() *TouBlock // lb_tou.go: this side's carrier block (nil: none)
+	onTou     func(*TouBlock)
 	lastAt    time.Time      // the last exchange (either side)
 	zduCur    func() zduInst // b436 edge: the pool's current peer instance (zdu_report436.go), nil: none
 	log       func(string, ...any)
@@ -291,6 +293,7 @@ func (a *LBAdvert) serve(st io.ReadWriteCloser) {
 		a.readAdvertTail(br, l, ver)
 	}
 	a.received(l)
+	a.gotTou(br, ver)
 	mine := a.getMine()
 	out := encodeAdvert(mine)
 	a.mu.Lock()
@@ -300,6 +303,10 @@ func (a *LBAdvert) serve(st io.ReadWriteCloser) {
 		out = append(out, rf()...)
 	}
 	out = append(out, encodeFrontExt(mine)...) // nil unless a non-default front
+	if tb := a.touOut(); tb != nil {           // lb_tou.go
+		out[0] = lbAdvertVerTou
+		out = append(out, tb...)
+	}
 	st.Write(out)
 }
 
@@ -319,6 +326,10 @@ func (a *LBAdvert) exchange(ro rawStreamOpener) error {
 		req[1] = lbAdvertVerServ
 		req = append(req, sb...)
 	}
+	if tb := a.touOut(); tb != nil { // lb_tou.go
+		req[1] = lbAdvertVerTou
+		req = append(req, tb...)
+	}
 	if _, err := st.Write(req); err != nil {
 		return err
 	}
@@ -332,10 +343,12 @@ func (a *LBAdvert) exchange(ro rawStreamOpener) error {
 		if r, ok := readReport(br); ok {
 			a.gotReport(r)
 		}
+		a.gotTou(br, ver)
 		return nil
 	}
-	rep, gotRep := readFrontTail(br, l)
+	rep, gotRep := readReplyTail(br, l, ver)
 	a.received(l)
+	a.gotTou(br, ver)
 	if gotRep {
 		a.gotReport(rep)
 	}

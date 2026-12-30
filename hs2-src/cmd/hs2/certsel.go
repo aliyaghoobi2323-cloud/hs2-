@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
+
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 )
 
 // ---- ACME HTTP-01 on the user ports ----------------------------------------
@@ -139,7 +141,7 @@ func (s *certSelector) pick(local net.Addr, sni string) *certReloader {
 func (s *certSelector) getCertificate(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	var local net.Addr
 	if h != nil && h.Conn != nil {
-		local = h.Conn.LocalAddr()
+		local = touaddr.Of(h.Conn.LocalAddr())
 	}
 	sni := ""
 	if h != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 )
 
 // Link fronts per lb IP (reality phases 1+3): the per-IP "front" of the lb
@@ -244,7 +245,7 @@ func (m *frontMux) rebuild(fc fileConfig) {
 
 // AcceptFront dispatches by the local IP.
 func (m *frontMux) AcceptFront(ctx context.Context, raw net.Conn, onTunnel func(*tlscarrier.Carrier)) {
-	if ta, ok := raw.LocalAddr().(*net.TCPAddr); ok {
+	if ta, ok := touaddr.Of(raw.LocalAddr()).(*net.TCPAddr); ok {
 		ip := ta.IP
 		if v4 := ip.To4(); v4 != nil {
 			ip = v4

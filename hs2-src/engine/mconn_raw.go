@@ -557,6 +557,7 @@ func (m *mConn) rawTick() {
 			m.l560AskLocked(false)
 			m.tr.ev("lite: upgrade refused (duplication cap)")
 		case now.Before(m.lightRetryAt):
+		case m.touHoldUpgradeLocked(): // lb_touwarm.go
 		case !m.callUp && !st246Interactive(m.upLo) && !st244UpgradeToken(now): // HS2_ST244_UPG_RATE (mconn_st244.go): stay raw, ask at the next poll; st246: interactive flows not paced
 		default:
 			if m.rescueWantLocked(m.raw1) {

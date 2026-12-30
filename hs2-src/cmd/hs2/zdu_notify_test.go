@@ -119,7 +119,7 @@ func TestZDUNotifyUnset(t *testing.T) {
 }
 
 func TestZDUFeaturesLine(t *testing.T) {
-	if got := featuresLine(); got != "features: zdu zduwin lbdir" {
+	if got := featuresLine(); got != "features: zdu zduwin lbdir lbvia" {
 		t.Fatalf("%q", got)
 	}
 }

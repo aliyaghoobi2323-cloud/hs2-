@@ -212,7 +212,9 @@ type LB struct {
 	// last log line and the failures since it.
 	localLog   map[string]time.Time
 	localFailN map[string]int
-	closeWhy   map[any]string // links CloseLinksFrom closed -> why (until release)
+	touMarked  int64           // MarkCarriers only (lb_toulast.go)
+	carrier    map[string]bool // per path name: its new links go over UDP (lb_tou.go)
+	closeWhy   map[any]string  // links CloseLinksFrom closed -> why (until release)
 }
 
 // NewLB builds a balancer over paths; exactly one must be Primary.

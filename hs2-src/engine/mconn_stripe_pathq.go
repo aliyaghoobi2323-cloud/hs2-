@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 	"net"
 	"slices"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func linkPathOf(l *mtcpLink) string {
 	if c == nil {
 		return ""
 	}
-	if a, ok := c.LocalAddr().(*net.TCPAddr); ok {
+	if a, ok := touaddr.Of(c.LocalAddr()).(*net.TCPAddr); ok {
 		return a.IP.String()
 	}
 	return ""

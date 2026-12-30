@@ -245,8 +245,10 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			continue // rc14d HS2_B449_FLOORFAST (mconn_b449_floor.go): the floor keeps all
 		}
 		proof := now
+		clean := false
 		if sys {
 			la, ok := look(x)
+			clean = ok && la.unacked == 0
 			if ok && la.srtt > 0 {
 				x.subSrtt = la.srtt
 				age = max(age, subKeepAgeOf(x))
@@ -269,7 +271,11 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			continue
 		}
 		k := 0
-		for k < len(x.sent) && proof.Sub(x.sent[k].t) > age {
+		keep := age
+		if !clean {
+			keep = touKeepAge(x, age) // lb_touwarm.go
+		}
+		for k < len(x.sent) && proof.Sub(x.sent[k].t) > keep {
 			k++
 		}
 		if !sys && fx212AgeGap {

@@ -117,6 +117,12 @@ func (m *LinkManager) pickByBytesLocked(limit int) *managedLink {
 		if !ml.serving() || !m.infoReadyLocked(ml) || stripeOn(ml) || int(ml.users.Load()) >= limit {
 			continue
 		}
+		if best != nil && touLast(ml.mtr) != touLast(best.mtr) { // lb_toulast.go
+			if touLast(best.mtr) {
+				best = ml
+			}
+			continue
+		}
 		if best == nil || ml.rate < best.rate || (ml.rate == best.rate && ml.users.Load() < best.users.Load()) {
 			best = ml
 		}

@@ -231,6 +231,9 @@ func (b *LB) measure(dt time.Duration) map[int]q2Reading {
 		if _, ok := b.held[r.key]; !ok {
 			continue // ended meanwhile
 		}
+		if r.mtr != nil && r.mtr.udp != b.carrier[b.paths[r.path].Name()] {
+			continue // on its way out over the path's other carrier (lb_tou.go)
+		}
 		h8a.noteRtt(r.mtr, r.st)
 		cur := qPrev{acked: r.st.bytesAcked, segsOut: uint64(r.st.segsOut), retrans: r.st.retrans}
 		if cs != nil {

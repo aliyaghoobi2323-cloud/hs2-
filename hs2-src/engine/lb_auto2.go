@@ -529,6 +529,7 @@ func (b *LB) adapt2(rs map[int]q2Reading) {
 		}
 	}
 	target = lb2Cap(b.paths, target, keep)
+	byCap := map[int]string{}
 	// No path over lb2ShareMax of the links while another is mediocre at
 	// worst (lb2Mediocre): the cap on the effective weights.
 	{
@@ -548,17 +549,22 @@ func (b *LB) adapt2(rs map[int]q2Reading) {
 		}
 		alt := b.judge.mediocreAlt(names, func(n string) bool { return settled[n] })
 		ws, caps := make([]float64, len(idx)), make([]float64, len(idx))
+		set := make([]float64, len(idx))
+		for k, jj := range idx {
+			set[k] = float64(b.paths[jj].Weight)
+		}
 		for k, jj := range idx {
 			ws[k] = float64(b.paths[jj].Weight) * target[jj]
 			caps[k] = 1
 			if alt[k] {
-				caps[k] = lb2ShareMax
+				caps[k] = shareCap(set, k)
 			}
 		}
 		capped := capWeights(ws, caps)
 		for k, jj := range idx {
 			if ws[k] > 0 && capped[k] < ws[k] {
 				target[jj] *= capped[k] / ws[k]
+				byCap[jj] = fmt.Sprintf("at most %.0f%% of the links on one path", 100*caps[k])
 			}
 		}
 	}
@@ -587,6 +593,9 @@ func (b *LB) adapt2(rs map[int]q2Reading) {
 			why := ""
 			if q := b.judge.p[p.Name()]; q != nil {
 				why = " (" + q.reason + ")"
+			}
+			if c := byCap[j]; c != "" && next[j] < old[j] {
+				why = " (" + c + ")"
 			}
 			s += " " + p.Name() + " " + ftoa2(old[j]) + "→" + ftoa2(next[j]) + why
 		}
@@ -799,6 +808,7 @@ type lbSteerState struct {
 	// the fresh report by edge path key (steerTickLocked): effective share %,
 	// factor, cut, sender loss (fraction). Empty: no fresh report.
 	repShare        map[string]float64
+	repSet          map[string]float64 // the configured weights behind it, any scale (shareCap)
 	repFactor       map[string]float64
 	repCut          map[string]bool
 	repOK           map[string]bool // b340: cut paths whose readings are clean again (LBPeerPath.OK)
@@ -851,7 +861,7 @@ type steerLink struct {
 // steerNote adds one link's counters since its last tick. Caller holds m.mu.
 func (st *lbSteerState) note(ml *managedLink, o *linkObs) {
 	path := mlPath(ml)
-	if path == "" || ml.mtr == nil {
+	if path == "" || ml.mtr == nil || wrongCarrier(ml.mtr) {
 		return
 	}
 	st.hfNote(path, o) // HS2_L508_HEDGEFAST
@@ -1024,13 +1034,16 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 	// reports (lbReportFresh); without a fresh report the usual spread.
 	st.active = false
 	st.repShare, st.repFactor, st.repCut, st.repLoss = map[string]float64{}, map[string]float64{}, map[string]bool{}, map[string]float64{}
-	st.repOK = map[string]bool{}
+	st.repOK, st.repSet = map[string]bool{}, map[string]float64{}
 	if r := st.rep; r != nil && r.Auto && now.Sub(r.At) <= lbReportFresh && len(alive) >= 2 {
 		for _, p := range r.Paths {
 			if p.Local == "" {
 				continue
 			}
 			k := p.Remote + ">" + p.Local
+			if p.Factor > 0 {
+				st.repSet[k] = p.EffPct / p.Factor
+			}
 			st.repShare[k], st.repFactor[k], st.repCut[k], st.repLoss[k] = p.EffPct, p.Factor, p.Cut, p.LossPct/100
 			if p.Cut && p.OK {
 				st.repOK[k] = true
@@ -1166,7 +1179,9 @@ func (m *LinkManager) steerWeightsLocked(light bool, keys []string) ([]float64, 
 	ws := make([]float64, len(keys))
 	caps := make([]float64, len(keys))
 	mediocre := make([]bool, len(keys))
+	set := make([]float64, len(keys))
 	for i, p := range keys {
+		set[i] = st.repSet[p]
 		w, ok := st.repShare[p]
 		if !ok {
 			w = mean // not in the report yet (a path just added): an average path
@@ -1184,7 +1199,7 @@ func (m *LinkManager) steerWeightsLocked(light bool, keys []string) ([]float64, 
 		caps[i] = 1
 		for k := range keys {
 			if k != i && mediocre[k] {
-				caps[i] = lb2ShareMax
+				caps[i] = shareCap(set, i)
 				break
 			}
 		}
@@ -1440,6 +1455,25 @@ var (
 	lb2Mediocre = 0.05
 	lb2ShareMax = 0.5
 )
+
+// lbCapSet: HS2_LB_CAP_SET (default on; "0": lb2ShareMax whatever is set).
+var lbCapSet = os.Getenv("HS2_LB_CAP_SET") != "0"
+
+// shareCap is path i's cap beside a mediocre one: lb2ShareMax, or the share
+// its owner gave it (set: the configured weights) if that is more. Tunnel 2
+// had 95 and 5 set, both paths without loss; as soon as the second one was
+// judged the first went 1.00→0.05 "(ok)", both held half of the links, and 86 %
+// of the new connections went to the path set to 5 %.
+func shareCap(set []float64, i int) float64 {
+	tot := 0.0
+	for _, w := range set {
+		tot += w
+	}
+	if !lbCapSet || tot <= 0 {
+		return lb2ShareMax
+	}
+	return max(lb2ShareMax, set[i]/tot)
+}
 
 // capWeights lowers the weights over their cap (a share of the sum, caps[i]
 // in (0, 1]) and leaves the others: water-filling, so the result's shares

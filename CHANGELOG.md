@@ -22,6 +22,17 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p30 — GitHub release 2026-12-30: rel69r-rc15p29 + TCP links in masked UDP, per address
+
+Source = branch p30-tou (code `834bbe9d`), since rel69r-rc15p29 `23a4c8ce`. No wire change on TCP links.
+
+- `hs2 lb via` (Iran) sets an address to `tcp` (default), `udp` or `auto`; `hs2 lb udp-listen` (Kharej) opens the port; both apply on reload.
+- `HS2_RESCUE_LATE` (Kharej): a late repeated RESCUE no longer closes the join the user is on. `HS2_TOU_MOVE` (Iran): light users on a
+  lossy plain TCP link of a path on UDP move into the carrier. Both on, `=0` off.
+- installer: PROTO column in the live view; key `e` = direction and protocol of each address on one screen; the classic screen's Apply no
+  longer drops direction, carrier, Reality and the UDP port of the load-balancing section; when most addresses lose packets at once the
+  live view names the shared route instead of advising to replace the addresses.
+
 ## rel69r-rc15p29 — GitHub release 2026-12-29: rel69r-rc15p28 + direction per load-balancing address (l689)
 
 Source = branch p29-dir (code `23a4c8ce`), since rel69r-rc15p28 `6a28a128`. No wire change.

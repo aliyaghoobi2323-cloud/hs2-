@@ -161,7 +161,7 @@ func (m *LinkManager) pickStripeSharedWhyLocked(avoid []any, pool *peerInfo) (*m
 		}
 	}
 	for _, ml := range m.links {
-		if !ml.up() {
+		if !ml.up() || touLast(ml.mtr) {
 			continue
 		}
 		w.serving++

@@ -104,7 +104,7 @@ func (m *LinkManager) pickStormFP(limit int) (*managedLink, int32) {
 	// takes the current generation's healthy retiring links only, an older
 	// generation's (peerOld) comes after them in tier 2. Key off: zduOld is
 	// never set, tiers 1 and 2 hold the same links, the choice is as before.
-	for tier := 0; tier < 4; tier++ {
+	for pass := touPass0(); pass < touPasses+4; pass++ { // the first touPasses: lb_toulast.go
 		var a, b *managedLink
 		var afp, bfp int32
 		var ka, kb pickKey
@@ -114,6 +114,10 @@ func (m *LinkManager) pickStormFP(limit int) (*managedLink, int32) {
 				continue
 			}
 			if limit > 0 && int(ml.users.Load()) >= limit || stripeGuardSkip(ml, limit) {
+				continue
+			}
+			tier, not := touPass(pass, ml)
+			if not {
 				continue
 			}
 			switch tier {

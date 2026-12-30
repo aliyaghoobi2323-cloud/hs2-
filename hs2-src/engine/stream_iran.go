@@ -655,6 +655,7 @@ func openL3(ctx context.Context, l Link, set *l3Set, dev tunWriter, logf func(st
 	pl.dupOK = peerL3Dup(linkMeterOf(l))
 	if mtr := linkMeterOf(l); mtr != nil {
 		pl.path = mtr.path
+		pl.touLast = &mtr.touLast
 		pl.zduOld = &mtr.zduOld // ZDU peerOld mark (zdu_l3.go)
 		pl.peer = &mtr.peerInfo // d421: dup dedup and second link per peer process
 		pl.zduL3 = &mtr.zduL3At // ZDU review M3 (zdu_gate.go)

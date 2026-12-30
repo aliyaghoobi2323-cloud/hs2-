@@ -10,6 +10,7 @@ import (
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/obfs"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 )
 
 // Reverse direction for the stream carriers (mtcp/tls).
@@ -58,11 +59,15 @@ func acceptReverseLinks(ctx context.Context, ln net.Listener, srv tlscarrier.Acc
 			continue
 		}
 		bo.ok()
-		from := conn.RemoteAddr().String()
+		from := touaddr.Of(conn.RemoteAddr()).String()
 		if h, _, err := net.SplitHostPort(from); err == nil {
 			from = h
 		}
 		go guardAccept(ctx, srv, conn, logf, func(car *tlscarrier.Carrier) {
+			if car.IsProbe() {
+				servePathProbe(car) // lb_tou.go
+				return
+			}
 			serveEdgeCarrier(ctx, car, from, lm, sampler, logf)
 		})
 	}

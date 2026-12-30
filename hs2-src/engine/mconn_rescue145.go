@@ -260,6 +260,9 @@ func (m *mConn) rescueRetry(s *msub) {
 		keep := rs169Fix.Load() && !s.dead && !m.ended
 		if keep {
 			s.rrAband = false
+			if err != nil && touRetryAgain() { // lb_touwarm.go
+				m.rscRetried = false
+			}
 		}
 		m.mu.Unlock()
 		if err == nil {

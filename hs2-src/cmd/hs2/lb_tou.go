@@ -1,0 +1,1597 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"hash/fnv"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tou"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
+)
+
+// What carries each load-balancing path of a reverse tunnel: its own TCP, or
+// the same TCP inside an encrypted UDP carrier (package tou).
+//
+// Iran's own list says it, per address, independent of "dir":
+//
+//	{"ip": "A", "weight": 50, "via": "udp"}      // tcp (default) | udp | auto
+//
+// Kharej opens the UDP port the carriers use, on the path's own address or on
+// one of its own:
+//
+//	"udp_listen": {"port": 2083, "ip": "K2"}
+//
+// Iran tells its wishes in the lb advert; Kharej, which dials every link,
+// makes a carrier for each path of such an address (inner addresses included),
+// tells Iran about it, and decides which carrier new links take: tou.Switch.
+// Links that run stay where they are until their users end. Both sides write
+// tou/NAME.json next to the tunnel's config for `hs2 tou run -watch`, a
+// service of its own, and remember the pairs in tou/NAME.state.json, so a
+// restart or a dead TCP path does not lose them. A peer without this code, no
+// UDP port or no service: TCP, as before.
+//
+// Inside a carrier Kharej always dials, whatever "dir" says: no one outside
+// sees who opened an inner connection.
+
+type lbUDPListen struct {
+	Port int    `json:"port"`
+	IP   string `json:"ip,omitempty"`  // IPv4 for the carriers; default: the path's own address
+	IP6  string `json:"ip6,omitempty"` // the same for IPv6 paths
+	MTU  int    `json:"mtu,omitempty"` // largest outer packet, default 1500
+}
+
+// touOn: HS2_TOU_LB=0 leaves every path on TCP whatever the config says.
+func touOn() bool { return os.Getenv("HS2_TOU_LB") != "0" }
+
+// touDeadLink: HS2_TOU_DEADLINK=0 leaves the links of a dead carrier to the
+// pool's ordinary silence rules.
+var touDeadLink = os.Getenv("HS2_TOU_DEADLINK") != "0"
+
+// touFastPoll: with HS2_TOU_FASTDOWN on (tou.FastDown) the carriers' status is
+// read this often, and a change of health is acted on at once.
+const touFastPoll = 200 * time.Millisecond
+
+// touWarmRest: after a failed TCP dial for a warm link on a path in UDP.
+const touWarmRest = time.Minute
+
+// the outer packet sizes `udp-listen --mtu` takes
+const touMTUMin, touMTUMax = 1000, 1500
+
+func normVia(s string) (string, error) {
+	switch s {
+	case "", "tcp":
+		return "tcp", nil
+	case "udp", "auto":
+		return s, nil
+	}
+	return "", fmt.Errorf(`"via" %q: must be "tcp", "udp" or "auto"`, s)
+}
+
+func validateLBVia(fc fileConfig) error {
+	for name, list := range map[string][]lbIP{"iran": fc.LB.Iran, "kharej": fc.LB.Kharej} {
+		for _, e := range list {
+			v, err := normVia(e.Via)
+			if err != nil {
+				return fmt.Errorf(`"lb.%s": %s: %v`, name, e.IP, err)
+			}
+			if v == "tcp" {
+				continue
+			}
+			if name != "iran" || fc.Mode != "dial" {
+				return fmt.Errorf(`"lb.%s": %s: "via" is set on the Iran server, for its own addresses`, name, e.IP)
+			}
+			if !fc.Reverse {
+				return fmt.Errorf(`"lb.iran": %s: "via" needs a reverse tunnel`, e.IP)
+			}
+		}
+	}
+	if a := fc.LB.UDPAuto; a != nil {
+		if _, err := a.Norm(); err != nil {
+			return fmt.Errorf(`"lb.udp_auto": %v`, err)
+		}
+	}
+	if u := fc.LB.UDPListen; u != nil {
+		if fc.Mode != "listen" || !fc.Reverse {
+			return errors.New(`"lb.udp_listen" is the Kharej server's UDP port of a reverse tunnel`)
+		}
+		if u.Port < 1 || u.Port > 65535 {
+			return fmt.Errorf(`"lb.udp_listen": port %d is not 1..65535`, u.Port)
+		}
+		if u.MTU != 0 && (u.MTU < touMTUMin || u.MTU > touMTUMax) {
+			return errors.New(`"lb.udp_listen": mtu must be 1000 to 1500`)
+		}
+		for _, x := range []struct {
+			s  string
+			v4 bool
+		}{{u.IP, true}, {u.IP6, false}} {
+			if a, err := netip.ParseAddr(x.s); x.s != "" && (err != nil || a.Is4() != x.v4 || a.IsUnspecified()) {
+				return fmt.Errorf(`"lb.udp_listen": %q is not a usable address`, x.s)
+			}
+		}
+	}
+	return nil
+}
+
+// sideLB is the lb section got from the other server's code, with this side's
+// own settings (mine, nil: none yet) in place of the sender's: carrier and
+// direction of Iran's addresses, Kharej's extra listeners.
+func sideLB(mine, got *lbConfig, iran bool) *lbConfig {
+	lb := *got
+	lb.UDPListen, lb.Direct, lb.UDPAuto = nil, nil, nil
+	lb.Iran = slices.Clone(got.Iran)
+	for i := range lb.Iran {
+		e := &lb.Iran[i]
+		e.Via, e.Dir, e.DirectHost = "", "", ""
+		if mine == nil || !iran {
+			continue
+		}
+		for _, o := range mine.Iran {
+			if lbEntryKey(o.IP) == lbEntryKey(e.IP) {
+				e.Via, e.Dir, e.DirectHost = o.Via, o.Dir, o.DirectHost
+			}
+		}
+	}
+	if mine != nil && iran {
+		lb.UDPAuto = mine.UDPAuto
+	} else if mine != nil {
+		lb.UDPListen, lb.Direct = mine.UDPListen, mine.Direct
+	}
+	return &lb
+}
+
+// ---- files --------------------------------------------------------------------
+
+// touFiles: the carrier's config and what hs2 remembers, of a tunnel config.
+func touFiles(cfg string) (conf, state string) {
+	b := strings.TrimSuffix(filepath.Base(cfg), ".json")
+	d := filepath.Join(filepath.Dir(cfg), "tou")
+	return filepath.Join(d, b+".json"), filepath.Join(d, b+".state.json")
+}
+
+type touState struct {
+	Want  map[string]string `json:"want,omitempty"` // Kharej: Iran's wishes
+	Auto  *tou.AutoConf     `json:"auto,omitempty"`
+	Pairs []engine.TouPair  `json:"pairs,omitempty"`
+}
+
+func loadTouState(file string) (s touState) {
+	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &s) != nil {
+		s = touState{}
+	}
+	return s
+}
+
+// writeIfChanged writes v unless the file already says it.
+func writeIfChanged(file string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	if old, err := os.ReadFile(file); err == nil && string(old) == string(b) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(file, b)
+}
+
+func pairKey(p engine.TouPair) string { return p.K + ">" + p.I }
+
+// touTun is the pair's interface and status name: both follow its inner
+// addresses, so a changed pair is a new carrier.
+func touTun(p engine.TouPair) string {
+	h := fnv.New32a()
+	h.Write([]byte(p.KIn + ">" + p.IIn))
+	return fmt.Sprintf("tou%08x", h.Sum32())
+}
+
+// checkTouPair: what the other side sent must be usable and harmless.
+func checkTouPair(p engine.TouPair) error {
+	in := func(s string) (netip.Addr, bool) {
+		a, err := netip.ParseAddr(s)
+		return a, err == nil && tou.AutoInner.Contains(a)
+	}
+	k, ok1 := in(p.KIn)
+	i, ok2 := in(p.IIn)
+	if !ok1 || !ok2 || k == i {
+		return errors.New("inner addresses")
+	}
+	oi, err1 := netip.ParseAddr(p.I)
+	ok, err2 := netip.ParseAddr(p.K)
+	u, err3 := netip.ParseAddrPort(p.UDP)
+	if err1 != nil || err2 != nil || err3 != nil || u.Port() == 0 || ok.Is4() != oi.Is4() || u.Addr().Is4() != oi.Is4() || u.Addr().IsUnspecified() {
+		return errors.New("outer addresses")
+	}
+	if p.MTU != 0 && (p.MTU < touMTUMin || p.MTU > touMTUMax) { // it would void the whole carrier file
+		return errors.New("mtu")
+	}
+	return nil
+}
+
+func (m *touMgr) carrierConf(pairs []engine.TouPair, port int) tou.Config {
+	cfg, _ := filepath.Abs(configPath)
+	c := tou.Config{HS2Config: cfg, StatusDir: touStatusDir}
+	for _, p := range pairs {
+		x := tou.PathConfig{Name: touTun(p), Tun: touTun(p), Initiate: m.edge, Ports: []uint16{uint16(port)}, Serve: m.edge, OuterMTU: p.MTU}
+		if m.edge {
+			x.Local, x.Remote, x.InnerLocal, x.InnerPeer = net.JoinHostPort(p.I, "0"), p.UDP, p.IIn, p.KIn
+		} else {
+			x.Local, x.Remote, x.InnerLocal, x.InnerPeer = p.UDP, net.JoinHostPort(p.I, "0"), p.KIn, p.IIn
+		}
+		c.Paths = append(c.Paths, x)
+	}
+	return c
+}
+
+// ---- the manager ----------------------------------------------------------------
+
+type touMgr struct {
+	edge         bool
+	fc           fileConfig
+	key          []byte
+	lb           *engine.LB // Kharej
+	adv          *engine.LBAdvert
+	logf         func(string, ...any)
+	conf, state  string
+	started      time.Time
+	mu           sync.Mutex // never held while taking lbRuntime.mu (it calls us)
+	saveMu       sync.Mutex // save, taken before mu
+	st           touState
+	peerListen   bool
+	peerKnown    bool // the other side answered an exchange
+	peerLoss     map[string]float64
+	run          map[string]*touRun // by pairKey
+	count        map[any]engine.LinkCount
+	lastErr      string
+	note         string
+	lnErr        map[string]string
+	stat         map[string]*tou.Status // latest carrier status by pairKey
+	savedPairs   string
+	turned, dead int
+	restAt       time.Time // the next look of restService (tick only)
+	rested       bool
+}
+
+type touRun struct {
+	sw       tou.Switch
+	links    int       // over UDP
+	idle     time.Time // no UDP link and not wanted since
+	probing  bool
+	probeAt  time.Time
+	probeErr string
+	path     string    // the balancer's name of the path
+	warming  int       // TCP dials for warm links in flight
+	warmRest time.Time // none before this
+}
+
+// warmDial: this dial of a path on UDP is for one of its few links kept on
+// plain TCP (engine/lb_touwarm.go). done ends it; false: use the carrier.
+func (m *touMgr) warmDial(x engine.TouPair, p engine.LBPath) (done func(err error), ok bool) {
+	udp, plain := m.lb.PathLinks(p.Name())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.run[pairKey(x)]
+	if r == nil || plain+r.warming >= engine.TouWarm(udp+plain+r.warming+1) || time.Now().Before(r.warmRest) {
+		return nil, false
+	}
+	r.warming++
+	return func(err error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		r.warming--
+		if err != nil {
+			r.warmRest = time.Now().Add(touWarmRest)
+		}
+	}, true
+}
+
+var (
+	curTou    atomic.Pointer[touMgr]
+	touInner  atomic.Pointer[[]string] // Iran: the inner addresses to listen on
+	touTick   = time.Second
+	touProbeT = 15 * time.Second
+)
+
+// startTou starts the carrier manager of a reverse tunnel with lb on. lb is
+// the Kharej side's balancer, nil on Iran.
+func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv *engine.LBAdvert, logf func(string, ...any)) *touMgr {
+	if !touOn() || configPath == "" || adv == nil {
+		return nil
+	}
+	m := &touMgr{edge: lb == nil, fc: fc, key: key, lb: lb, adv: adv, logf: logf, started: time.Now(),
+		run: map[string]*touRun{}, count: map[any]engine.LinkCount{}, lnErr: map[string]string{}, stat: map[string]*tou.Status{}}
+	m.conf, m.state = touFiles(configPath)
+	m.st = loadTouState(m.state)
+	m.st.Pairs = slices.DeleteFunc(m.st.Pairs, func(p engine.TouPair) bool { return checkTouPair(p) != nil })
+	m.publishLocked()
+	for _, p := range m.st.Pairs { // the last decision, until the carrier says otherwise
+		m.run[pairKey(p)] = &touRun{sw: tou.Switch{On: p.On, Why: p.Why, Since: time.Unix(p.At, 0)}}
+	}
+	engine.LBViaOf = m.viaOf
+	if m.edge {
+		engine.LBUDPWant = m.edgeWant
+		if touDeadLink {
+			engine.LBUDPDead = m.edgeDead
+		}
+		adv.SetTou(m.edgeBlock, m.edgeGot)
+	} else {
+		adv.SetTou(m.exitBlock, m.exitGot)
+	}
+	curTou.Store(m)
+	go func() {
+		t := time.NewTicker(touTick)
+		defer t.Stop()
+		var fast <-chan time.Time
+		if tou.FastDown > 0 {
+			f := time.NewTicker(touFastPoll)
+			defer f.Stop()
+			fast = f.C
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !engine.ZDUDraining() {
+					m.tick(ctx, time.Now())
+				} else if !m.drainTick(time.Now()) {
+					return
+				}
+			case <-fast:
+				if engine.ZDUDraining() {
+					m.drainTick(time.Now())
+				} else if m.healthMoved(time.Now()) {
+					m.tick(ctx, time.Now())
+				}
+			}
+		}
+	}()
+	return m
+}
+
+// drainTick: a draining old process decides and writes nothing, the new one
+// does. Iran's still has users on links in the carriers, and the link code asks
+// whether those are alive (edgeDead). false: nothing to do at all.
+func (m *touMgr) drainTick(now time.Time) bool {
+	if m.edge {
+		m.readAll(now)
+	}
+	return m.edge
+}
+
+// publishLocked puts the pairs where the link code reads them.
+func (m *touMgr) publishLocked() {
+	var ls []string
+	for _, p := range m.st.Pairs {
+		k, i := netip.MustParseAddr(p.KIn), netip.MustParseAddr(p.IIn)
+		touaddr.Set(k, netip.MustParseAddr(p.K))
+		touaddr.Set(i, netip.MustParseAddr(p.I))
+		if m.edge {
+			ls = append(ls, p.IIn)
+		}
+	}
+	touInner.Store(&ls)
+}
+
+// save writes both files when they change. The disk is only touched without
+// m.mu: the link code asks this manager under the LinkManager's lock (viaOf,
+// edgeWant), and a slow disk would hold every new connection. saveMu keeps the
+// calls in order, so an older state never overwrites a newer one.
+func (m *touMgr) save(cfg fileConfig) {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	m.mu.Lock()
+	sort.Slice(m.st.Pairs, func(i, j int) bool { return pairKey(m.st.Pairs[i]) < pairKey(m.st.Pairs[j]) })
+	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Pairs: slices.Clone(m.st.Pairs)}
+	if st.Auto != nil {
+		a := *st.Auto
+		st.Auto = &a
+	}
+	m.mu.Unlock()
+	err := m.saveFiles(st, cfg)
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.mu.Lock()
+	said := msg == m.lastErr
+	m.lastErr = msg
+	m.mu.Unlock()
+	if err != nil && !said {
+		m.logf("lb via: %v (the paths stay on TCP)", err)
+	}
+}
+
+// touSaveHook: tests hold the disk.
+var touSaveHook func()
+
+// saveFiles (saveMu held, m.mu not).
+func (m *touMgr) saveFiles(st touState, cfg fileConfig) error {
+	if touSaveHook != nil {
+		touSaveHook()
+	}
+	if len(st.Pairs) == 0 && len(st.Want) == 0 {
+		if _, err := os.Stat(m.state); err != nil {
+			return nil // never used: no file
+		}
+	}
+	err := writeIfChanged(m.state, st)
+	c := m.carrierConf(st.Pairs, lbTunnelPort(cfg))
+	if len(c.Paths) == 0 {
+		if e := os.Remove(m.conf); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = e
+		}
+	} else if err == nil {
+		err = writeIfChanged(m.conf, c)
+	}
+	return err
+}
+
+// readCarrier is a pair's status, nil when the carrier's process is not there.
+func readCarrier(p engine.TouPair, now time.Time) *tou.Status {
+	name := touTun(p)
+	b, err := os.ReadFile(filepath.Join(touStatusDir, name+".json"))
+	var s tou.Status
+	if err != nil || json.Unmarshal(b, &s) != nil || s.State == "stopped" {
+		return nil
+	}
+	age := touSeen.age(name, s.UpdatedMs, now)
+	if age > touFresh {
+		return nil
+	}
+	s.UpdatedMs = now.Add(-age).UnixMilli() // on the clock of who asks (Silent)
+	return &s
+}
+
+const touFresh = 3500 * time.Millisecond
+
+// touSeen tells the age of the carriers' status files by how long they have
+// not changed: the wall clock may be set in between. Only a file never read
+// before is judged by its own time.
+var touSeen = touAges{m: map[string]touAge{}}
+
+type touAges struct {
+	mu sync.Mutex
+	m  map[string]touAge
+}
+
+type touAge struct {
+	updated    int64
+	born, look time.Time
+}
+
+func (t *touAges) age(name string, updated int64, now time.Time) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	wall := time.Duration(now.UnixMilli()-updated) * time.Millisecond
+	a, ok := t.m[name]
+	switch {
+	case !ok:
+		if wall < -time.Second {
+			wall = time.Hour // of no known time: wait for the next one
+		}
+		a = touAge{updated: updated, born: now.Add(-max(0, wall))}
+	case a.updated != updated: // written since the last look
+		a = touAge{updated: updated, born: now.Add(-min(max(0, wall), max(0, now.Sub(a.look))))}
+	}
+	if now.After(a.look) {
+		a.look = now
+	}
+	t.m[name] = a
+	return now.Sub(a.born)
+}
+
+// touStatusDir is where the carriers' status files are (HS2_TOU_RUN: both
+// sides on one host in a lab).
+var touStatusDir = func() string {
+	if d := os.Getenv("HS2_TOU_RUN"); d != "" {
+		return d
+	}
+	return "/run/hs2-tou"
+}()
+
+func (m *touMgr) tick(ctx context.Context, now time.Time) {
+	cfg := lbCur(m.fc)
+	if !lbOn(cfg) {
+		return
+	}
+	if m.edge {
+		m.edgeTick(cfg, now)
+	} else {
+		m.exitTick(ctx, cfg, now)
+	}
+	m.restService(cfg, now)
+}
+
+// restService stops the carrier's service once its last path is gone and the
+// config wants none: touRelease left it running for links whose users had not
+// ended. A service still enabled belongs to a change not confirmed yet.
+func (m *touMgr) restService(cfg fileConfig, now time.Time) {
+	m.mu.Lock()
+	used := len(m.st.Pairs) > 0 || len(m.st.Want) > 0
+	m.mu.Unlock()
+	if used || len(edgeWishes(cfg)) > 0 || cfg.LB.UDPListen != nil {
+		m.restAt, m.rested = time.Time{}, false
+		return
+	}
+	if m.rested || filepath.Dir(configPath) != "/etc/hs2" {
+		return
+	}
+	if m.restAt.IsZero() {
+		m.restAt = now.Add(10 * time.Second)
+		if _, err := os.Stat(m.state); err != nil {
+			m.rested = true // never used
+		}
+		return
+	}
+	if now.Before(m.restAt) {
+		return
+	}
+	m.restAt = now.Add(time.Minute)
+	go func() {
+		unit := "hs2-tou@" + strings.TrimSuffix(filepath.Base(configPath), ".json") + ".service"
+		if exec.Command("systemctl", "is-active", "-q", unit).Run() != nil || exec.Command("systemctl", "is-enabled", "-q", unit).Run() == nil {
+			return
+		}
+		if err := exec.Command("systemctl", "stop", "--no-block", unit).Run(); err == nil {
+			m.logf("lb via: no path uses the UDP carrier any more: %s stopped", unit)
+		}
+	}()
+}
+
+func (m *touMgr) readAll(now time.Time) {
+	m.mu.Lock()
+	ps := slices.Clone(m.st.Pairs)
+	m.mu.Unlock()
+	st := map[string]*tou.Status{}
+	for _, p := range ps {
+		st[pairKey(p)] = readCarrier(p, now)
+	}
+	m.mu.Lock()
+	m.stat = st
+	m.mu.Unlock()
+}
+
+// healthMoved: a carrier's health is not what the last tick saw.
+func (m *touMgr) healthMoved(now time.Time) bool {
+	m.mu.Lock()
+	ps := slices.Clone(m.st.Pairs)
+	old := m.stat
+	m.mu.Unlock()
+	up := func(s *tou.Status) bool { return s != nil && s.State == "up" }
+	for _, p := range ps {
+		if o, read := old[pairKey(p)]; read && up(o) != up(readCarrier(p, now)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- Iran ----------------------------------------------------------------------
+
+// edgeWishes: this side's addresses not on plain TCP.
+func edgeWishes(cfg fileConfig) map[string]string {
+	w := map[string]string{}
+	if !lbOn(cfg) {
+		return w
+	}
+	for _, e := range cfg.LB.Iran {
+		if v, _ := normVia(e.Via); v == "udp" || v == "auto" {
+			if a, err := netip.ParseAddr(e.IP); err == nil { // auto6: its address now
+				w[a.Unmap().String()] = v
+			}
+		}
+	}
+	return w
+}
+
+func (m *touMgr) edgeBlock() *engine.TouBlock {
+	cfg := lbCur(m.fc)
+	w := edgeWishes(cfg)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(w) == 0 && len(m.st.Pairs) == 0 {
+		return nil
+	}
+	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}}
+	if cfg.LB != nil {
+		b.Auto = cfg.LB.UDPAuto
+	}
+	for _, p := range m.st.Pairs {
+		if s := m.stat[pairKey(p)]; s != nil {
+			b.Loss[pairKey(p)] = s.TxLossPct
+		}
+	}
+	return b
+}
+
+func (m *touMgr) edgeGot(b *engine.TouBlock) {
+	cfg := lbCur(m.fc)
+	w := edgeWishes(cfg)
+	m.mu.Lock()
+	m.peerKnown, m.peerListen = true, b != nil && b.Listen
+	var next []engine.TouPair
+	if b == nil {
+		if len(w) > 0 {
+			next = m.st.Pairs // an older or restarting Kharej: it dials TCP, nothing to undo
+		}
+	} else {
+		had := map[string]bool{}
+		for _, p := range m.st.Pairs {
+			had[p.I] = true
+		}
+		inner := map[string]bool{}
+		for _, p := range b.Pairs {
+			if len(next) >= 32 || checkTouPair(p) != nil || w[p.I] == "" && !had[p.I] || inner[p.KIn] || inner[p.IIn] {
+				continue
+			}
+			inner[p.KIn], inner[p.IIn] = true, true
+			next = append(next, p)
+		}
+	}
+	for _, p := range next {
+		for _, o := range m.st.Pairs {
+			if pairKey(o) == pairKey(p) && o.On != p.On {
+				m.logf("lb via: path %s > %s: new links go over %s now (%s)", p.I, p.K, viaWord(p.On), p.Why)
+			}
+		}
+	}
+	m.st.Pairs = next
+	m.publishLocked()
+	m.mu.Unlock()
+	m.save(cfg)
+}
+
+func viaWord(on bool) string {
+	if on {
+		return "UDP"
+	}
+	return "TCP"
+}
+
+func (m *touMgr) edgeTick(cfg fileConfig, now time.Time) {
+	m.readAll(now)
+	w := edgeWishes(cfg)
+	probes := false
+	for _, v := range w {
+		probes = probes || v == "auto"
+	}
+	tlscarrier.AcceptProbes.Store(probes)
+	m.listenInner(cfg)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.note = ""
+	switch {
+	case len(w) == 0:
+	case !m.peerKnown:
+	case !m.peerListen:
+		m.note = tr("the Kharej server has no UDP port open for this (there: hs2 lb udp-listen), or runs an older hs2", "سرور خارج درگاه UDP برای این کار ندارد (آنجا: hs2 lb udp-listen) یا نسخهٔ hs2 آن قدیمی است")
+	case len(m.st.Pairs) == 0:
+		m.note = tr("waiting for the Kharej server", "در انتظار سرور خارج")
+	}
+}
+
+// listenInner opens the link listener on each inner address (it exists once
+// the carrier's process made its interface).
+func (m *touMgr) listenInner(cfg fileConfig) {
+	rt := curLB()
+	if rt == nil {
+		return
+	}
+	ips := *touInner.Load()
+	if len(ips) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	ln := rt.ln
+	rt.mu.Unlock()
+	host, port, _ := net.SplitHostPort(cfg.Addr)
+	if h := net.ParseIP(host); ln == nil || host == "" || h != nil && h.IsUnspecified() {
+		return // the wildcard listener takes them
+	}
+	have := ln.ListenIPs()
+	for _, ip := range ips {
+		if slices.Contains(have, ip) {
+			continue
+		}
+		x, err := engine.ListenLink(net.JoinHostPort(ip, port))
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		m.mu.Lock() // the status writer reads them
+		said := m.lnErr[ip] == msg
+		if err != nil {
+			m.lnErr[ip] = msg
+		} else {
+			delete(m.lnErr, ip)
+		}
+		m.mu.Unlock()
+		if err != nil {
+			if !said {
+				m.logf("lb via: listen on inner address %s: %v (tried again until the carrier service is up)", ip, err)
+			}
+			continue
+		}
+		ln.AddListener(x)
+		m.logf("lb via: listening on inner address %s (port %s)", ip, port)
+	}
+}
+
+// touInnerListen: the inner addresses this side listens on (Iran).
+func touInnerListen(fc fileConfig) []string {
+	if p := touInner.Load(); p != nil {
+		return *p
+	}
+	if !touOn() || !lbOn(fc) || fc.Mode != "dial" || !fc.Reverse || configPath == "" {
+		return nil
+	}
+	if h, _, _ := net.SplitHostPort(fc.Addr); h == "" || net.ParseIP(h).IsUnspecified() {
+		return nil
+	}
+	_, f := touFiles(configPath)
+	var out []string
+	for _, p := range loadTouState(f).Pairs {
+		if checkTouPair(p) == nil {
+			out = append(out, p.IIn)
+		}
+	}
+	return out
+}
+
+// edgeWant: which way a path's links should run, for retiring the others.
+func (m *touMgr) edgeWant(path string) (udp, known bool) {
+	i, k, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.st.Pairs {
+		if p.I == i && p.K == k {
+			if s := m.stat[pairKey(p)]; p.On && (s == nil || !s.Usable) {
+				return false, false // Kharej may not know yet
+			}
+			return p.On, true
+		}
+	}
+	return false, false
+}
+
+// edgeDead: the path's carrier does not get through now.
+func (m *touMgr) edgeDead(path string) bool {
+	i, k, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.st.Pairs {
+		if p.I == i && p.K == k {
+			s, read := m.stat[pairKey(p)]
+			return read && (s == nil || s.State != "up")
+		}
+	}
+	return false
+}
+
+// ---- Kharej --------------------------------------------------------------------
+
+func (m *touMgr) exitBlock() *engine.TouBlock {
+	cfg := lbCur(m.fc)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := lbOn(cfg) && cfg.LB.UDPListen != nil
+	if !l && len(m.st.Pairs) == 0 {
+		return nil
+	}
+	return &engine.TouBlock{Listen: l, Pairs: slices.Clone(m.st.Pairs)} // save sorts ours in place
+}
+
+func (m *touMgr) exitGot(b *engine.TouBlock) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.peerKnown = true
+	m.st.Want, m.st.Auto, m.peerLoss = nil, nil, nil
+	if b == nil {
+		return
+	}
+	m.peerLoss = b.Loss
+	if b.Auto != nil {
+		if _, err := b.Auto.Norm(); err == nil {
+			m.st.Auto = b.Auto
+		}
+	}
+	for ip, v := range b.Want {
+		if n, err := normVia(v); err == nil && n != "tcp" && len(m.st.Want) < 32 {
+			if m.st.Want == nil {
+				m.st.Want = map[string]string{}
+			}
+			m.st.Want[ip] = n
+		}
+	}
+}
+
+// newInner picks a free inner pair for the path: the same one each time as
+// long as nothing else took it.
+func (m *touMgr) newInner(k, i string, used map[string]bool) (kin, iin string) {
+	h := fnv.New32a()
+	h.Write(tlscarrier.ProbeKey(m.key)) // two tunnels between the same hosts differ
+	h.Write([]byte(k + ">" + i))
+	for n, x := 0, h.Sum32(); n < 1<<16; n, x = n+1, x+1 {
+		v := 198<<24 | 18<<16 | (x&0xffff)<<1
+		a := func(d uint32) string {
+			return netip.AddrFrom4([4]byte{byte((v + d) >> 24), byte((v + d) >> 16), byte((v + d) >> 8), byte(v + d)}).String()
+		}
+		if kin, iin = a(0), a(1); !used[kin] && !used[iin] {
+			return
+		}
+	}
+	return "", ""
+}
+
+func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
+	u := cfg.LB.UDPListen
+	m.mu.Lock()
+	idle := u == nil && len(m.st.Pairs) == 0
+	m.mu.Unlock()
+	if idle { // not set up: nothing is read or measured
+		return
+	}
+	paths := m.lb.Paths()
+	counts := m.lb.LinkCounts()
+	used := map[string]bool{}
+	if as, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok {
+				used[n.IP.String()] = true
+			}
+		}
+	}
+	src := map[string]string{}
+	for _, p := range paths {
+		if p.Local == "" {
+			src[p.Remote] = routeSrc(p.Remote)
+		}
+	}
+	m.readAll(now)
+	old := touOldLinks(now)
+
+	m.mu.Lock()
+	auto := tou.AutoConf{}
+	if m.st.Auto != nil {
+		auto = *m.st.Auto
+	}
+	auto, _ = auto.Norm()
+	// the pairs the wishes ask for
+	want := map[string]engine.TouPair{}
+	name := map[string]string{} // pairKey -> path name
+	for _, p := range paths {
+		k := p.Local
+		if k == "" {
+			k = src[p.Remote]
+		}
+		key := k + ">" + p.Remote
+		name[key] = p.Name()
+		if p.Gone || k == "" || u == nil || m.st.Want[p.Remote] == "" {
+			continue
+		}
+		out := k
+		if a, err := netip.ParseAddr(p.Remote); err != nil {
+			continue
+		} else if a.Is4() && u.IP != "" {
+			out = u.IP
+		} else if !a.Is4() && u.IP6 != "" {
+			out = u.IP6
+		}
+		want[key] = engine.TouPair{K: k, I: p.Remote, UDP: net.JoinHostPort(out, fmt.Sprint(u.Port)), MTU: u.MTU}
+	}
+	// links: how many run over UDP, and what plain TCP loses
+	links, plain, spares := map[string]int{}, map[string]int{}, 0
+	next := make(map[any]engine.LinkCount, len(counts))
+	tcp := map[string][2]uint64{}
+	for _, c := range counts {
+		next[c.Link] = c
+		if c.UDP {
+			links[c.Path]++
+			continue
+		}
+		plain[c.Path]++
+		if o, ok := m.count[c.Link]; ok && c.Segs >= o.Segs && c.Resent >= o.Resent {
+			t := tcp[c.Path]
+			t[0], t[1] = t[0]+c.Segs-o.Segs, t[1]+c.Resent-o.Resent
+			tcp[c.Path] = t
+		}
+	}
+	m.count = next
+	var keep []engine.TouPair
+	waits := ""
+	for _, p := range m.st.Pairs {
+		key := pairKey(p)
+		r := m.run[key]
+		if r == nil {
+			r = &touRun{}
+			m.run[key] = r
+		}
+		w, ok := want[key]
+		same := ok && w.UDP == p.UDP && w.MTU == p.MTU
+		if n := name[key]; n != "" {
+			r.path = n
+		}
+		r.links = links[r.path]
+		busy := r.links+old(p) > 0
+		if ok && !same && !busy { // another outer address: made anew
+			delete(m.run, key)
+			continue
+		}
+		if ok && !same {
+			waits = tr("the new UDP address, port or mtu waits: links still use the old one (at once: hs2 lb via ... tcp, then udp)", "نشانی، درگاه یا mtu تازهٔ UDP منتظر است: هنوز لینکی روی قبلی است (برای اعمال فوری: hs2 lb via ... tcp و سپس udp)")
+		}
+		if ok || busy {
+			r.idle = time.Time{}
+		} else if r.idle.IsZero() {
+			r.idle = now
+		} else if now.Sub(r.idle) > 30*time.Second {
+			m.logf("lb via: path %s: carrier removed", key)
+			delete(m.run, key)
+			continue
+		}
+		used[p.KIn], used[p.IIn] = true, true
+		delete(want, key)
+		keep = append(keep, p)
+	}
+	keys := make([]string, 0, len(want))
+	for k := range want {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		p := want[k]
+		if p.KIn, p.IIn = m.newInner(p.K, p.I, used); p.KIn == "" || len(keep) >= 32 {
+			continue
+		}
+		used[p.KIn], used[p.IIn] = true, true
+		m.run[k] = &touRun{path: name[k]}
+		keep = append(keep, p)
+		m.logf("lb via: path %s: carrier on UDP %s, inner %s > %s", k, p.UDP, p.KIn, p.IIn)
+	}
+	// decide
+	var probe []engine.TouPair
+	for i := range keep {
+		p := &keep[i]
+		key := pairKey(*p)
+		r, s := m.run[key], m.stat[key]
+		if t := tcp[r.path]; t[0] > 0 {
+			r.sw.TCP(now, 0, t[0], t[1])
+		}
+		via := m.st.Want[p.I]
+		if u == nil {
+			via = "tcp"
+		}
+		usable, loss := false, 0.0
+		if s != nil {
+			usable, loss = s.Usable, max(s.TxLossPct, m.peerLoss[key])
+		} else if r.sw.On && now.Sub(m.started) < 5*time.Second {
+			usable = true // just started (or handed over): the last word holds until the first status
+		}
+		if r.sw.Tick(now, via, auto, usable, loss) {
+			p.On, p.Why, p.At = r.sw.On, r.sw.Why, now.Unix()
+			m.logf("lb via: path %s: new links go over %s now (%s); the others stay until their users end", key, viaWord(p.On), p.Why)
+			if !p.On && !usable {
+				m.dead++
+			}
+		}
+		// links in a dead carrier still hold their slots: dial TCP beside them
+		if n := links[r.path] - plain[r.path]; touDeadLink && !p.On && n > 0 && (s == nil || s.State != "up") {
+			spares += n
+		}
+		p.Loss, p.Clock = "", 0
+		if s != nil && s.ClockOff != 0 { // to the minute: the file is written on each change
+			p.Clock = cmp.Or(s.ClockOff/60*60, s.ClockOff)
+		}
+		if l, _ := r.sw.TCPLoss(now, auto); l >= 0 {
+			p.Loss = fmt.Sprintf("%.1f", l)
+		}
+		if via == "auto" && !r.probing && !now.Before(r.probeAt) {
+			r.probing, r.probeAt = true, now.Add(touProbeT)
+			probe = append(probe, *p)
+		}
+	}
+	m.st.Pairs = keep
+	down := map[string]bool{}
+	for _, p := range keep {
+		if n := m.run[pairKey(p)].path; n != "" {
+			m.lb.SetCarrier(n, p.On)
+			c, read := m.stat[pairKey(p)]
+			down[n] = read && (c == nil || c.State != "up")
+		}
+	}
+	m.publishLocked()
+	m.note = waits
+	if u != nil && m.peerKnown && len(m.st.Want) == 0 {
+		m.note = tr("open; Iran has no address set to udp or auto", "باز است؛ ایران هیچ نشانی را روی udp یا auto نگذاشته")
+	}
+	m.mu.Unlock()
+	m.lb.MarkCarriers(func(path string) bool { return down[path] })
+	m.save(cfg)
+	if spares > 0 {
+		if n := m.lb.SpareLinks(spares); n > 0 {
+			m.logf("lb via: %d TCP link(s) dialed beside the links of a dead carrier", n)
+		}
+	}
+	for _, p := range probe {
+		go m.probe(ctx, cfg, p, name[pairKey(p)], paths)
+	}
+	if now.Unix()%2 == 0 {
+		if n := m.lb.TurnCarrier(func(p engine.LBPath) bool { _, ok := m.useUDP(p); return ok }, m.warmKept); n != "" {
+			m.mu.Lock()
+			m.turned++
+			m.mu.Unlock()
+		}
+	}
+}
+
+// touParent: the old process that handed over to this one and still drains.
+var touParent = zduParentDraining
+
+// touOldLinks counts the links over UDP that a draining old process still has
+// on a pair: its carrier must stay as it is until they end. While that is not
+// known (its file is not there yet, or old) every pair counts as used.
+func touOldLinks(now time.Time) func(engine.TouPair) int {
+	pid, ok := touParent()
+	if !ok {
+		return func(engine.TouPair) int { return 0 }
+	}
+	var d lbDrainFile
+	b, err := os.ReadFile(lbDrainPath(configPath))
+	if err != nil || json.Unmarshal(b, &d) != nil || d.PID != pid || now.Unix()-d.Updated > int64(lbDrainFresh/time.Second) {
+		return func(engine.TouPair) int { return 1 }
+	}
+	return func(p engine.TouPair) (n int) {
+		for _, x := range d.Paths {
+			if x.Remote == p.I && (x.Local == p.K || x.Local == "") {
+				n += x.UDP
+			}
+		}
+		return
+	}
+}
+
+// warmKept: the links of the path ("local>remote") still on TCP are its warm
+// ones: none too many.
+func (m *touMgr) warmKept(path string) bool {
+	k, i, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	r := m.run[k+">"+i]
+	m.mu.Unlock()
+	if r == nil {
+		return false
+	}
+	udp, plain := m.lb.PathLinks(r.path)
+	return plain <= engine.TouWarm(udp+plain)
+}
+
+// probe measures the path's plain TCP (engine.ProbePath).
+func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, path string, paths []engine.LBPath) {
+	var res engine.PathProbe
+	var err error
+	for _, x := range paths {
+		if x.Name() != path {
+			continue
+		}
+		res, err = engine.ProbePath(ctx, func() (*tlscarrier.Carrier, error) {
+			return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: x.Addr, SNI: lbSNIFor(cfg, x.Remote), BindIP: x.Local,
+				Key: tlscarrier.ProbeKey(m.key), Connect: 4 * time.Second, Profile: pathFront(m.fc, x.Front), PeerTargetNames: lbPeerTargetNames})
+		})
+		break
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.run[pairKey(p)]
+	if r == nil {
+		return
+	}
+	r.probing, r.probeErr = false, ""
+	if err != nil {
+		r.probeErr = err.Error()
+	}
+	r.sw.TCP(now, 0, res.Down, res.DownRe)
+	r.sw.TCP(now, 1, res.Up, res.UpRe)
+}
+
+// useUDP: new links of the path go into its carrier now.
+func (m *touMgr) useUDP(p engine.LBPath) (engine.TouPair, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.st.Pairs {
+		if x.On && x.I == p.Remote && (x.K == p.Local || p.Local == "") {
+			return x, true
+		}
+	}
+	return engine.TouPair{}, false
+}
+
+// dialPath wraps the dial of a path: into its carrier while that is in use,
+// else (or when that fails) next.
+func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*tlscarrier.Carrier, error)) func(engine.LBPath, bool) (*tlscarrier.Carrier, error) {
+	if m == nil {
+		return next
+	}
+	return func(p engine.LBPath, scout bool) (*tlscarrier.Carrier, error) {
+		x, ok := m.useUDP(p)
+		if !ok {
+			return next(p, scout)
+		}
+		if done, ok := m.warmDial(x, p); ok {
+			// its own short dial: a TCP path that is shut is why UDP is in use,
+			// and must not count against the path
+			c, err := tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: p.Addr, SNI: lbSNIFor(lbCur(m.fc), p.Remote), BindIP: p.Local,
+				Key: m.key, Connect: 4 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
+			done(err)
+			if err == nil {
+				return c, nil
+			}
+			m.logf("lb via: path %s: no warm TCP link (%v), none for %v", pairKey(x), err, touWarmRest)
+		}
+		_, port, _ := net.SplitHostPort(p.Addr)
+		c, err := tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: net.JoinHostPort(x.IIn, port), SNI: lbSNIFor(lbCur(m.fc), p.Remote), BindIP: x.KIn,
+			Key: m.key, Connect: 2 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
+		if err == nil {
+			return c, nil
+		}
+		now := time.Now()
+		silent := readCarrier(x, now).Silent(now)
+		m.logf("lb via: path %s: a link over UDP failed (%v, carrier silent: %v), dialing TCP", pairKey(x), err, silent)
+		m.mu.Lock()
+		if r := m.run[pairKey(x)]; r != nil {
+			r.sw.DialFailed(now, silent)
+		}
+		m.mu.Unlock()
+		return next(p, scout)
+	}
+}
+
+// ---- status, doctor ----------------------------------------------------------------
+
+// touPairStatus is a carrier in the status file.
+type touPairStatus struct {
+	Path   string  `json:"path"` // local > remote
+	Via    string  `json:"via"`  // configured
+	On     bool    `json:"on"`   // new links use it
+	Links  int     `json:"links,omitempty"`
+	UDP    string  `json:"udp"`   // Kharej's outer address
+	State  string  `json:"state"` // no-service | connecting | up | down | mtu | clock
+	Clock  int64   `json:"clock_off_s,omitempty"`
+	Loss   float64 `json:"udp_loss_pct"`
+	RTT    float64 `json:"rtt_ms"`
+	TCP    string  `json:"tcp_loss_pct,omitempty"`
+	Why    string  `json:"why,omitempty"`
+	At     int64   `json:"at,omitempty"`
+	Listen string  `json:"listen_error,omitempty"`
+	Probe  string  `json:"probe_error,omitempty"`
+}
+
+func touStatusNow() ([]touPairStatus, string) {
+	m := curTou.Load()
+	if m == nil {
+		return nil, ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []touPairStatus
+	for _, p := range m.st.Pairs {
+		key := pairKey(p)
+		x := touPairStatus{Path: p.K + " > " + p.I, Via: m.st.Want[p.I], On: p.On, UDP: p.UDP, State: "no-service", TCP: p.Loss, Why: p.Why, At: p.At}
+		if m.edge {
+			x.Path = p.I + " > " + p.K
+			x.Listen = m.lnErr[p.IIn]
+		} else if r := m.run[key]; r != nil {
+			x.Links, x.Probe = r.links, r.probeErr
+		}
+		if s := m.stat[key]; s != nil {
+			x.State, x.RTT, x.Loss = s.State, s.RTTMs, max(s.TxLossPct, m.peerLoss[key])
+			if s.State == "up" && !s.MTUOK {
+				x.State = "mtu"
+			}
+			if s.ClockOff != 0 {
+				x.State, x.Clock = "clock", s.ClockOff
+			}
+		}
+		if p.Clock != 0 && (x.State == "connecting" || x.State == "down") { // Kharej refuses our hellos
+			x.State, x.Clock = "clock", -p.Clock
+		}
+		out = append(out, x)
+	}
+	note := m.note
+	if m.lastErr != "" {
+		note = m.lastErr
+	}
+	return out, note
+}
+
+// viaOf is the configured carrier of a status row.
+func (m *touMgr) viaOf(local, remote string) string {
+	if m.edge {
+		if v := edgeWishes(lbCur(m.fc))[local]; v != "" {
+			return v
+		}
+		return "tcp"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v := m.st.Want[remote]; v != "" {
+		return v
+	}
+	return "tcp"
+}
+
+func viaName(v string) string {
+	if v == "auto" {
+		return tr("auto", "خودکار")
+	}
+	return strings.ToUpper(v)
+}
+
+// lbViaText is a row's carrier: what is set and, when the live links differ
+// from it, what runs.
+func lbViaText(p engine.LBPathView) string {
+	via := p.Via
+	if via == "" {
+		if p.UDP == 0 {
+			return "-"
+		}
+		via = "udp"
+	}
+	live := "tcp"
+	if p.UDP > 0 {
+		live = "udp"
+	}
+	switch {
+	case p.Links == 0:
+		return viaName(via)
+	case p.UDP > 0 && p.UDP < p.Links:
+		return fmt.Sprintf("%s (UDP %d/%d)", viaName(via), p.UDP, p.Links)
+	case via != live:
+		return viaName(via) + " (" + viaName(live) + ")"
+	}
+	return viaName(via)
+}
+
+// whyText is a tou.Switch reason in the chosen language.
+func whyText(s string) string {
+	if deepLang != "fa" {
+		return s
+	}
+	return strings.NewReplacer("UDP does not get through", "UDP عبور نمی‌کند", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
+		"TCP healthy for", "TCP سالم به مدت", "loss", "افت").Replace(s)
+}
+
+// touLines describes the carriers, one line each.
+func touLines(s lbStatus) []string {
+	var out []string
+	for _, p := range s.Tou {
+		st := map[string]string{"no-service": tr("carrier service not running", "سرویس حامل اجرا نیست"), "connecting": tr("closed (no answer yet)", "بسته (هنوز پاسخی نیامده)"),
+			"up": tr("open", "باز"), "down": tr("closed", "بسته"), "mtu": tr("large packets do not pass", "بستهٔ بزرگ رد نمی‌شود"),
+			"clock": fmt.Sprintf(tr("refused, the two servers' clocks differ by %d s", "رد می‌شود، ساعت دو سرور %d ثانیه اختلاف دارد"), max(p.Clock, -p.Clock))}[p.State]
+		l := fmt.Sprintf(tr("UDP %s (Kharej %s): %s", "UDP %s (خارج %s): %s"), p.Path, p.UDP, st)
+		if p.State == "up" || p.State == "mtu" {
+			l += fmt.Sprintf(tr(" · loss %.1f%% · ping %.0f ms", " · افت %.1f%% · پینگ %.0f ms"), p.Loss, p.RTT)
+		}
+		if p.TCP != "" {
+			l += fmt.Sprintf(tr(" · TCP loss %s%%", " · افت TCP %s%%"), p.TCP)
+		}
+		l += " · " + tr("new links: ", "لینک تازه: ") + viaWord(p.On)
+		if p.At > 0 && p.Why != "" {
+			l += fmt.Sprintf(tr(" since %s (%s)", " از %s (%s)"), time.Unix(p.At, 0).Format("01-02 15:04:05"), whyText(p.Why))
+		}
+		if p.Listen != "" {
+			l += " · " + p.Listen
+		}
+		out = append(out, l)
+	}
+	if s.TouNote != "" {
+		out = append(out, "UDP: "+s.TouNote)
+	}
+	return out
+}
+
+// touFindings is `hs2 doctor`'s look at the carriers.
+func touFindings(st []namedStatus) []finding {
+	var out []finding
+	for _, s := range st {
+		if s.age > 30 {
+			continue
+		}
+		ls := s.ls.lbStatus
+		wants := len(ls.Tou) > 0
+		for _, p := range s.ls.LBPaths {
+			wants = wants || p.Via == "udp" || p.Via == "auto"
+		}
+		lines := touLines(ls)
+		for i, p := range ls.Tou {
+			f := finding{Sev: "OK", Area: "UDP carrier", What: lines[i]}
+			switch {
+			case p.State == "no-service":
+				f.Sev, f.Do = "WARN", tr("start it: systemctl start hs2-tou@TUNNEL (hs2 lb via / udp-listen installs it)", "آن را روشن کنید: systemctl start hs2-tou@TUNNEL (دستورهای hs2 lb via و udp-listen نصبش می‌کنند)")
+			case p.State == "mtu":
+				f.Sev, f.Do = "WARN", tr("on Kharej: hs2 lb udp-listen with --mtu 1400 or less", "روی خارج: hs2 lb udp-listen با --mtu 1400 یا کمتر")
+			case p.State == "clock":
+				f.Sev, f.Do = "WARN", tr("set the time on both servers (timedatectl set-ntp true); the UDP port is open", "ساعت هر دو سرور را درست کنید (timedatectl set-ntp true)؛ درگاه UDP باز است")
+			case p.State != "up":
+				f.Sev, f.Do = "WARN", tr("open the UDP port in Kharej's firewall; if it is open, this route drops UDP: use tcp", "درگاه UDP را در دیوار آتش خارج باز کنید؛ اگر باز است این مسیر UDP را می‌اندازد: tcp را انتخاب کنید")
+			case p.Listen != "":
+				f.Sev = "WARN"
+			}
+			if f.Sev == "WARN" {
+				f.Why = tr("until then the path's links run over plain TCP", "تا آن وقت لینک‌های این مسیر روی TCP عادی می‌مانند")
+			}
+			out = append(out, f)
+		}
+		if ls.TouNote != "" && wants {
+			f := finding{Sev: "WARN", Area: "UDP carrier", What: ls.TouNote}
+			if !slices.ContainsFunc(ls.Tou, func(p touPairStatus) bool { return p.On }) {
+				f.Why = tr("the path runs over plain TCP", "مسیر روی TCP عادی است")
+			}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// ---- commands ------------------------------------------------------------------
+
+type touFlagSet struct {
+	loss, back, better *float64
+	win, backS, hold   *int
+	mtu                *int
+	fs                 *flag.FlagSet
+}
+
+func touFlags(fs *flag.FlagSet) touFlagSet {
+	return touFlagSet{fs: fs,
+		loss:   fs.Float64("loss", 0, "via auto: TCP loss percent that asks for UDP (5)"),
+		win:    fs.Int("window", 0, "via auto: ... over this many seconds (60)"),
+		better: fs.Float64("better", 0, "via auto: UDP may lose at most this share of TCP's loss (0.5)"),
+		back:   fs.Float64("back-loss", 0, "via auto: TCP is healthy below this loss percent (2)"),
+		backS:  fs.Int("back-after", 0, "via auto: healthy TCP for this many seconds: back to TCP (600)"),
+		hold:   fs.Int("hold", 0, "via auto: least seconds between two changes (300)"),
+		mtu:    fs.Int("mtu", 0, "udp-listen: largest outer packet (1500)")}
+}
+
+// setViaIP sets the carrier of an address of this side's list.
+func setViaIP(l []lbIP, ip, via string) ([]lbIP, error) {
+	v, err := normVia(via)
+	if err != nil {
+		return nil, err
+	}
+	for i := range l {
+		if lbEntryKey(l[i].IP) == lbEntryKey(ip) {
+			l[i].Via = v
+			if v == "tcp" {
+				l[i].Via = ""
+			}
+			return l, nil
+		}
+	}
+	return nil, fmt.Errorf(tr("%s is not in the list", "%s در فهرست نیست"), ip)
+}
+
+// lbSectionOf edits the lb section of config cur.
+func lbSectionOf(cur []byte, fc fileConfig, edit func(*lbConfig) error) ([]byte, error) {
+	m, err := loadConfigMap(cur)
+	if err != nil {
+		return nil, err
+	}
+	if !lbOn(fc) {
+		return nil, errors.New(tr("lb is off — add a local IP first", "lb خاموش است — اول یک IP محلی اضافه کنید"))
+	}
+	lb := *fc.LB
+	if err := edit(&lb); err != nil {
+		return nil, err
+	}
+	nfc := fc
+	nfc.LB = &lb
+	if err := validateLB(nfc); err != nil {
+		return nil, err
+	}
+	m["lb"] = lb
+	nb, err := marshalConfig(m)
+	if err != nil {
+		return nil, err
+	}
+	return keepPrivateKeys(cur, nb), nil
+}
+
+func viaChange(cur []byte, fc fileConfig, ip string, pos []string, f touFlagSet) ([]byte, error) {
+	if len(pos) != 1 {
+		return nil, errors.New("usage: hs2 lb via -u U --ip IP|auto6 tcp|udp|auto [--loss PCT --window S --better SHARE --back-loss PCT --back-after S --hold S]")
+	}
+	if fc.Mode != "dial" {
+		return nil, errors.New(tr("the carrier is set on the Iran server, for its own addresses", "حامل مسیر روی سرور ایران و برای نشانی‌های همان سرور تنظیم می‌شود"))
+	}
+	return lbSectionOf(cur, fc, func(lb *lbConfig) error {
+		l, err := setViaIP(slices.Clone(lb.Iran), ip, pos[0])
+		if err != nil {
+			return err
+		}
+		lb.Iran = l
+		a := tou.AutoConf{}
+		if lb.UDPAuto != nil {
+			a = *lb.UDPAuto
+		}
+		f.fs.Visit(func(x *flag.Flag) {
+			switch x.Name {
+			case "loss":
+				a.LossPct = *f.loss
+			case "window":
+				a.WindowS = *f.win
+			case "better":
+				a.Better = *f.better
+			case "back-loss":
+				a.BackLossPct = *f.back
+			case "back-after":
+				a.BackS = *f.backS
+			case "hold":
+				a.HoldS = *f.hold
+			}
+		})
+		if lb.UDPAuto = &a; a == (tou.AutoConf{}) {
+			lb.UDPAuto = nil
+		}
+		return nil
+	})
+}
+
+func udpListenChange(cur []byte, fc fileConfig, ip string, port int, pos []string, f touFlagSet) ([]byte, error) {
+	off := len(pos) == 1 && pos[0] == "off"
+	if len(pos) > 0 && !off {
+		return nil, errors.New("usage: hs2 lb udp-listen -u U [--port N] [--ip IP] [--mtu N] | off")
+	}
+	if fc.Mode != "listen" {
+		return nil, errors.New(tr("the UDP port is opened on the Kharej server", "درگاه UDP روی سرور خارج باز می‌شود"))
+	}
+	return lbSectionOf(cur, fc, func(lb *lbConfig) error {
+		if off {
+			lb.UDPListen = nil
+			return nil
+		}
+		u := lbUDPListen{}
+		if lb.UDPListen != nil {
+			u = *lb.UDPListen
+		}
+		if port != 0 || u.Port == 0 {
+			u.Port = port
+		}
+		if u.Port == 0 {
+			u.Port = lbTunnelPort(fc)
+		}
+		if *f.mtu != 0 {
+			u.MTU = *f.mtu
+		}
+		if ip != "" {
+			v, ok := userIP(ip)
+			p := net.ParseIP(v)
+			if !ok || !isLocalIP(p) {
+				return fmt.Errorf(tr("%s is not on any interface of this server (ip -br addr)", "%s روی هیچ کارت شبکهٔ این سرور نیست (ip -br addr)"), ip)
+			}
+			if p.To4() != nil {
+				u.IP = p.String()
+			} else {
+				u.IP6 = p.String()
+			}
+		}
+		lb.UDPListen = &u
+		return nil
+	})
+}
+
+// touUnitText is the carrier's service of one tunnel.
+func touUnitText(exe string) string {
+	return `[Unit]
+Description=hs2 TCP-over-UDP carrier of %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=` + exe + ` tou run -watch -c /etc/hs2/tou/%i.json
+Restart=always
+RestartSec=1
+RuntimeDirectory=hs2-tou
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+LimitNOFILE=65536
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+`
+}
+
+// touWanted: config b has something for the carrier to do.
+func touWanted(b []byte) bool {
+	var fc fileConfig
+	return json.Unmarshal(b, &fc) == nil && lbOn(fc) && (fc.LB.UDPListen != nil ||
+		fc.Mode == "dial" && slices.ContainsFunc(fc.LB.Iran, func(e lbIP) bool { return e.Via == "udp" || e.Via == "auto" }))
+}
+
+// touRelease ends what `lb via` and `lb udp-listen` installed once the config
+// in force (confirmed, or rolled back to) does not use it: the service no
+// longer starts at boot, and stops now unless a carrier is still in its file
+// (links over UDP whose users have not ended; it idles after them). Before the
+// confirm nothing is taken away: the rollback needs it.
+func touRelease(cfg string) {
+	b, err := os.ReadFile(cfg)
+	if err != nil || filepath.Dir(cfg) != "/etc/hs2" || touWanted(b) {
+		return
+	}
+	unit := "hs2-tou@" + strings.TrimSuffix(filepath.Base(cfg), ".json") + ".service"
+	if exec.Command("systemctl", "is-enabled", "-q", unit).Run() != nil {
+		return
+	}
+	args := []string{"disable", unit}
+	conf, _ := touFiles(cfg)
+	if _, err := os.Stat(conf); errors.Is(err, os.ErrNotExist) {
+		args = []string{"disable", "--now", unit}
+	}
+	exec.Command("systemctl", args...).Run()
+}
+
+// touSync fits the carrier's service to the config in force.
+func touSync(ops sysOps, cfg string) {
+	if _, real := ops.(realOps); !real {
+		return
+	}
+	if b, err := os.ReadFile(cfg); err == nil && touWanted(b) {
+		touUnit(cfg)
+		return
+	}
+	touRelease(cfg)
+}
+
+// touUnit installs and starts the carrier's service for the tunnel of config
+// cfg. It idles until hs2 writes paths for it, and a running one is not
+// restarted.
+func touUnit(cfg string) {
+	if b, err := os.ReadFile(cfg); err != nil || !touWanted(b) {
+		return // the last address went back to tcp: see touRelease
+	}
+	name := strings.TrimSuffix(filepath.Base(cfg), ".json")
+	exe, err := os.Executable()
+	if err != nil || filepath.Dir(cfg) != "/etc/hs2" {
+		conf, _ := touFiles(cfg)
+		fmt.Printf(tr("start the carrier yourself: hs2 tou run -watch -c %s\n", "حامل را خودتان اجرا کنید: hs2 tou run -watch -c %s\n"), conf)
+		return
+	}
+	f := filepath.Join(systemdDir, "hs2-tou@.service")
+	if old, _ := os.ReadFile(f); string(old) != touUnitText(exe) {
+		if err := writeFileAtomicMode(f, []byte(touUnitText(exe)), 0o644); err != nil {
+			fmt.Println("ERROR: " + err.Error())
+			return
+		}
+		exec.Command("systemctl", "daemon-reload").Run()
+	}
+	if out, err := exec.Command("systemctl", "enable", "--now", "hs2-tou@"+name+".service").CombinedOutput(); err != nil {
+		fmt.Printf("ERROR: hs2-tou@%s: %v %s\n", name, err, out)
+		return
+	}
+	fmt.Printf(tr("carrier service hs2-tou@%s is running\n", "سرویس حامل hs2-tou@%s در حال اجراست\n"), name)
+}

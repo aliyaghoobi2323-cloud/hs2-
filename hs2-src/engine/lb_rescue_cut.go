@@ -139,6 +139,9 @@ func rescueTake(key any, now time.Time) bool {
 // rescueRawLocked (Iran, rawTick, the connection already light by lite's
 // rule and capped by the budget): whether its raw sub takes the rescue.
 func (m *mConn) rescueRawLocked(now time.Time) bool {
+	if m.touMoveRawLocked(now) { // HS2_TOU_MOVE (lb_toumove.go)
+		return true
+	}
 	if !m.rescueWantLocked(m.raw1) {
 		return false
 	}

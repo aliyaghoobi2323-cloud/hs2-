@@ -177,6 +177,7 @@ func runDeep(env *deepEnv) []finding {
 	out = append(out, setCat(checkBudget(env, sq1, sq2), "cpu")...)
 	out = append(out, setCat(hs2F, "tunnel")...)
 	out = append(out, setCat(lbPmtuFindings(statuses), "network")...) // mt135
+	out = append(out, setCat(touFindings(statuses), "network")...)    // lb_tou.go
 	out = append(out, setCat(mtuProbingFindings(env.proc), "network")...)
 	out = append(out, setCat(monF, "tunnel")...)
 	out = append(out, setCat(checkCerts(env, time.Now()), "tunnel")...)

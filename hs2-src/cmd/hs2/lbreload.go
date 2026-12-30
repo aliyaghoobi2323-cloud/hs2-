@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -512,6 +513,12 @@ func (rt *lbRuntime) syncListenersLocked() (failed int) {
 	for _, ip := range lbListenIPs(rt.fc) {
 		want[ip] = true
 	}
+	for _, ip := range touInnerListen(rt.fc) { // lb_tou.go, which opens them itself
+		if !want[ip] && !slices.Contains(rt.ln.ListenIPs(), ip) {
+			continue
+		}
+		want[ip] = true
+	}
 	host, port, _ := net.SplitHostPort(rt.fc.Addr)
 	prim := ""
 	if ip := net.ParseIP(host); ip != nil {
@@ -560,6 +567,8 @@ type lbStatus struct {
 	Mine     []engine.LBAdvertIP `json:"lb_mine,omitempty"`
 	PeerList []engine.LBAdvertIP `json:"lb_peer_list,omitempty"`
 	Rejected string              `json:"lb_rejected,omitempty"`
+	Tou      []touPairStatus     `json:"lb_tou,omitempty"`      // the TCP-over-UDP carriers (lb_tou.go)
+	TouNote  string              `json:"lb_tou_note,omitempty"` // why a wished carrier is not there
 }
 
 func lbStatusNow() lbStatus {
@@ -585,6 +594,7 @@ func lbStatusNow() lbStatus {
 	default:
 		s.Source = "local"
 	}
+	s.Tou, s.TouNote = touStatusNow()
 	if st.PeerHas {
 		t := true
 		s.PeerAdvert = &t

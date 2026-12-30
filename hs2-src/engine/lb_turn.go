@@ -19,10 +19,18 @@ const turnSlackPct = 10
 // longer wants, and unmarks links whose path wants them again. It returns
 // what is left serving and the link retired (nil: none). Caller holds m.mu.
 func (m *LinkManager) turnLocked(serving []*managedLink, now time.Time, T int) ([]*managedLink, *managedLink) {
-	if m.wantTurn == nil {
+	if m.wantTurn == nil && LBUDPWant == nil {
 		return serving, nil
 	}
-	wrong := func(ml *managedLink) bool { return ml.mtr != nil && m.wantTurn(ml.mtr.path, ml.mtr.direct) }
+	wrong := func(ml *managedLink) bool {
+		if ml.mtr == nil {
+			return false
+		}
+		if !ml.warm && wrongCarrier(ml.mtr) { // lb_tou.go
+			return true
+		}
+		return m.wantTurn != nil && !ml.mtr.udp && m.wantTurn(ml.mtr.path, ml.mtr.direct)
+	}
 	turning := 0
 	for _, ml := range m.links {
 		if !ml.turn {

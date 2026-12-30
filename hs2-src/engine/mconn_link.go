@@ -314,7 +314,7 @@ func (m *LinkManager) pickPlaneLockedFP(p mPlane, avoid []any, pool *peerInfo) (
 	// costs it more than sharing a path (lab: games did not improve while
 	// the other path came first).
 	otherPath := func(ml *managedLink) bool {
-		return healthy[mlPath(ml)] && !ml.degraded && !ml.draining && !ml.suspect && !m.pathCooledLocked(ml) &&
+		return inPaths(healthy, ml) && !ml.degraded && !ml.draining && !ml.suspect && !m.pathCooledLocked(ml) &&
 			!cs226LowLink(ml.link) // cs226: not a path the balancer lowered/cut
 	}
 	noDownload := func(ml *managedLink) bool {
@@ -326,7 +326,7 @@ func (m *LinkManager) pickPlaneLockedFP(p mPlane, avoid []any, pool *peerInfo) (
 		}
 	}
 	if ml, fp := m.pickPlaneTiersFP(p, avoid, pool, noDownload); ml != nil {
-		return ml, fp, dupNoteOf(!skip[mlPath(ml)])
+		return ml, fp, dupNoteOf(!inPaths(skip, ml))
 	}
 	if healthy != nil {
 		if ml, fp := m.pickPlaneTiersFP(p, avoid, pool, otherPath); ml != nil {
@@ -335,7 +335,7 @@ func (m *LinkManager) pickPlaneLockedFP(p mPlane, avoid []any, pool *peerInfo) (
 	}
 	ml, fp := m.pickPlaneTiersFP(p, avoid, pool, nil)
 	if ml != nil {
-		return ml, fp, dupNoteOf(!skip[mlPath(ml)])
+		return ml, fp, dupNoteOf(!inPaths(skip, ml))
 	}
 	return nil, 0, dupNone
 }
@@ -372,7 +372,7 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 		return ml.link.Alive() && m.infoReadyLocked(ml) && ml.up() && linkMConn(ml, pool) &&
 			!ax.has(ml.link) && (ok == nil || ok(ml)) && !stripeOn(ml)
 	})
-	for tier := 0; tier < 3; tier++ {
+	for pass := touPass0(); pass < touPasses+3; pass++ { // the first touPasses: lb_toulast.go
 		var chosen *managedLink
 		var chosenFP int32
 		var best planeKey
@@ -382,6 +382,10 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 				continue
 			}
 			if !linkMConn(ml, pool) || ax.has(ml.link) || ok != nil && !ok(ml) {
+				continue
+			}
+			tier, not := touPass(pass, ml)
+			if not {
 				continue
 			}
 			switch tier {
@@ -412,6 +416,9 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 			}
 		}
 		if chosen != nil {
+			if touLast(chosen.mtr) {
+				touLastStat.joins.Add(1)
+			}
 			return chosen, chosenFP
 		}
 	}
@@ -424,17 +431,18 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 // the link (once).
 type mconnSub struct {
 	stream
-	raw     bool // a raw first sub (mconnRoleFirstRaw)
-	rescue  bool // ... opened with role 3 (HS2_MCONN_RESCUE, mconn_rescue.go)
-	rescRec bool // ... toward an exit announcing capExtMConnRescueRec (er97)
-	closeHS bool // its exit reads CLOSE-REQ (flagMConnCloseHS, mconn_closehs.go)
-	h6      bool // a raw first sub toward an exit announcing capExtLiteH6 (b469n)
-	hsLink  Link // l550 HS2_L550_HSPOOL: its link, for a flag learned after the open
-	evacHS  bool // a stripe sub whose exit reads CLOSE-REQ (HS2_MCONN_STRIPE_EVAC_DOWN, mconn_stripe_evac.go)
-	plane   mPlane
-	once    sync.Once
-	release func()
-	edge    *mconnEdge // forgets s when it closes (mem64)
+	raw       bool // a raw first sub (mconnRoleFirstRaw)
+	rescue    bool // ... opened with role 3 (HS2_MCONN_RESCUE, mconn_rescue.go)
+	rescRec   bool // ... toward an exit announcing capExtMConnRescueRec (er97)
+	closeHS   bool // its exit reads CLOSE-REQ (flagMConnCloseHS, mconn_closehs.go)
+	h6        bool // a raw first sub toward an exit announcing capExtLiteH6 (b469n)
+	plainJoin bool // opened with mconnRoleJoin: the exit may read it and not know the connection (lb_toufirst.go)
+	hsLink    Link // l550 HS2_L550_HSPOOL: its link, for a flag learned after the open
+	evacHS    bool // a stripe sub whose exit reads CLOSE-REQ (HS2_MCONN_STRIPE_EVAC_DOWN, mconn_stripe_evac.go)
+	plane     mPlane
+	once      sync.Once
+	release   func()
+	edge      *mconnEdge // forgets s when it closes (mem64)
 }
 
 func (s *mconnSub) mconnRaw() bool { return s.raw }
@@ -669,6 +677,7 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	l, rel = e.l573FirstPick(l, rel)           // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
 	l, rel = e.l526FirstPick(p, avoid, l, rel) // HS2_L526_LITEFAST (mconn_l526_litefast.go)
 	l, rel = e.l655FirstPick(l, rel)           // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
+	l, rel = e.touFirstPick(l, rel)            // HS2_TOU_LAST (lb_toulast.go)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
 		rel()

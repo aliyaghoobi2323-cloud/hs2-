@@ -519,7 +519,7 @@ norm_unit(){ # name
   n=${n#hs2-}
   # stats, lb-park, coreguard, alert-*: hs2's own helper units (hs2-stats.service
   # etc.) — a tunnel with that name was overwritten when the helper was enabled.
-  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|alert-*) return 1 ;; esac
+  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|alert-*) return 1 ;; esac
   [ ${#n} -le 20 ] || return 1
   echo "hs2-$n"
 }
@@ -2625,6 +2625,16 @@ remove_tunnel(){ # unit
     fi
     rm -rf "${UNIT_DIR:?}/$u.service.d"
   fi
+  # Its TCP-over-UDP carrier (hs2 lb via / udp-listen): the service, and its
+  # files, which hold the tunnel's key.
+  if [ -n "$cfg" ]; then
+    local tn="${cfg##*/}"; tn=${tn%.json}
+    if [ -n "$tn" ] && [ -e "$UNIT_DIR/hs2-tou@.service" ]; then
+      systemctl disable --now "hs2-tou@$tn.service" >/dev/null 2>&1 || true
+    fi
+    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.state.json"
+    rmdir "$CFG_DIR/tou" 2>/dev/null || true
+  fi
   # Its alert timer (hs2-alert-UNIT.timer): left behind, it went on firing every
   # 60 s against a tunnel that no longer exists.
   if [ -n "$u" ] && { [ -e "$UNIT_DIR/hs2-alert-$u.timer" ] || [ -e "$UNIT_DIR/hs2-alert-$u.service" ]; }; then
@@ -2678,6 +2688,7 @@ uninstall(){
       rm -f "$UNIT_DIR/$h.timer" "$UNIT_DIR/$h.service"
     fi
   done
+  rm -f "$UNIT_DIR/hs2-tou@.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -f /etc/sysctl.d/99-hs2.conf /etc/modules-load.d/hs2.conf
   # What the daemons left in /run/hs2: warm-start records and status files of
@@ -2809,6 +2820,7 @@ tm_units(){
     # that really runs a tunnel (a tunnel made before the names were reserved)
     # is still listed.
     case "${f##*/}" in
+      hs2-tou@*.service) continue ;;   # the TCP-over-UDP carrier's template
       hs2-stats.service|hs2-lb-park.service|hs2-coreguard.service|hs2-alert-*.service)
         grep -q ' run -c ' "$f" 2>/dev/null || continue ;;
     esac
@@ -4290,13 +4302,18 @@ lb_write(){
 import json, os, sys
 src, out, en, mode = sys.argv[1:5]
 m = json.load(open(src))
-m.pop("lb", None)
-lb = {"enabled": en == "true", "mode": mode, "iran": [], "kharej": []}
+# What this screen does not show (direction, TCP/UDP, Reality of an address, the
+# UDP port, …) stays as it is.
+old = m.pop("lb", None) or {}
+lb = {k: v for k, v in old.items() if k not in ("enabled", "mode", "iran", "kharej")}
+lb.update({"enabled": en == "true", "mode": mode, "iran": [], "kharej": []})
+keep = {(s, e.get("ip")): {k: v for k, v in e.items() if k not in ("ip", "weight", "sni", "cert_file", "key_file")}
+        for s in ("iran", "kharej") for e in old.get(s) or []}
 for line in os.environ.get("LB_ROWS_TXT", "").splitlines():
     if not line:
         continue
     side, ip, w, sni, cf, kf = (line.split("|") + [""] * 6)[:6]
-    e = {"ip": ip, "weight": int(w or 0)}
+    e = {"ip": ip, "weight": int(w or 0), **keep.get((side, ip), {})}
     if sni: e["sni"] = sni
     if cf: e["cert_file"] = cf
     if kf: e["key_file"] = kf
@@ -4727,6 +4744,15 @@ def dir_txt(d, n, links):
     if not d: return live if links else "-"
     if 0 < n < links: return "%s %d/%d" % ("direct" if d == "direct" else d + ARW + "direct", n, links)
     return d if not links or d == live else d + ARW + live
+# What a path's links run in: TCP, or TCP inside UDP (hs2 lb via). An hs2 without
+# "via" runs TCP only. "udp>TCP": set udp, nothing runs in UDP now.
+def via_txt(v, n, links):
+    if not links: return {"udp": "UDP", "auto": "auto"}.get(v, "TCP")
+    live = "UDP" if n == links else "UDP %d/%d" % (n, links) if n else "TCP"
+    if v == "auto" or v == "udp" and not n: return v + ARW + live
+    return live
+def via_col(v, n, links):
+    return Y if v == "udp" and links and not n else ""
 def dir_col(d, n, links):
     if d == "direct" and links and not n: return Y   # set direct, running reverse
     return ""
@@ -4761,6 +4787,7 @@ def agg(keyf, skip=()):
                 r["cuts"] += cuts_of(i if i != "(default)" else "", k)
             r["dn"] += p.get("down_mbit", 0); r["up"] += p.get("up_mbit", 0)
             r["dl"] = r.get("dl", 0) + p.get("direct_links", 0); r.setdefault("dirs", set()).add(p.get("dir") or dirset.get(i, ""))
+            r["ul"] = r.get("ul", 0) + p.get("udp_links", 0); r.setdefault("vias", set()).add(p.get("via") or "tcp")
             r["share"] += (p.get("eff_pct") if auto and p.get("eff_pct") is not None else p.get("share_pct", 0)) or 0
             if p.get("loss_up_pct") is not None:   # ↑: the Iran side's resends (where it reads them)
                 uw = max(p.get("up_mbit", 0), 0.01); ulw += uw; uls += p["loss_up_pct"] * uw
@@ -4788,6 +4815,9 @@ def agg(keyf, skip=()):
         ds = r.get("dirs") or {""}
         r["dset"] = list(ds)[0] if len(ds) == 1 else "mixed"
         r["dir"] = dir_txt(r["dset"], r.get("dl", 0), r["links"]) if len(ds) == 1 else "%d/%d direct" % (r.get("dl", 0), r["links"])
+        vs = r.get("vias") or {"tcp"}
+        r["vset"] = list(vs)[0] if len(vs) == 1 else ""
+        r["via"] = via_txt(r["vset"], r.get("ul", 0), r["links"])
         r["loss"] = ls / lw if lw else None
         r["uloss"] = uls / ulw if ulw else None
         r["est"] = est
@@ -4898,18 +4928,19 @@ def health():
 # (cells are bare numbers). Narrow terminals drop RTT, CUTS, UP, MTU, then
 # LINKS, in that order; a column nobody has a reading for is left out.
 ipw = min(22, max([15] + [len(r["ip"]) for r in ir_rows + kh_rows]))
-GROUP = {"ip": 0, "dir": 0, "share": 1, "links": 1, "dn": 2, "up": 2, "users": 2, "loss": 3, "rtt": 3, "mtu": 3, "cuts": 4, "state": 4}
+GROUP = {"ip": 0, "dir": 0, "via": 0, "share": 1, "links": 1, "dn": 2, "up": 2, "users": 2, "loss": 3, "rtt": 3, "mtu": 3, "cuts": 4, "state": 4}
 anyr = ir_rows + kh_rows
 mtuw = max([4] + [len(mtu_txt(r["mtu"], r["mtulo"])) for r in anyr])
 dirw = max([7] + [len(r["dir"]) for r in anyr])
+viaw = max([5] + [len(r["via"]) for r in anyr])
 def cols_for(width):
-    cs = [("ip", ipw), ("dir", dirw), ("share", 15), ("links", 7), ("dn", 7), ("up", 7), ("users", 7),
+    cs = [("ip", ipw), ("dir", dirw), ("via", viaw), ("share", 15), ("links", 7), ("dn", 7), ("up", 7), ("users", 7),
           ("loss", 6), ("rtt", 6), ("mtu", mtuw), ("cuts", 4), ("state", 12)]
     if all(r["rtt"] is None for r in anyr): cs = [c for c in cs if c[0] != "rtt"]
     if all(r["loss"] is None and r["uloss"] is None for r in anyr): cs = [c for c in cs if c[0] != "loss"]
     if all(not r["mtu"] for r in anyr): cs = [c for c in cs if c[0] != "mtu"]
     if CUTS is None: cs = [c for c in cs if c[0] != "cuts"]
-    if not HASDIR: cs = [c for c in cs if c[0] != "dir"]
+    if not HASDIR: cs = [c for c in cs if c[0] not in ("dir", "via")]
     def need(cs):
         g = len({GROUP[k] for k, _ in cs})
         return 4 + sum(w + 1 for _, w in cs) + 2 * (g - 1)
@@ -4931,6 +4962,9 @@ def cell(r, key, w, top):
     if key == "ip": return short_ip(r["ip"], w).ljust(w)
     if key == "dir":
         c = r["dir"].ljust(w); k = dir_col(r["dset"], r.get("dl", 0), r["links"])
+        return k + c + Z if k else c
+    if key == "via":
+        c = r["via"].ljust(w); k = via_col(r["vset"], r.get("ul", 0), r["links"])
         return k + c + Z if k else c
     if key == "share": return bar(r["share"], top) + ("%4.0f%%" % r["share"])
     if key == "links":
@@ -4964,9 +4998,9 @@ def cell(r, key, w, top):
     if key == "state":
         c = r["col"] if r["state"] != "ok" else G
         return c + r["state"] + Z
-TITLES = {"dir": "DIR", "share": "SHARE %", "links": "LINKS", "users": "STREAMS", "dn": "↓Mbit/s", "up": "↑Mbit/s",
+TITLES = {"dir": "DIR", "via": "PROTO", "share": "SHARE %", "links": "LINKS", "users": "STREAMS", "dn": "↓Mbit/s", "up": "↑Mbit/s",
           "loss": "LOSS %", "rtt": "RTT ms", "mtu": "MTU", "cuts": "CUTS", "state": "STATE"}
-LEFT = ("ip", "dir", "share", "mtu", "state")
+LEFT = ("ip", "dir", "via", "share", "mtu", "state")
 def title_row(label):
     out = []
     for key, w in COLSET:
@@ -5050,6 +5084,10 @@ def verdicts():
             lt = " (%.0f%%)" % lo if round(lo) == round(hi) else " (%.0f–%.0f%%)" % (lo, hi)
         if len(ips) == 1:
             out.append((R, "%s IP %s lossy on every %s IP%s: the IP, not the paths — replace it" % (a, ips[0], b, lt)))
+        elif len(ips) >= 3 and len(ips) * 2 > len(ir_rows if a == "Iran" else kh_rows):
+            # most of them at once: what they share, not each address
+            out.append((R, "%d of %d %s IPs lossy at once%s: the route between the two countries, not these IPs — no need to replace them" % (
+                len(ips), len(ir_rows if a == "Iran" else kh_rows), a, lt)))
         else:
             out.append((R, "%d %s IPs lossy on every %s IP%s: the IPs, not the paths — replace them" % (len(ips), a, b, lt)))
     for v in other: out.append((Y, v))
@@ -5114,7 +5152,8 @@ def paths_view():
         ld = [x.get("last_drop_s") for x in (p.get("pmtu_down"), p.get("pmtu_up")) if x and x.get("pmtu_drops") and x.get("last_drop_s", 10**9) < 600]
         return du + (" (min %d)" % lo if lo else "") + (" drop %ds ago" % min(ld) if ld else ""), lvl
     mw = max([9] + [len(pmt(p)[0]) for p in paths])
-    W = (15, 15, 7 if auto else 5, 8, 4, 5, 4, 7, 7, 7, 11 if up else 8, 8, mw, 4, 11, max([7] + [len(dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))) for p in paths]))
+    W = (15, 15, 7 if auto else 5, 8, 4, 5, 4, 7, 7, 7, 11 if up else 8, 8, mw, 4, 11, max([7] + [len(dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))) for p in paths]),
+         max([5] + [len(via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0))) for p in paths]))
     def cells_of(p, total):
         links, target = p.get("links", 0), p.get("target", 0)
         lo, hi = ("total", "") if total else (p.get("local", ""), p.get("remote", ""))
@@ -5133,18 +5172,19 @@ def paths_view():
                 "" if total else ("-" if cuts_of(p.get("local", ""), p.get("remote", "")) is None
                                   else str(cuts_of(p.get("local", ""), p.get("remote", "")))),
                 size(p.get("down_mb", 0)) + "/" + size(p.get("up_mb", 0)),
-                "" if total else dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))], lbad
+                "" if total else dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0)),
+                "" if total else via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0))], lbad
     # AUTO and NEW only when some path has them; MTU / CUTS only with readings
     drop = {i for i, key in ((5, "auto_factor"), (6, "new_pct")) if all(p.get(key) is None for p in paths)}
     if all(pmtu(p) is None for p in paths): drop.add(12)
     if CUTS is None: drop.add(13)
-    if not HASDIR: drop.add(15)
-    ORDER = [0, 1, 15] + list(range(2, 15))
+    if not HASDIR: drop |= {15, 16}
+    ORDER = [0, 1, 15, 16] + list(range(2, 15))
     J = lambda cells, start=0: " ".join(cells[i] for i in ORDER if i >= start and i not in drop)
     def pad(cells):
-        return [c.ljust(W[i]) if i < 2 or i in (12, 15) else c.rjust(W[i]) for i, c in enumerate(cells)]
-    print("  " + B + J(pad(["THIS SERVER", "OTHER SERVER", "SHARE", "LINKS", "NOW", "AUTO", "NEW", "STREAMS", "DOWN", "UP", "LOSS D/U" if up else "LOSS D", "RTT ms", "MTU D/U", "CUTS", "TOTAL D/U", "DIR"])) + "  STATE" + Z)
-    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", (time.strftime("%m-%d %H:%M", time.localtime(since)) if since else "bytes"), "set%snow" % ARW])) + Z)
+        return [c.ljust(W[i]) if i < 2 or i in (12, 15, 16) else c.rjust(W[i]) for i, c in enumerate(cells)]
+    print("  " + B + J(pad(["THIS SERVER", "OTHER SERVER", "SHARE", "LINKS", "NOW", "AUTO", "NEW", "STREAMS", "DOWN", "UP", "LOSS D/U" if up else "LOSS D", "RTT ms", "MTU D/U", "CUTS", "TOTAL D/U", "DIR", "PROTO"])) + "  STATE" + Z)
+    print("  " + D + J(pad(["", "", "set/eff %" if auto else "set %", "live/tgt", "%", "factor", "conns %", "", "Mbit/s", "Mbit/s", "%", "p50/p99", "median", "24h", (time.strftime("%m-%d %H:%M", time.localtime(since)) if since else "bytes"), "set%snow" % ARW, ""])) + Z)
     for p in paths:
         c, lbad = cells_of(p, False)
         c = pad(c)
@@ -5158,6 +5198,8 @@ def paths_view():
         if ml: c[12] = (R if ml == 2 else Y) + c[12] + Z
         k = dir_col(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))
         if k: c[15] = k + c[15] + Z
+        k = via_col(p.get("via"), p.get("udp_links", 0), p.get("links", 0))
+        if k: c[16] = k + c[16] + Z
         if c[13].strip() not in ("", "-", "0"): c[13] = Y + c[13] + Z
         s, sc = pstate(p)
         print("  " + J(c) + "  " + sc + s + Z)
@@ -5182,6 +5224,7 @@ def paths_view():
     print("  " + D + " · ".join(l2) + Z)
     print("  " + D + " · ".join(l3) + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself)" % ARW + Z)
     if side == "listen":
         print("  " + D + "Rows are the addresses this server is reached on; " +
               ("targets and shares as the Kharej server reports them." if rep else "targets split the live links by its shares.") + Z)
@@ -5246,6 +5289,7 @@ def legend():
     print("  " + D + "STREAMS = user streams on its links (a connection rides 2+) · LINKS = live/target · CUTS = auto cuts in the last 24 h" + Z)
     print("  " + D + "MTU = path MTU median, the lower direction (min = its lowest link) · red under 1280, yellow a link under 1280 or a drop in 10 min" + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself)" % ARW + Z)
     more = []
     src = {"advert": "the other server's announcement", "local": "this config",
            "announces": "this config (announced to the other server)"}.get(st.get("lb_source", ""), "")
@@ -5272,10 +5316,103 @@ else:
 keys = [("p", "paths", "paths"), ("m", "matrix", "matrix"), ("k", "kharej", "Kharej IPs"), ("h", "help", "help")]
 foot = "  ".join(("%s[%s] %s%s" % (B, k, n, Z + D)) if v == view else "[%s] %s" % (k, n) for k, v, n in keys)
 print()
-print("  " + D + foot + "  [Enter] back · every 3 s" + Z)
+print("  " + D + foot + "  " + Z + B + "[e] change direction / TCP-UDP" + Z + D + "  [Enter] back · every 3 s" + Z)
 PY
 }
 
+# ---- direction and protocol of each address, on one screen (key e in the live
+# view and in both load-balancing screens). Both are set on the Iran server.
+# lb_set_rows CFG STATUS: "ip|dir set|dir now|proto set|proto now|links" per
+# Iran address of this config.
+lb_set_rows(){
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
+import json, sys
+c = json.load(open(sys.argv[1]))
+try: paths = json.load(open(sys.argv[2])).get("lb_paths") or []
+except Exception: paths = []
+for x in (c.get("lb") or {}).get("iran") or []:
+    ip = x.get("ip", "")
+    ps = [p for p in paths if p.get("local") == ip or (ip == "auto6" and ":" in p.get("local", ""))]
+    n = sum(p.get("links", 0) for p in ps)
+    d = sum(p.get("direct_links", 0) for p in ps); u = sum(p.get("udp_links", 0) for p in ps)
+    part = lambda k, a, b: "-" if not n else b if not k else a if k == n else "%s %d/%d" % (a, k, n)
+    print("|".join([ip, x.get("dir") or "reverse", part(d, "direct", "reverse"),
+                    x.get("via") or "tcp", part(u, "UDP", "TCP"), str(n)]))
+PY
+}
+# lb_set_run UNIT ARGS…: one `hs2 lb` change, then the trial's confirmation.
+lb_set_run(){
+  local u="$1" out rc=0 a i; shift
+  info "$(nm_t "Applying…" "در حال اعمال…")"
+  out=$("$BIN" lb "$1" -u "$u" "${@:2}" --yes --confirm-within 3m --lang "$NM_LANG" 2>&1 </dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" | { grep -vE '^20[0-9]{2}/|^WARN:|hs2://' || true; } | tail -6 | sed 's/^/  /' >&2
+    warn "$(nm_t "Not changed." "تغییری اعمال نشد.")"; pause; return 0
+  fi
+  if printf '%s\n' "$out" | grep -qE 'no change|nothing to change|تغییری نیست'; then ok "$(nm_t "Already set so." "از قبل همین است.")"; pause; return 0; fi
+  ok "$(nm_t "Applied. Connections stay up; new links use it." "اعمال شد. اتصال‌های برقرار می‌مانند و لینک‌های تازه از آن استفاده می‌کنند.")"
+  read -rp "  $(nm_t "Keep it? (n = it goes back by itself within 3 minutes) [Y/n]: " "نگه داشته شود؟ (n = تا ۳ دقیقه خودش برمی‌گردد) [Y/n]: ")" a </dev/tty || a=n
+  case "$a" in [nN]*) warn "$(nm_t "Not confirmed: the old setting comes back within 3 minutes." "تأیید نشد: تا ۳ دقیقه تنظیم قبلی برمی‌گردد.")"; pause; return 0 ;; esac
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if "$BIN" apply --confirm -u "$u" --lang "$NM_LANG" >/dev/null 2>&1 </dev/null; then ok "$(nm_t "Saved." "ذخیره شد.")"; sleep 1; return 0; fi
+    sleep 3
+  done
+  warn "$(nm_t "Could not confirm it; unless you do, the old setting comes back: hs2 apply --confirm -u $u" "تأیید نشد؛ اگر این را نزنید تنظیم قبلی برمی‌گردد: hs2 apply --confirm -u $u")"
+  pause
+}
+lb_set(){ # unit cfg
+  local u="$1" cfg="$2" rows=() r i c k ip ds dn vs vn ln h ex
+  if ! nm_has_dir && ! nm_has_via; then warn "$(nm_t "This hs2 is too old for it." "این نسخهٔ hs2 این تنظیم را ندارد.")"; pause; return 0; fi
+  if [ "${LB_DIRTY:-0}" = 1 ]; then warn "$(nm_t "Apply (8) or drop your other changes first." "اول تغییرهای دیگر را اعمال (8) یا رها کنید.")"; pause; return 0; fi
+  if [ "$(lb_own_side "$cfg")" != iran ]; then
+    echo >&2; hr; say " ${C_B}$(nm_t "Direction and protocol" "جهت و پروتکل") — $u${C_0}"; hr
+    say "  $(nm_t "They are set on the Iran server, on this same screen (key e)." "این‌ها روی سرور ایران و در همین صفحه (کلید e) تنظیم می‌شوند.")"
+    say "  $(nm_t "This server only opens the UDP port:" "این سرور فقط پورت UDP را باز می‌کند:") $(python3 -c 'import json,sys; print(((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("port") or "off")' "$cfg" 2>/dev/null || echo "?")"
+    pause; return 0
+  fi
+  while :; do
+    mapfile -t rows < <(lb_set_rows "$cfg" "$(status_path "$cfg")")
+    if [ ${#rows[@]} -eq 0 ]; then warn "$(nm_t "No Iran address is listed in this tunnel's load balancing." "در لود بالانس این تانل آی‌پی ایرانی ثبت نشده است.")"; pause; return 0; fi
+    printf '\033[2J\033[H' >&2
+    hr; say " ${C_B}$(nm_t "Direction and protocol of each address" "جهت و پروتکل هر آی‌پی") — $u${C_0}"; hr
+    say "${C_B}$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' '#' 'IRAN IP' 'DIR' '(now)' 'PROTO' '(now)' 'LINKS')${C_0}"
+    i=0
+    for r in "${rows[@]}"; do
+      i=$((i + 1)); IFS='|' read -r ip ds dn vs vn ln <<<"$r"
+      say "$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' "$i)" "$ip" "$ds" "$dn" "$vs" "$vn" "$ln")"
+    done
+    say ""
+    read -rp "  $(nm_t "Number of the address to change (Enter = back): " "شمارهٔ آی‌پی برای تغییر (Enter = بازگشت): ")" c </dev/tty || return 0
+    case "$c" in '') return 0 ;; *[!0-9]*) continue ;; esac
+    c=$((10#$c)); [ "$c" -ge 1 ] && [ "$c" -le ${#rows[@]} ] || continue
+    IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
+    say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
+    say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
+    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (the better one is chosen by itself)" "خودکار (بهتر را خودش انتخاب می‌کند)")"
+    read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
+    ex=()
+    case "$k" in
+      1|2|3)
+        nm_has_via || { warn "$(nm_t "This hs2 has no UDP." "این نسخه UDP ندارد.")"; pause; continue; }
+        nm_run_via "$u" || continue
+        case "$k" in 1) k=tcp ;; 2) k=udp ;; *) k=auto ;; esac
+        ex=(via --ip "$ip" "$k") ;;
+      4|5|6)
+        nm_has_dir || { warn "$(nm_t "This hs2 has no direction setting." "این نسخه تنظیم جهت ندارد.")"; pause; continue; }
+        case "$k" in 4) k=reverse ;; 5) k=direct ;; *) k=auto ;; esac
+        ex=(dir --ip "$ip")
+        if [ "$k" != reverse ]; then
+          read -rp "  $(nm_t "Domain(s) of the Kharej server, comma separated (Enter = the one already set): " "دامنه(های) سرور خارج با ویرگول انگلیسی (Enter = همان قبلی): ")" h </dev/tty || continue
+          [ -n "$h" ] && ex+=(--host "$h")
+        fi
+        ex+=("$k") ;;
+      *) continue ;;
+    esac
+    nm_lock || continue
+    lb_set_run "$u" "${ex[@]}" || true
+    nm_unlock
+  done
+}
 # lb_live UNIT CFG: the live view, refreshed every 3 s. One key switches the
 # detail (p paths, m matrix, k Kharej IPs, h help; the same key again goes
 # back to the main table); Enter (or q, or EOF) returns to the menu. The view
@@ -5354,6 +5491,7 @@ lb_live(){
     [ "$rc" -eq 0 ] || return 0
     case "$k" in
       p|P) v=paths ;; m|M) v=matrix ;; k|K) v=kharej ;; h|H|'?') v=help ;;
+      e|E) lb_set "$1" "$cfg"; shown=""; continue ;;   # direction and protocol
       q|Q) return 0 ;;
       '') return 0 ;;
       *) continue ;;
@@ -5606,9 +5744,11 @@ tm_lb(){ # unit cfg
     say "  7) Get a certificate for an address (Let's Encrypt, its own subdomain)"
     say "  8) Check & apply (backup, reload this tunnel — restart only for an older hs2 or on/off — rollback on failure)"
     say "  9) Live view (health, share, traffic, loss, RTT, MTU, cuts per IP — every 3 s; also: hs2-menu lb)"
+    say "  ${C_B}e) Direction and protocol of each address: reverse / direct / auto · TCP / UDP / auto${C_0}"
     say "  0) Back"
     read -rp "Choose: " c </dev/tty || return 0
     case "$c" in
+      e|E) lb_set "$u" "$cfg"; [ "$LB_DIRTY" = 1 ] || lb_load "$cfg" || return 0 ;;
       1) if [ "$LB_EN" = true ]; then LB_EN=false; else LB_EN=true; fi; LB_DIRTY=1 ;;
       2) if [ "$LB_MODE" = auto ]; then LB_MODE=fixed; else LB_MODE=auto; fi; LB_DIRTY=1 ;;
       3) lb_add "$cfg" ;;
@@ -5624,7 +5764,7 @@ tm_lb(){ # unit cfg
            else lb_get_cert "$u" "$cfg" "$i"; fi
          fi ;;
       8) lb_apply "$u" "$cfg" || true; pause ;;
-      9) lb_live "$u" "$cfg" ;;
+      9) lb_live "$u" "$cfg"; [ "$LB_DIRTY" = 1 ] || lb_load "$cfg" || return 0 ;;
       0|b|B|"")
          if [ "$LB_DIRTY" = 1 ]; then
            read -rp "  Leave without applying your changes? [y/N]: " a </dev/tty || a=y
@@ -6485,6 +6625,17 @@ nm_tunnel_actions(){ # unit
 # change: semantic diff + safe apply (auto-rollback) under the admin lock. A
 # binary without `hs2 lb` falls back to the classic LB screen.
 nm_has_dir(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbdir( |$)"; }   # l689
+nm_has_via(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbvia( |$)"; }   # TCP over UDP
+# The tunnel itself may still run an older hs2 than this command: it would not
+# know the setting.
+nm_run_via(){ # unit
+  local pid
+  pid=$(systemctl show -p MainPID --value "$1" 2>/dev/null) || pid=""
+  case "$pid" in ''|0) return 0 ;; esac
+  "/proc/$pid/exe" version --features 2>/dev/null | grep -qE "^features:.* lbvia( |$)" && return 0
+  warn "$(nm_t "This tunnel still runs an older hs2 without UDP: upgrade the tunnel first." "این تانل هنوز نسخهٔ قدیمی‌تری اجرا می‌کند که UDP ندارد؛ اول خود تانل را ارتقا دهید.")"
+  nm_pause; return 1
+}
 nm_has_lb(){ [ -x "$BIN" ] && "$BIN" lb --supported >/dev/null 2>&1; }
 nm_lbx(){ "$BIN" lb "$@" --lang "$NM_LANG" </dev/tty || true; }   # never trips set -e
 nm_lb_classic(){
@@ -6509,8 +6660,11 @@ nm_lb(){
     say "   6) $(nm_t "Split weights equally" "تقسیم مساوی وزن‌ها")"
     say "   7) $(nm_t "Park an IP for N hours (weight 0, restored by itself)" "پارک یک IP برای N ساعت (وزن ۰، خودکار برمی‌گردد)")   8) $(nm_t "Unpark" "خروج از پارک")"
     if nm_has_dir; then
-      say "   d) $(nm_t "Direction of an IP: reverse / direct / auto (Iran server)" "جهت مسیر یک IP: ریورس / دایرکت / خودکار (سرور ایران)")"
+      say "   ${C_B}e) $(nm_t "Direction and protocol of each IP: reverse / direct / auto · TCP / UDP / auto" "جهت و پروتکل هر IP: ریورس / دایرکت / خودکار · TCP / UDP / خودکار")${C_0}"
       say "   a) $(nm_t "Accept direct paths: domain certificate (Kharej server)" "پذیرش مسیر دایرکت: گواهی دامنه (سرور خارج)")"
+    fi
+    if nm_has_via; then
+      say "   o) $(nm_t "Open the UDP port for these carriers (Kharej server)" "باز کردن پورت UDP برای این حامل‌ها (سرور خارج)")   s) $(nm_t "Carrier status" "وضعیت حامل‌ها")"
     fi
     if [ "$NM_MODE" = advanced ]; then
       say "   9) $(nm_t "Weights editor (ip=w,…; sum 100)" "ویرایش وزن‌ها (ip=w,…؛ جمع ۱۰۰)")   m) $(nm_t "Mode fixed / auto" "حالت ثابت / خودکار")"
@@ -6522,6 +6676,7 @@ nm_lb(){
       0|"") return 0 ;;
       1) ;;
       l|L) lb_live "$NM_U" "$NM_CFG" ;;
+      e|E) lb_set "$NM_U" "$NM_CFG" ;;
       2) nm_lbx history -u "$NM_U"; nm_pause ;;
       3) nm_lbx suggest -u "$NM_U"; nm_pause ;;
       4) nm_ask ip "$(nm_t "Local IP to add (or auto6 = this server's current IPv6, follows a new one after a reboot): " "IP محلی برای افزودن (یا auto6 = IPv6 فعلی این سرور؛ بعد از ریبوت خودش IP تازه را می‌گیرد): ")"
@@ -6557,6 +6712,20 @@ nm_lb(){
          if [ "$w" = off ]; then nm_lock && { nm_lbx direct-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
          nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
          nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;
+      u|U) nm_has_via || continue; nm_run_via "$NM_U" || continue
+         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; UDP while TCP loses packets, then back." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP افت بالا دارد UDP، بعد برگشت به TCP.")"
+         nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
+         nm_ask w "$(nm_t "Carrier (tcp/udp/auto): " "حامل (tcp/udp/auto): ")"
+         case "$w" in tcp|udp|auto) ;; *) continue ;; esac
+         nm_lock && { nm_lbx via -u "$NM_U" --ip "$ip" "$w"; nm_unlock; nm_pause; } ;;
+      o|O) nm_has_via || continue; nm_run_via "$NM_U" || continue
+         nm_ask w "$(nm_t "UDP port (or off): " "پورت UDP (یا off برای خاموش): ")"; [ -n "$w" ] || continue
+         if [ "$w" = off ]; then nm_lock && { nm_lbx udp-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
+         case "$w" in *[!0-9]*) warn "$(nm_t "Not a port number." "شمارهٔ پورت نیست.")"; continue ;; esac
+         nm_ask h "$(nm_t "A separate IPv4 of this server for UDP (Enter = each path's own IP): " "یک IPv4 جدا از همین سرور برای UDP (Enter = همان IP هر مسیر): ")"
+         ex=(); [ -n "$h" ] && ex+=(--ip "$h")
+         nm_lock && { nm_lbx udp-listen -u "$NM_U" --port "$w" ${ex[@]+"${ex[@]}"}; nm_unlock; nm_pause; } ;;
+      s|S) nm_has_via || continue; nm_lbx status -u "$NM_U"; nm_pause ;;
       9) [ "$NM_MODE" = advanced ] || continue
          nm_ask w "$(nm_t "Weights (ip=w,ip=w; sum 100): " "وزن‌ها (ip=w,ip=w؛ جمع ۱۰۰): ")"
          [ -n "$w" ] && nm_lock && { nm_lbx weights -u "$NM_U" "$w"; nm_unlock; nm_pause; } ;;

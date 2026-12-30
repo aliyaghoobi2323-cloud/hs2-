@@ -81,6 +81,12 @@ func (m *LinkManager) cs286ApartLocked(p mPlane, avoid []any, pool *peerInfo, ml
 	if c := m.cs286PickLocked(p, avoid, pool, func(path string) bool { return path != own }); c != nil {
 		return c
 	}
+	if s, h := m.touLanesLocked(avoid); h != nil && !inPaths(h, ml) && inPaths(s, ml) { // lb_touwarm.go
+		if c := m.pickPlaneTiers(p, avoid, pool, m.cs229OtherLocked(h, nil)); c != nil {
+			touStat.dup.Add(1)
+			return c
+		}
+	}
 	cs286Stat.nocand.Add(1)
 	return ml
 }

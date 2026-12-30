@@ -89,7 +89,7 @@ func unitNameErr(n string) error {
 // off — and the menus listed the helpers as broken tunnels.
 func reservedUnit(n string) bool {
 	switch n {
-	case "hs2-stats", "hs2-lb-park", "hs2-menu", "hs2-coreguard":
+	case "hs2-stats", "hs2-lb-park", "hs2-menu", "hs2-coreguard", "hs2-tou":
 		return true
 	}
 	return strings.HasPrefix(n, "hs2-alert-")
@@ -437,7 +437,8 @@ func specFromCode(c tunnelCode, h tunHostEnv) tunnelSpec {
 		s.Expose = c.Panel
 	}
 	if s.LB != nil && !c.Clone {
-		// the lists are per side; they stay as written (iran/kharej keys).
+		// the lists stay as written (iran/kharej keys), one side's settings do not
+		s.LB = sideLB(nil, s.LB, s.Role == "iran")
 	}
 	return s
 }

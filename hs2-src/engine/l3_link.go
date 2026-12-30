@@ -125,6 +125,8 @@ type l3Link struct {
 	stall  l3Stall
 	// zduOld (nil: never) is the link meter's ZDU peerOld mark (zdu_l3.go).
 	zduOld *atomic.Bool
+	// touLast (nil: never): the meter's mark (lb_toulast.go).
+	touLast *atomic.Bool
 	// peer (nil: unknown) is the link meter's kindInfo of the other server:
 	// its ZDU instance keys the receive dedup and keeps both dup copies on one
 	// process (d421, l3_dup.go peerInst).
@@ -345,6 +347,7 @@ type l3Set struct {
 	// zc: the current-instance links while a ZDU handover drains old ones
 	// (zdu_l3.go; nil: never built).
 	zc atomic.Pointer[l3ZDUCur]
+	tc atomic.Pointer[l3TouCur] // the same without a path's plain links (lb_toulast.go)
 }
 
 func (s *l3Set) add(l *l3Link) {
@@ -432,18 +435,23 @@ func (s *l3Set) pickAll(pkt []byte) (first, second *l3Link, fp fecPlan, fec bool
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	links, zduCut := s.zduLinks() // HS2_ZDU: s.links unless peerOld links drain (zdu_l3.go)
+	all := links                  // a second copy may go on any
+	links, touCut := s.touL3(links, zduCut)
 	if s.lane != nil {
+		if e := &s.lane.flows[h&(l3LaneSlots-1)]; touCut && e.link.isTouLast() {
+			e.link = nil // nil too if it was
+		}
 		if zduCut {
 			s.zduUnstick(h)
 		}
 		if l, ok := s.lane.pick(links, pkt, h); ok {
 			if s.dup && l != nil && l.canDup() {
 				// HS2_B278_L3STALL + HS2_B303_DUPSTICK (l3_b278.go, l3_b303.go)
-				second = s.dupSecondFrom(links, &s.lane.flows[h&(l3LaneSlots-1)], h, l, s.lane.now())
+				second = s.dupSecondFrom(all, &s.lane.flows[h&(l3LaneSlots-1)], h, l, s.lane.now())
 				if second != nil && !sameInst(l.peerInst(), second) {
 					// d421: both copies to one process of the other side (a kept
 					// or b308/b309 pick may predate the instance id)
-					second = dupSecondWhere(links, h, l, nil)
+					second = dupSecondWhere(all, h, l, nil)
 				}
 				if dupPathsOn && second != nil && l.path != "" {
 					countDupPath(second.path != l.path, true)

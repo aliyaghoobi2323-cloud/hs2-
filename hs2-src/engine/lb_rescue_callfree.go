@@ -113,6 +113,15 @@ func (m *LinkManager) pickRescueLocked(avoid []any, pool *peerInfo) *managedLink
 // read lock is enough).
 func (m *LinkManager) pickRescueLockedFP(avoid []any, pool *peerInfo) (*managedLink, int32) {
 	now := time.Now()
+	if touLastStat.links.Load() > 0 { // lb_toulast.go: a call's link in the carrier before a plain one
+		for _, free := range [2]bool{true, false} {
+			if ml, fp := m.pickPlaneTiersFP(planeLight, avoid, pool, func(ml *managedLink) bool {
+				return !touLast(ml.mtr) && !rescueLowKey(ml.link) && !(free && rescueCallLinkOn(ml.mtr, now))
+			}); ml != nil {
+				return ml, fp
+			}
+		}
+	}
 	return m.pickPlaneTiersFP(planeLight, avoid, pool, func(ml *managedLink) bool {
 		return !rescueLowKey(ml.link) && !rescueCallLinkOn(ml.mtr, now)
 	})

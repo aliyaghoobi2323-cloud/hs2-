@@ -610,6 +610,11 @@ func (h *DirectHub) Wish(local, remote string) string {
 // user connection is left alone and turns once it is free. It returns the
 // path it did that on ("" = none).
 func (b *LB) TurnLinks(wantDirect func(p LBPath) bool) string {
+	return b.turnIdle(wantDirect, func(m *linkMeter) (bool, bool) { return m.direct, !m.udp })
+}
+
+// turnIdle: of a link, is says which way it runs, and whether that counts.
+func (b *LB) turnIdle(wantIt func(p LBPath) bool, is func(*linkMeter) (bool, bool)) string {
 	type cand struct {
 		p LBPath
 		h lbHooks
@@ -630,10 +635,10 @@ func (b *LB) TurnLinks(wantDirect func(p LBPath) bool) string {
 		n := c.p.Name()
 		w, ok := want[n]
 		if !ok {
-			w = wantDirect(c.p)
+			w = wantIt(c.p)
 			want[n] = w
 		}
-		if c.h.mtr.direct != w && c.h.retire() {
+		if on, ok := is(c.h.mtr); ok && on != w && c.h.retire() {
 			return n
 		}
 	}

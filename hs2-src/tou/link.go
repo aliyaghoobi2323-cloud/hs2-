@@ -1,0 +1,553 @@
+package tou
+
+import (
+	crand "crypto/rand"
+	"encoding/binary"
+	mrand "math/rand/v2"
+	"net/netip"
+	"os"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// counters of one path; every datagram and inner packet that is not carried
+// is in exactly one of the drop counters.
+type counters struct {
+	TxPkts      atomic.Uint64 // inner packets sent
+	TxBytes     atomic.Uint64 // outer bytes sent, all kinds
+	RxPkts      atomic.Uint64 // inner packets delivered to the TUN
+	RxBytes     atomic.Uint64
+	Bad         atomic.Uint64 // not ours: wrong key, altered, cut short
+	Replay      atomic.Uint64 // counter seen before or too far back
+	Stale       atomic.Uint64 // held back too long, or a hello with a far-off clock
+	Source      atomic.Uint64 // from another address than the peer's
+	InnerRefuse atomic.Uint64 // inner packet that is not the peer's hs2 TCP
+	TxRefuse    atomic.Uint64 // same, from this host's kernel
+	TxNoPeer    atomic.Uint64 // to send while no session was up
+	TxErr       atomic.Uint64 // the kernel refused the datagram
+	TunErr      atomic.Uint64 // the TUN refused the packet
+	Sessions    atomic.Uint64 // peer sessions taken
+	TxCalls     atomic.Uint64 // batches handed to the kernel
+	TxMerged    atomic.Uint64 // datagrams that went merged (UDP GSO)
+	RxCalls     atomic.Uint64 // batches received (counted on the socket's first path)
+	Renewed     atomic.Uint64 // sessions given up because every packet looked too old
+	Moved       atomic.Uint64 // the peer's new port, taken once it answered there
+	Skew        atomic.Uint64 // hellos refused for a far-off clock (in Stale too)
+}
+
+// epoch is a pair of sessions: ours and the peer's current one.
+type epoch struct {
+	own, peer    uint64
+	txAAD, rxAAD []byte
+	at           time.Time
+}
+
+// taken is what is remembered of a peer session's hellos.
+type taken struct {
+	ctr     uint64 // highest accepted
+	retired bool   // another session followed it
+}
+
+// move is a port the peer's packets come from now, not proven yet: a copy of
+// a genuine packet, sent from another port, can come first.
+type move struct {
+	to    netip.AddrPort
+	since time.Time
+	id    uint64    // of the pings there
+	next  time.Time // ping loop only
+}
+
+// link is the protocol state of a path, apart from sockets and the TUN.
+// handle runs on the receive goroutine only; the rest is safe anywhere.
+//
+// A session starts with hellos: each side says its random id and echoes the
+// other's. A peer id (and its address) is taken only from a hello that echoes
+// our own id, so a recorded hello from before our start changes nothing.
+//
+// If the peer's clock stood still (a paused virtual machine) all it sends
+// looks too old for good. After renewAfter of nothing else this side takes a
+// new id and says hello, whichever side it is: a new session, a new reference.
+type link struct {
+	p     *PathConfig
+	k     keys
+	sess  atomic.Uint64
+	start time.Time
+	ctr   atomic.Uint64
+	cur   atomic.Pointer[epoch]
+	dst   atomic.Pointer[netip.AddrPort]
+	c     counters
+	valid uint64 // datagrams our keys opened (receive goroutine only)
+	good  uint64 // of those, the ones a live session accepted (the same)
+	renew atomic.Bool
+	cand  atomic.Pointer[move]
+	skew  atomic.Pointer[skewSeen]
+
+	oldSince, oldLast, renewAt time.Time // run of too old packets
+	oldTop                     uint64    // its highest counter
+
+	win    window
+	age    ageGate
+	hellos map[uint64]taken // by peer session
+	order  []uint64
+	small  [helloMax]byte
+
+	h health
+}
+
+const (
+	helloBody = 24
+	helloPad  = 200
+	helloMax  = overhead + helloBody + helloPad
+	helloKeep = 64
+
+	renewAfter = 3 * time.Second
+	renewRest  = 10 * time.Second // between two
+	reviveIn   = 3 * time.Second  // a retired session may come back once the current one is silent this long
+	moveFor    = 2 * time.Second  // an unproven port gives way to another one after this
+)
+
+// skewSeen: the last hello refused for its clock.
+type skewSeen struct {
+	at  time.Time
+	off time.Duration // the peer's clock is behind by this
+}
+
+func newSess() uint64 {
+	var b [8]byte
+	crand.Read(b[:])
+	return binary.BigEndian.Uint64(b[:]) | 1
+}
+
+func newLink(p *PathConfig, shared []byte) (*link, error) {
+	k, err := deriveKeys(shared, p)
+	if err != nil {
+		return nil, err
+	}
+	l := &link{p: p, k: k, start: time.Now(), hellos: map[uint64]taken{}}
+	l.sess.Store(newSess())
+	if p.Initiate {
+		r := p.remote
+		l.dst.Store(&r)
+	}
+	return l, nil
+}
+
+func (l *link) ms(now time.Time) uint32 { return uint32(now.Sub(l.start) / time.Millisecond) }
+
+// control builds a hello, ping or pong datagram.
+func (l *link) control(typ byte, body []byte, pad int, aad []byte, now time.Time) []byte {
+	b := make([]byte, overhead+len(body)+pad)
+	crand.Read(b[:nonceLen])
+	copy(b[nonceLen+hdrLen:], body)
+	return seal(l.k.tx, b, typ, len(body), pad, l.ctr.Add(1), l.ms(now), aad)
+}
+
+// hello echoes the peer session echo (0: none known).
+func (l *link) hello(echo uint64, now time.Time) []byte {
+	var b [helloBody]byte
+	binary.BigEndian.PutUint64(b[:], l.sess.Load())
+	binary.BigEndian.PutUint64(b[8:], echo)
+	binary.BigEndian.PutUint64(b[16:], uint64(now.UnixMilli()))
+	return l.control(tHello, b[:], padFor(0, helloPad), []byte(helloLabel), now)
+}
+
+// ping: full makes the outer packet exactly outer_mtu long, so its answer
+// proves the path takes full-size packets.
+func (l *link) ping(full bool, now time.Time) []byte {
+	return l.pingSized(full, padFor(0, helloPad), now)
+}
+
+// pingPad: small mostly, now and then of any size.
+func (l *link) pingPad() int {
+	if mrand.IntN(6) == 0 {
+		return mrand.IntN(l.p.innerMTU - 8)
+	}
+	return padFor(0, helloPad)
+}
+
+func (l *link) pingSized(full bool, pad int, now time.Time) []byte {
+	e := l.cur.Load()
+	if e == nil {
+		return nil
+	}
+	var b [8]byte
+	id := uint64(now.Sub(l.start)) << 1
+	if full {
+		id |= 1
+		pad = l.p.innerMTU - len(b)
+	}
+	binary.BigEndian.PutUint64(b[:], id)
+	l.h.sent(now)
+	return l.control(tPing, b[:], pad, e.txAAD, now)
+}
+
+// sealData frames the inner packet of p; nonce is 24 fresh random bytes.
+func (l *link) sealData(p *pkt, e *epoch, nonce []byte, ms uint32) []byte {
+	copy(p.buf[:nonceLen], nonce)
+	return seal(l.k.tx, p.buf[:], tData, p.n, padFor(p.n, l.p.innerMTU-p.n), l.ctr.Add(1), ms, e.txAAD)
+}
+
+// handle takes one datagram (b is decrypted in place). It returns the inner
+// packet to deliver, or an answer for the peer. Anything invalid, replayed or
+// stale gets neither and changes nothing but a counter.
+func (l *link) handle(b []byte, from netip.AddrPort, now time.Time) (inner, reply []byte) {
+	from = netip.AddrPortFrom(from.Addr().Unmap().WithZone(""), from.Port())
+	if from.Addr() != l.p.remote.Addr().WithZone("") {
+		l.c.Source.Add(1)
+		return nil, nil
+	}
+	size := len(b)
+	var cp []byte
+	if size <= helloMax {
+		cp = l.small[:copy(l.small[:], b)]
+	}
+	e := l.cur.Load()
+	if e != nil {
+		if f, err := open(l.k.rx, b, e.rxAAD); err == nil {
+			l.valid++
+			return l.session(f, from, now, e, size)
+		}
+	}
+	if cp != nil {
+		if f, err := open(l.k.rx, cp, []byte(helloLabel)); err == nil && f.typ == tHello && len(f.body) == helloBody {
+			l.valid++
+			return nil, l.onHello(f, from, now)
+		}
+	}
+	l.c.Bad.Add(1)
+	return nil, nil
+}
+
+func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, size int) (inner, reply []byte) {
+	if !l.age.ok(l.ms(now), f.ms) {
+		l.c.Stale.Add(1)
+		return nil, l.tooOld(f.ctr, now, e)
+	}
+	l.oldSince = time.Time{}
+	newest := f.ctr > l.win.top
+	if !l.win.ok(f.ctr) {
+		l.c.Replay.Add(1)
+		return nil, nil
+	}
+	l.c.RxBytes.Add(uint64(size + l.p.outerIPUDPSize))
+	l.good++
+	l.h.received(now)
+	if newest {
+		l.cameFrom(from, now)
+	}
+	switch f.typ {
+	case tData:
+		if !innerOK(f.body, l.p.inPeer, l.p.inLoc, l.p.Ports, l.p.Serve) {
+			l.c.InnerRefuse.Add(1)
+			return nil, nil
+		}
+		return f.body, nil
+	case tPing:
+		if len(f.body) != 8 {
+			break
+		}
+		var b [24]byte
+		copy(b[:], f.body)
+		binary.BigEndian.PutUint64(b[8:], l.win.top)
+		binary.BigEndian.PutUint64(b[16:], l.h.rxCount.Load())
+		return nil, l.control(tPong, b[:], padFor(0, helloPad), e.txAAD, now)
+	case tPong:
+		if len(f.body) == 24 {
+			id := binary.BigEndian.Uint64(f.body)
+			if m := l.cand.Load(); m != nil && m.id == id {
+				l.setDst(m.to)
+				l.cand.Store(nil)
+				l.c.Moved.Add(1)
+				break
+			}
+			l.h.pong(now, now.Sub(l.start)-time.Duration(id>>1), id&1 == 1,
+				binary.BigEndian.Uint64(f.body[8:]), binary.BigEndian.Uint64(f.body[16:]), l.c.TxPkts.Load())
+		}
+	}
+	return nil, nil
+}
+
+// tooOld notes a genuine packet refused for its age alone. Held-back copies of
+// a live peer never get here for long: a packet accepted in between ends the
+// run, and only counters not seen yet keep it going.
+func (l *link) tooOld(ctr uint64, now time.Time, e *epoch) []byte {
+	if ctr <= max(l.win.top, l.oldTop) && !l.oldSince.IsZero() || ctr <= l.win.top {
+		return nil
+	}
+	if l.oldSince.IsZero() || now.Sub(l.oldLast) > 2*quietMax {
+		l.oldSince = now
+	}
+	l.oldTop, l.oldLast = ctr, now
+	if now.Sub(l.oldSince) < renewAfter || !l.renewAt.IsZero() && now.Sub(l.renewAt) < renewRest {
+		return nil
+	}
+	l.oldSince, l.oldTop, l.renewAt = time.Time{}, 0, now
+	l.sess.Store(newSess())
+	l.renew.Store(true) // the ping loop repeats the hello until it is answered
+	l.c.Renewed.Add(1)
+	return l.hello(e.peer, now)
+}
+
+// cameFrom: the peer's NAT may give it a new port. Its newest packet says so,
+// but only an answer from there (probeMove) proves it.
+func (l *link) cameFrom(from netip.AddrPort, now time.Time) {
+	if d := l.dst.Load(); d == nil {
+		l.setDst(from)
+		return
+	} else if *d == from {
+		return
+	}
+	if m := l.cand.Load(); m == nil || m.to != from && now.Sub(m.since) > moveFor {
+		l.cand.Store(&move{to: from, since: now, id: uint64(now.Sub(l.start)) << 1})
+	}
+}
+
+// probeMove is a ping for the peer's unproven port, nil when there is none.
+func (l *link) probeMove(now time.Time) ([]byte, *netip.AddrPort) {
+	m, e := l.cand.Load(), l.cur.Load()
+	if m == nil || e == nil {
+		return nil, nil
+	}
+	if now.Sub(m.since) > 2*moveFor { // no answer; a later packet asks again
+		l.cand.CompareAndSwap(m, nil)
+		return nil, nil
+	}
+	if now.Before(m.next) {
+		return nil, nil
+	}
+	m.next = now.Add(between(2*fastMin, 4*fastMax))
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], m.id)
+	return l.control(tPing, b[:], padFor(0, helloPad), e.txAAD, now), &m.to
+}
+
+func (l *link) setDst(a netip.AddrPort) {
+	if d := l.dst.Load(); d == nil || *d != a {
+		b := a // a itself would be on the heap for every packet
+		l.dst.Store(&b)
+	}
+}
+
+func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
+	peer, echo := binary.BigEndian.Uint64(f.body), binary.BigEndian.Uint64(f.body[8:])
+	if skew := now.Sub(time.UnixMilli(int64(binary.BigEndian.Uint64(f.body[16:])))); peer == 0 || skew.Abs() > l.p.maxSkew {
+		l.c.Stale.Add(1)
+		if peer != 0 {
+			l.c.Skew.Add(1)
+			l.skew.Store(&skewSeen{now, skew})
+		}
+		return nil
+	}
+	own, e := l.sess.Load(), l.cur.Load()
+	old, known := l.hellos[peer]
+	if f.ctr <= old.ctr || old.retired && (echo != own || e == nil || !l.h.quiet(now, e.at, reviveIn)) {
+		l.c.Replay.Add(1)
+		return nil
+	}
+	if !known {
+		if len(l.order) >= helloKeep {
+			delete(l.hellos, l.order[0])
+			l.order = l.order[1:]
+		}
+		l.order = append(l.order, peer)
+	}
+	l.hellos[peer] = taken{ctr: f.ctr}
+	if echo != own {
+		// not proven fresh: answer (to the peer's configured address only,
+		// checked above) and change nothing
+		return l.hello(peer, now)
+	}
+	l.good++
+	if e != nil && e.peer == peer && e.own == own {
+		if f.ctr > l.win.top {
+			l.cameFrom(from, now)
+		}
+		return nil
+	}
+	if e != nil && e.peer != peer {
+		if t, ok := l.hellos[e.peer]; ok {
+			t.retired = true
+			l.hellos[e.peer] = t
+		}
+	}
+	l.win, l.age = window{}, ageGate{}
+	l.oldSince, l.oldTop = time.Time{}, 0
+	l.h.reset()
+	l.setDst(from)
+	l.cand.Store(nil)
+	l.skew.Store(nil)
+	l.cur.Store(&epoch{own: own, peer: peer, txAAD: aadFor(own, peer), rxAAD: aadFor(peer, own), at: now})
+	l.renew.Store(false)
+	l.c.Sessions.Add(1)
+	return l.hello(peer, now)
+}
+
+// health is what the pings say.
+type health struct {
+	rxCount atomic.Uint64 // valid packets of this session
+
+	mu               sync.Mutex
+	lastRx, lastPong time.Time
+	lastFull         time.Time
+	rtt, minRTT      time.Duration
+	pings, pongs     uint64
+	// the peer's view of what we sent, for one-way loss
+	top0, got0, top, got uint64
+	lossAt               time.Time
+	txLoss               float64
+	txAt                 uint64    // data packets sent as of lastPong
+	unans                int       // pings since lastPong
+	unansAt              time.Time // the first of them
+}
+
+// FastDown (HS2_TOU_FASTDOWN, ms, default 1500, 0 off): a carrier that has
+// sent data and heard no pong for this long is down, not after down_ms. An
+// overdue pong (fastDue) asks for a ping every fastPing, so that loss alone
+// does not look like it: fastPings of them must have gone unanswered.
+var FastDown = func() time.Duration {
+	ms, err := strconv.Atoi(os.Getenv("HS2_TOU_FASTDOWN"))
+	if err != nil || ms < 0 {
+		ms = 1500
+	}
+	if ms > 0 {
+		ms = max(ms, 800)
+	}
+	return time.Duration(ms) * time.Millisecond
+}()
+
+const (
+	fastDue   = 120 * time.Millisecond // over the round trip
+	fastPings = 10
+)
+
+// When control packets go: no fixed period, and ever more seldom towards a
+// peer that is silent.
+const (
+	pingMin, pingMax = 300 * time.Millisecond, 600 * time.Millisecond
+	fastMin, fastMax = 30 * time.Millisecond, 60 * time.Millisecond
+	fullMin, fullMax = 3 * time.Second, 8 * time.Second
+	againMax         = 1200 * time.Millisecond // a full-size ping not answered yet: once more
+	fullTries        = 24                      // ... so often, then as seldom as an answered one
+	quietAfter       = 5 * time.Second
+	quietMax         = 30 * time.Second
+)
+
+func between(a, b time.Duration) time.Duration { return a + mrand.N(b-a) }
+
+func fastGap() time.Duration { return between(fastMin, fastMax) }
+
+// pingGap is the time to the next ping or hello; silent: how long the peer has
+// been.
+func pingGap(silent time.Duration) time.Duration {
+	g := between(pingMin, pingMax)
+	if silent > quietAfter {
+		g = max(g, between(silent/10, silent/6))
+	}
+	return min(g, between(quietMax*3/4, quietMax))
+}
+
+// fullGap is the time to the next full-size ping; tries: how many went
+// without an answer.
+func fullGap(tries int) time.Duration {
+	if tries > 0 && tries < fullTries {
+		return between(pingMin, againMax)
+	}
+	return between(fullMin, fullMax)
+}
+
+// hurry: the pong is overdue while data is on its way (ping faster); down:
+// for long enough to call the carrier dead.
+func (l *link) hurry(now time.Time) (hurry, down bool) {
+	if FastDown == 0 {
+		return false, false
+	}
+	h := &l.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastPong.IsZero() || l.c.TxPkts.Load() == h.txAt {
+		return false, false
+	}
+	d := now.Sub(h.lastPong)
+	return h.unans > 0 && now.Sub(h.unansAt) > fastDue+h.rtt && d < 2*FastDown, d >= max(FastDown, pingMax+4*h.rtt) && h.unans >= fastPings
+}
+
+func (h *health) sent(now time.Time) {
+	h.mu.Lock()
+	h.pings++
+	if h.unans++; h.unans == 1 {
+		h.unansAt = now
+	}
+	h.mu.Unlock()
+}
+
+func (h *health) received(now time.Time) {
+	h.rxCount.Add(1)
+	h.mu.Lock()
+	h.lastRx = now
+	h.mu.Unlock()
+}
+
+// reset forgets what belonged to the old session.
+func (h *health) reset() {
+	h.rxCount.Store(0)
+	h.mu.Lock()
+	h.lastPong, h.lastFull = time.Time{}, time.Time{}
+	h.rtt, h.minRTT, h.txLoss, h.unans = 0, 0, 0, 0
+	h.top0, h.got0, h.top, h.got, h.lossAt = 0, 0, 0, 0, time.Time{}
+	h.mu.Unlock()
+}
+
+func (h *health) pong(now time.Time, rtt time.Duration, full bool, top, got, tx uint64) {
+	if rtt < 0 || rtt > time.Minute {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pongs++
+	h.lastPong, h.txAt, h.unans = now, tx, 0
+	if full {
+		h.lastFull = now
+	}
+	if h.rtt == 0 {
+		h.rtt, h.minRTT = rtt, rtt
+	} else {
+		h.rtt += (rtt - h.rtt) / 8
+		h.minRTT = min(h.minRTT, rtt)
+	}
+	if top < h.top || got < h.got {
+		return // an older pong
+	}
+	h.top, h.got = top, got
+	if h.lossAt.IsZero() {
+		h.top0, h.got0, h.lossAt = top, got, now
+	} else if now.Sub(h.lossAt) >= 5*time.Second && top > h.top0 {
+		h.txLoss = max(0, 100*(1-float64(got-h.got0)/float64(top-h.top0)))
+		h.top0, h.got0, h.lossAt = top, got, now
+	}
+}
+
+// silent: how long nothing came, since at the earliest.
+func (h *health) silent(now, since time.Time) time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastRx.After(since) {
+		since = h.lastRx
+	}
+	return now.Sub(since)
+}
+
+func (h *health) quiet(now, since time.Time, d time.Duration) bool { return h.silent(now, since) > d }
+
+func (h *health) fullAfter(t time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastFull.After(t)
+}
+
+func (h *health) pongAfter(t time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastPong.After(t)
+}

@@ -97,7 +97,7 @@ func (m *LinkManager) rescueSilentSetLocked(now int64) map[any]bool {
 			set[ml.link] = true
 		}
 	}
-	return set
+	return m.touSilentLocked(set) // lb_touwarm.go
 }
 
 // ul268SamplesLocked (caller holds m.mu): the links to sample; TCP_INFO is

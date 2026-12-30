@@ -13,3 +13,5 @@ func zduTakeReady(func(string, ...any)) {}
 func zduNoteTun(any) {}
 
 func zduSetDrainSink(func(int)) {}
+
+func zduParentDraining() (int, bool) { return 0, false }

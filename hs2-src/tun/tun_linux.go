@@ -213,6 +213,14 @@ func (d *Device) Read(p []byte) (int, error) {
 	}
 }
 
+// Buffered reports whether Read has a packet at hand (the rest of an offload
+// packet it split) and so would not wait. For the one goroutine that reads.
+func (d *Device) Buffered() bool {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	return d.single != nil || d.segi < len(d.ends)
+}
+
 // unpack turns one kernel read into the packets Read hands out.
 func (d *Device) unpack(b []byte) error {
 	var h vnetHdr

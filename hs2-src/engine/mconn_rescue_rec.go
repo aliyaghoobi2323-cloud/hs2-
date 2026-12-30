@@ -453,6 +453,10 @@ func (m *mConn) rrStart() {
 // onRRescue (Kharej): RREC(bi, ri) on s.
 func (m *mConn) onRRescue(s *msub, bi, ri uint64) bool {
 	m.mu.Lock()
+	if !m.iran && !m.ended && m.rrLateLocked(s, bi, ri) { // HS2_RESCUE_LATE (mconn_rescue_late.go)
+		m.mu.Unlock()
+		return true
+	}
 	if m.iran || !rescueRecOn.Load() || !rescueOn.Load() || m.mode != planeLight || m.stN > 0 || m.rawW.Load() {
 		m.mu.Unlock()
 		rrStat.refused.Add(1)
@@ -487,8 +491,9 @@ func (m *mConn) onRRescue(s *msub, bi, ri uint64) bool {
 		return true
 	}
 	var old []*msub
+	keep := m.rrLateServedLocked(s, bi, ri) // HS2_RESCUE_LATE (mconn_rescue_late.go)
 	for _, x := range append([]*msub(nil), m.subs...) {
-		if x != s && !x.bulk.Load() {
+		if x != s && !x.bulk.Load() && !keep {
 			x.retired = true
 			x.rrAband = true
 			m.removeSubLocked(x)

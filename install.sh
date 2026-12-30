@@ -5084,6 +5084,10 @@ def verdicts():
             lt = " (%.0f%%)" % lo if round(lo) == round(hi) else " (%.0f–%.0f%%)" % (lo, hi)
         if len(ips) == 1:
             out.append((R, "%s IP %s lossy on every %s IP%s: the IP, not the paths — replace it" % (a, ips[0], b, lt)))
+        elif len(ips) >= 3 and len(ips) * 2 > len(ir_rows if a == "Iran" else kh_rows):
+            # most of them at once: what they share, not each address
+            out.append((R, "%d of %d %s IPs lossy at once%s: the route between the two countries, not these IPs — no need to replace them" % (
+                len(ips), len(ir_rows if a == "Iran" else kh_rows), a, lt)))
         else:
             out.append((R, "%d %s IPs lossy on every %s IP%s: the IPs, not the paths — replace them" % (len(ips), a, b, lt)))
     for v in other: out.append((Y, v))

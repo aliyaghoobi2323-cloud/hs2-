@@ -57,6 +57,9 @@ func lbPathLine(name string, p engine.LBPathView) string {
 	if p.Dir != "" && name != "total" {
 		s += " · " + lbDirText(p)
 	}
+	if name != "total" && (p.UDP > 0 || p.Via != "" && p.Via != "tcp") {
+		s += " · " + tr("carrier", "حامل") + " " + lbViaText(p)
+	}
 	return s + " · " + lbPathState(p)
 }
 

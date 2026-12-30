@@ -341,6 +341,7 @@ func serveStream(ctx context.Context, st *smux.Stream, cfg KharejConfig, l3 *l3S
 		}
 		if mtr != nil {
 			pl.path = mtr.path
+			pl.touLast = &mtr.touLast
 			pl.peer = &mtr.peerInfo // d421: dup dedup and second link per peer process
 			if tc := mtr.tcp; tc != nil {
 				pl.txStat = func() (tcpStat, bool) { return tcpStats(tc) } // HS2_B278_L3STALL

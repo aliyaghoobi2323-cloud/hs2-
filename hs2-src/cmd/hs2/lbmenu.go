@@ -56,7 +56,7 @@ var (
 
 func lbCmd(args []string) {
 	if len(args) == 0 {
-		fmt.Println("usage: hs2 lb show|history|suggest|add-ip|remove-ip|mode|weights|park|unpark|parks …  (hs2 lb --supported)")
+		fmt.Println("usage: hs2 lb show|status|dir|via|udp-listen|history|suggest|add-ip|remove-ip|mode|weights|park|unpark|parks …  (hs2 lb --supported)")
 		os.Exit(2)
 	}
 	sub, rest := args[0], args[1:]
@@ -71,7 +71,9 @@ func lbCmd(args []string) {
 		lbSuggestCmd(rest)
 	case "parks":
 		lbParksCmd(rest)
-	case "add-ip", "remove-ip", "mode", "weights", "park", "unpark", "dir", "direct-listen":
+	case "status": // the same as show: paths, direction, carrier
+		lbShowCmd(rest)
+	case "add-ip", "remove-ip", "mode", "weights", "park", "unpark", "dir", "direct-listen", "via", "udp-listen":
 		os.Exit(lbChangeCmd(sub, rest))
 	default:
 		fmt.Println("unknown lb command: " + sub)
@@ -88,7 +90,7 @@ func lbTableRows(ls liveStatus) [][]string {
 	}
 	if ls.LBTotal != nil {
 		t := lbRow(tr("total", "جمع"), *ls.LBTotal)
-		t[1] = "" // a total has no direction
+		t[1], t[2] = "", "" // a total has no direction or carrier
 		rows = append(rows, t)
 	}
 	return rows
@@ -125,7 +127,7 @@ func lbRow(name string, p engine.LBPathView) []string {
 	if mtu == "" {
 		mtu = "-"
 	}
-	return []string{name, lbDirText(p), share, fmt.Sprintf("%d/%d", p.Links, p.Target), strconv.Itoa(p.Users),
+	return []string{name, lbDirText(p), lbViaText(p), share, fmt.Sprintf("%d/%d", p.Links, p.Target), strconv.Itoa(p.Users),
 		fmt.Sprintf("↓%.1f ↑%.1f", p.DownMbit, p.UpMbit), loss, rtt, mtu, auto, lbPathState(p)}
 }
 
@@ -138,7 +140,7 @@ func renderLBTable(ls liveStatus, hist map[string]int) string {
 	}
 	// ou180: a path's count is the user streams on its links (mconn subs: a
 	// connection rides two or more), on both sides — named so, not "users"
-	hdr := []string{tr("path", "مسیر"), tr("direction", "جهت"), tr("share/eff", "سهم/مؤثر"), tr("links", "لینک"), tr("subs", "زیراتصال"),
+	hdr := []string{tr("path", "مسیر"), tr("direction", "جهت"), tr("carrier", "حامل"), tr("share/eff", "سهم/مؤثر"), tr("links", "لینک"), tr("subs", "زیراتصال"),
 		"Mbit", tr("loss", "افت"), "RTT ms", "MTU", tr("auto", "خودکار"), tr("state", "وضعیت")}
 	if hist != nil {
 		hdr = append(hdr, tr("cuts 24h", "قطع ۲۴س"))
@@ -261,6 +263,9 @@ func lbShowCmd(args []string) {
 			os.Exit(1)
 		}
 		fmt.Print(renderLBTable(ls, nil))
+		for _, l := range touLines(ls.lbStatus) {
+			fmt.Println(l)
+		}
 		return
 	}
 	_, fc, _ := loadUnit(*unit)
@@ -274,6 +279,9 @@ func lbShowCmd(args []string) {
 		h = cutCounts(parseLBEvents(lbJournalFor(*unit, 24*time.Hour)))
 	}
 	fmt.Print(renderLBTable(ls, h))
+	for _, l := range touLines(ls.lbStatus) {
+		fmt.Println(l)
+	}
 	if ps := loadParks(*unit); len(ps) > 0 {
 		for _, p := range ps {
 			fmt.Printf(tr("parked: %s until %s\n", "پارک‌شده: %s تا %s\n"), p.IP, time.Unix(p.Until, 0).Format("2006-01-02 15:04"))
@@ -1076,7 +1084,8 @@ func lbChangeCmd(sub string, args []string) int {
 	front := fs.String("front", "tls", "add-ip: front on this IP (tls; then hs2 reality front … for reality / both)")
 	host := fs.String("host", "", "dir / add-ip --dir: the Kharej server's domain[:port], several comma separated (direct and auto need it)")
 	dirF := fs.String("dir", "", "add-ip: direction of this IP (Iran server): reverse | direct | auto")
-	port := fs.Int("port", 0, "direct-listen: port (default: the tunnel's port)")
+	port := fs.Int("port", 0, "direct-listen, udp-listen: port (default: the tunnel's port)")
+	tf := touFlags(fs)
 	equal := fs.Bool("equal", false, "weights: split equally")
 	hours := fs.Float64("hours", 0, "park: hours")
 	sweep := fs.Bool("sweep", false, "park: restore expired parks (the timer)")
@@ -1091,12 +1100,12 @@ func lbChangeCmd(sub string, args []string) int {
 		return parkSweep(time.Now())
 	}
 	switch sub {
-	case "add-ip", "remove-ip", "park", "unpark", "dir":
+	case "add-ip", "remove-ip", "park", "unpark", "dir", "via":
 		// "[2001:db8::1]" (as written in addr) is accepted; a zone
 		// (fe80::1%eth0) or a non-IP is refused HERE — park/unpark went
 		// on with net.ParseIP(...) == nil, i.e. the IP "<nil>".
 		v, ok := userIP(*ip)
-		if _, auto := lbAutoSpec(*ip); auto && (sub == "add-ip" || sub == "remove-ip" || sub == "dir") {
+		if _, auto := lbAutoSpec(*ip); auto && (sub == "add-ip" || sub == "remove-ip" || sub == "dir" || sub == "via") {
 			v, ok = lbEntryKey(*ip), true // b333: this server's current IPv6 (lbauto6.go)
 		}
 		if !ok {
@@ -1169,6 +1178,12 @@ func lbChangeCmd(sub string, args []string) int {
 			return 1
 		}
 		nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) { return setDirIP(fc, l, *ip, pos[0], *host) })
+	case "via": // what carries this path (lb_tou.go)
+		nb, err = viaChange(cur, fc, *ip, pos, tf)
+		after = func() { touUnit(path) }
+	case "udp-listen": // Kharej's UDP port for those paths
+		nb, err = udpListenChange(cur, fc, *ip, *port, pos, tf)
+		after = func() { touUnit(path) }
 	case "direct-listen": // l689: Kharej's listener for the direct paths
 		off := len(pos) == 1 && pos[0] == "off"
 		if !off && (*cert == "" || *key == "") {

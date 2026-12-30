@@ -44,6 +44,6 @@ func (m *LinkManager) cs225OffPathLocked(avoid []any, ok func(*managedLink) bool
 		return nil
 	}
 	return func(ml *managedLink) bool {
-		return healthy[mlPath(ml)] && !m.pathCooledLocked(ml) && !cs226LowLink(ml.link) && (ok == nil || ok(ml))
+		return inPaths(healthy, ml) && !m.pathCooledLocked(ml) && !cs226LowLink(ml.link) && (ok == nil || ok(ml))
 	}
 }

@@ -112,6 +112,9 @@ const (
 )
 
 type LinkManager struct {
+	touMarked    int64                // touLoop only (lb_toulast.go)
+	touMoveReady atomic.Bool          // lb_toumove.go
+	touDied      map[string]time.Time // touLoop only: paths whose UDP carrier died lately (lb_touwarm.go)
 	// HS2_L655_TXSTUCK: replacements asked in this window (l655Loop only)
 	l655WinAt int64
 	l655WinN  int
@@ -433,6 +436,7 @@ type managedLink struct {
 	heldLogAt    time.Time
 	cutDrain     bool      // retired off a cut path (HS2_LB_CUT_DRAIN): its slot is replaced
 	turn         bool      // retired to change its direction (lb_turn.go): its slot is replaced
+	warm         bool      // kept on plain TCP beside a path's UDP links (lb_touwarm.go)
 	cutKey       string    // ... the cut report key of its path (HS2_B339_CUTGRACE, b339.go)
 	cutLate      bool      // ... re-marked: it was already retiring when its path was cut, its slot is not replaced (b339.go)
 	steer        steerLink // HS2_LB_STEER (lb_auto2.go), under LinkManager.mu
@@ -725,6 +729,9 @@ func (m *LinkManager) Run(ctx context.Context) {
 	m.mu.Unlock()
 	if rescueOn.Load() {
 		go m.rescueWatch(ctx) // er92: HS2_MCONN_RESCUE trigger (mconn_rescue_watch.go)
+	}
+	if m.accept && LBUDPWant != nil && (touWarmN > 0 || touKick) {
+		go m.touLoop(ctx) // lb_touwarm.go
 	}
 	if l655On.Load() {
 		go m.l655Loop(ctx) // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
@@ -2024,7 +2031,7 @@ func (m *LinkManager) pickLockedSkipFP(limit int, skip []Link) (*managedLink, in
 	// draining (zdu392: UDP flows opened at a storm second, when no new link
 	// was in tier 0, held the old Kharej to its next storm). Key off: zduOld
 	// is never set, tiers 1 and 2 hold the same links, the choice is as before.
-	for tier := 0; tier < 4; tier++ {
+	for pass := touPass0(); pass < touPasses+4; pass++ { // the first touPasses: lb_toulast.go
 		var chosen *managedLink
 		var chosenFP int32
 		var best pickKey
@@ -2034,6 +2041,10 @@ func (m *LinkManager) pickLockedSkipFP(limit int, skip []Link) (*managedLink, in
 				continue
 			}
 			if limit > 0 && int(ml.users.Load()) >= limit || stripeGuardSkip(ml, limit) { // HS2_MCONN_STRIPE_RES_GUARD
+				continue
+			}
+			tier, not := touPass(pass, ml)
+			if not {
 				continue
 			}
 			switch tier {
@@ -2278,6 +2289,9 @@ func (m *LinkManager) sampleHealth() {
 			ml.suspect = ml.rxSeen && now.Sub(ref) >= after
 			if ml.suspect && !wasSuspect {
 				logs = append(logs, fmt.Sprintf("link %d: nothing received for %s — not used for new connections until it answers", ml.id, fmtDur(now.Sub(ml.lastRx))))
+			}
+			if deadCarrier(ml.mtr) { // lb_tou.go
+				ml.suspect = true
 			}
 		}
 		if ml.mtr == nil || !ml.sampled {

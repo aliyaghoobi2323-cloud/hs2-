@@ -1076,6 +1076,9 @@ func printStatus(path string) {
 	if t := lbStatusLine(ls.lbStatus); t != "" {
 		fmt.Printf("  lb source:  %s\n", t)
 	}
+	for _, t := range touLines(ls.lbStatus) {
+		fmt.Printf("  carrier:    %s\n", t)
+	}
 	for i, l := range ls.PortsLines {
 		if i == 0 {
 			fmt.Printf("  ports:      %s\n", l)

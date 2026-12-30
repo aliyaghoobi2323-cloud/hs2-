@@ -62,7 +62,8 @@ func b312OpenLine() string {
 // The loop is the old one's join branch line for line.
 func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R bool, t0 time.Time) (mSub, any, error) {
 	b312Open.nolock.Add(1)
-	avoid, early := takeL666Mark(avoid) // HS2_L666_EARLYLANE (mconn_l666_earlylane.go): a rescue, not an ordinary hedge
+	avoid, touF := takeTouFirstMark(avoid) // HS2_TOU_FIRSTJOIN (lb_toufirst.go): the hedge's role, an ordinary join's pick
+	avoid, early := takeL666Mark(avoid)    // HS2_L666_EARLYLANE (mconn_l666_earlylane.go): a rescue, not an ordinary hedge
 	deadline := t0.Add(mconnNextWait)
 	lat := e.b458Latency() // b458 (mconn_b458_capstat.go)
 	joined, skipped := false, false
@@ -130,7 +131,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 				switch {
 				case rstJ && rstLinkOK(l):
 					return mconnRoleRstJoin
-				case hedgeR && hedgePeerOK(l): // l590
+				case (hedgeR || touF) && hedgePeerOK(l): // l590
 					return mconnRoleHedge
 				case fresh:
 					return mconnRoleRescueJoin
@@ -141,6 +142,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 				continue
 			}
 			s := e.l576Sub(p, st, nl, nrel)
+			s.plainJoin = !fresh && !(rstJ && rstLinkOK(nl)) && !((hedgeR || touF) && hedgePeerOK(nl)) // lb_toufirst.go
 			if !e.install(s) {
 				st.Close()
 				nrel()
@@ -162,7 +164,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 			if rstJ && rstLinkOK(l) {
 				role = mconnRoleRstJoin // rr156: the exit answers it, with an RST when it has no conn
 			}
-			if hedgeR && hedgePeerOK(l) {
+			if (hedgeR || touF) && hedgePeerOK(l) {
 				role = mconnRoleHedge // b459 HS2_LITE_HEDGE3: first-or-join at the exit
 			}
 			if h6R {
@@ -174,7 +176,7 @@ func (e *mconnEdge) openNoLock(p mPlane, avoid []any, fresh, rstJ, hedgeR, h6R b
 						cs.markCopy() // a copy of the first sub's bytes: not demand
 					}
 				}
-				s := &mconnSub{stream: st, plane: p, release: rel, closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e}
+				s := &mconnSub{stream: st, plane: p, release: rel, closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e, plainJoin: role == mconnRoleJoin}
 				if !e.install(s) {
 					st.Close()
 					rel()

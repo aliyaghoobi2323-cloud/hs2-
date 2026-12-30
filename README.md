@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p29 && chmod 755 /usr/local/bin/hs2-rel69r15p29
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p29 034f85c7
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p30 && chmod 755 /usr/local/bin/hs2-rel69r15p30
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p30 20790290
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,9 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p30** (no wire change on TCP, a mixed rc15p29/rc15p30 pair works; upgrade Kharej first, then Iran; go back Iran first):
+  a load-balancing address may now be carried in UDP (`hs2 lb via`); unset = TCP, as before. `HS2_TOU_LB=0` turns all of it off. Set every
+  address to `via tcp` before going back to an older binary. **on**, off with `=0`: Kharej `HS2_RESCUE_LATE`, Iran `HS2_TOU_MOVE`;
 - **before rel69r-rc15p29** (no wire change, a mixed rc15p28/rc15p29 pair works; upgrade Kharej first, then Iran; go back Iran first):
   a load-balancing address may now be `direct` or `auto` (`hs2 lb dir`); unset = reverse, as before. Set every address to reverse before
   going back to an older binary.
@@ -1529,6 +1532,8 @@ older behaviour.
 |-----|---------|------|------|
 | `HS2_MCONN_RESCUE_REC` | on (`=0` off) | both | records-mode rescue rides `HS2_MCONN_RESCUE` |
 | `HS2_MCONN_RESCUE_IDEM` (rs169, rel67b) | on (`=0` off) | both | idempotent rescue under `HS2_MCONN_RESCUE_RETRY`: a RESCUE repeated by the edge's retry is answered again (the answer kept 60 s) instead of refused with a reset; a late answer on a replaced join counts; no raw retry when no records ring covers the bytes; a peer that read past this side's raw count needs nothing resent. No wire change |
+| `HS2_RESCUE_LATE` (rc15p30) | on (`=0` off) | Kharej | a RESCUE or RREC that arrives after its own retry was answered: the join the user is on is not closed; both stay until new bytes tell which one leads. Counters `late kept / moved / first / retry` on the rescue line. No wire change |
+| `HS2_TOU_MOVE` (rc15p30) | on (`=0` off) | Iran | light users on a lossy plain TCP link of a path on UDP get a sub in the carrier (at most `HS2_TOU_MOVE_PER_SEC`, 100, a second); the last sub outside the carrier stays as the second copy. Counters on the `lb via:` line. No wire change |
 | `HS2_MCONN_STRIPE_KEEPSTALL_IDLE` (mb174, rel67b) | on (`=0` off) | both | a striped connection that keeps chunks (KEEPSTALL) is polled every 1 s so what the peer acked is freed; one quiet for 30 s (10 s while the process keeps over half of the 320 MiB global cap) drops its unacked tail. Before, quiet keep-alive connections pinned their last in-flight chunks and filled the global cap, and an active connection then lost its dark-path hole chunk (reset after 30 s) |
 | `HS2_MCONN_RESCUE_KB` / `HS2_MCONN_RESCUE_MB` | `128` / `64` | both | raw rescue ring per connection / total |
 | `HS2_MCONN_RESCUE_MS` | `1500` | both | silence before a rescue starts |
@@ -2327,6 +2332,9 @@ hs2 lb suggest -u U [--peer IP]          # ping the peer from every local public
 hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tls]
 hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT][,DOMAIN…]]   # Iran server: who dials this path
 hs2 lb direct-listen -u U --cert F --key F [--port N] | off             # Kharej server: accept direct paths
+hs2 lb via     -u U --ip X|auto6 tcp|udp|auto [--loss 5 --window 60 --better 0.5 --back-loss 2 --back-after 600 --hold 300]   # Iran server: what carries this path
+hs2 lb udp-listen -u U [--port N] [--ip UDP_IP] [--mtu N] | off         # Kharej server: the UDP port of those carriers
+hs2 lb status  -u U                                                     # paths with direction and carrier (same as show)
 hs2 lb remove-ip -u U --ip X
 hs2 lb weights -u U ip=w,ip=w,… | --equal   # every IP of this side, sum 100
 hs2 lb mode    -u U fixed|auto
@@ -2346,6 +2354,18 @@ Common flags (before or after the positional value): `--confirm-within 5m`,
 - **Suggest**: 5 pings from each local public IP to each peer IP (the peer's
   primary + its lb list, or `--peer`), ranked by loss (1 % steps) then RTT;
   the current primary stays first within 1 ms / 1 %. It only suggests.
+- **Carrier per address: TCP, UDP or auto** (rc15p30, reverse tunnels): the
+  same TLS or Reality TCP links of an Iran address may travel inside masked,
+  authenticated UDP packets. `tcp` (default) = never; `udp` = in UDP, on plain
+  TCP while UDP is dead; `auto` = on TCP, in UDP while TCP loses 5 % or more
+  for 60 s and UDP is clearly better, back after TCP was healthy for 600 s.
+  Open the port on Kharej (`hs2 lb udp-listen --port N`), then choose on Iran
+  (`hs2 lb via`), or press `e` in the live load-balancing view: direction and
+  protocol of every address on one screen. Applies on reload; no user
+  connection is closed. A service `hs2-tou@…` carries the packets. UDP helps
+  only where the loss hits TCP and not UDP: when the route itself drops
+  packets both lose the same. Long, heavy UDP flows stand out more than TLS
+  over TCP; keep healthy addresses on TCP.
 - **Direction per address** (l689, reverse tunnels): each Iran address —
   IPv4, IPv6 or `auto6` — is `reverse` (default: Kharej dials it), `direct`
   (Iran dials the Kharej domain from it) or `auto` (reverse first; changes

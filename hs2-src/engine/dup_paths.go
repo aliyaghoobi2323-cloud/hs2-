@@ -3,6 +3,8 @@ package engine
 import (
 	"net"
 	"os"
+
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 )
 
 // Second copies on another path (HS2_DUP_PATHS=1, off by default).
@@ -42,6 +44,7 @@ func connPathKey(c net.Conn) string {
 	if la == nil || ra == nil {
 		return ""
 	}
+	la, ra = touaddr.Of(la), touaddr.Of(ra) // a TCP-over-UDP link is on its outer path (lb_tou.go)
 	lh, _, err1 := net.SplitHostPort(la.String())
 	rh, _, err2 := net.SplitHostPort(ra.String())
 	if err1 != nil || err2 != nil || lh == "" || rh == "" {
@@ -119,6 +122,11 @@ func (m *LinkManager) dupPathsCoreLocked(avoid []any) (skip, healthy map[string]
 			healthy = map[string]bool{}
 		}
 		healthy[path] = true
+	}
+	if healthy == nil { // lb_touwarm.go: one path, two carriers
+		if s, h := m.touLanesLocked(avoid); h != nil {
+			return s, h
+		}
 	}
 	return skip, healthy
 }

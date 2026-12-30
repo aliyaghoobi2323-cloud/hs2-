@@ -91,7 +91,7 @@ func (m *LinkManager) pickStripeDlShareLocked(avoid []any, pool *peerInfo) *mana
 	now := time.Now()
 	for _, ml := range m.links {
 		h := held[ml]
-		if h <= 0 {
+		if h <= 0 || touLast(ml.mtr) {
 			continue
 		}
 		if h > stripeDlShareHolders {

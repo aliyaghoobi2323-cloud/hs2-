@@ -27,9 +27,12 @@ type mmsghdr struct {
 // Batch holds the kernel-facing arrays for up to its size datagrams, reused
 // call after call. Not safe for concurrent use.
 type Batch struct {
-	hdrs  []mmsghdr
-	iovs  []unix.Iovec
-	names []unix.RawSockaddrInet4
+	hdrs   []mmsghdr
+	iovs   []unix.Iovec
+	names  []unix.RawSockaddrInet4
+	ctl    []gsoCtl // SendGSO: control data and datagrams of each message
+	run    []int
+	merged int
 }
 
 // NewBatch returns a batch for up to n datagrams per call.
@@ -58,7 +61,11 @@ func Inet4(ip []byte, port int) *unix.RawSockaddrInet4 {
 // were sent before the first error (which it returns); the caller may drop
 // the failing datagram and send the rest.
 func (b *Batch) Send(rc syscall.RawConn, bufs [][]byte, to *unix.RawSockaddrInet4, oob []byte) (int, error) {
-	n := b.fill(bufs, to, oob)
+	return b.sendFilled(rc, b.fill(bufs, to, oob))
+}
+
+// sendFilled sends the first n prepared headers.
+func (b *Batch) sendFilled(rc syscall.RawConn, n int) (int, error) {
 	sent := 0
 	var serr error
 	for sent < n && serr == nil {
@@ -172,6 +179,23 @@ func (b *Batch) Recv(rc syscall.RawConn, bufs [][]byte, sizes []int, trunc []boo
 			h.hdr.SetControllen(len(oobs[i]))
 		}
 	}
+	got, err := b.recvFilled(rc, n, sizes)
+	if err != nil {
+		return 0, err
+	}
+	for i := 0; i < got; i++ {
+		if trunc != nil {
+			trunc[i] = b.hdrs[i].hdr.Flags&unix.MSG_TRUNC != 0
+		}
+		if oobns != nil {
+			oobns[i] = int(b.hdrs[i].hdr.Controllen)
+		}
+	}
+	return got, nil
+}
+
+// recvFilled receives into the first n prepared headers.
+func (b *Batch) recvFilled(rc syscall.RawConn, n int, sizes []int) (int, error) {
 	var got int
 	var rerr error
 	err := rc.Read(func(fd uintptr) bool {
@@ -194,12 +218,6 @@ func (b *Batch) Recv(rc syscall.RawConn, bufs [][]byte, sizes []int, trunc []boo
 	}
 	for i := 0; i < got; i++ {
 		sizes[i] = int(b.hdrs[i].n)
-		if trunc != nil {
-			trunc[i] = b.hdrs[i].hdr.Flags&unix.MSG_TRUNC != 0
-		}
-		if oobns != nil {
-			oobns[i] = int(b.hdrs[i].hdr.Controllen)
-		}
 	}
 	return got, nil
 }

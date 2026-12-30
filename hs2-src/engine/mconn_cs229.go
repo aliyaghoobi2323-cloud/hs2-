@@ -51,7 +51,7 @@ func cs229LogPart() string {
 // onto healthy ones, also requiring ok.
 func (m *LinkManager) cs229OtherLocked(healthy map[string]bool, ok func(*managedLink) bool) func(*managedLink) bool {
 	return func(ml *managedLink) bool {
-		return healthy[mlPath(ml)] && !ml.degraded && !ml.draining && !ml.suspect && !m.pathCooledLocked(ml) &&
+		return inPaths(healthy, ml) && !ml.degraded && !ml.draining && !ml.suspect && !m.pathCooledLocked(ml) &&
 			!cs226LowLink(ml.link) && (ok == nil || ok(ml))
 	}
 }
@@ -66,7 +66,7 @@ func (m *LinkManager) cs229LiteLocked(p mPlane, avoid []any, pool *peerInfo) (*m
 	if skip == nil {
 		return ml, fp, dupNone // no live sub to keep apart from
 	}
-	if !skip[mlPath(ml)] {
+	if !inPaths(skip, ml) {
 		cs229Stat.kept.Add(1)
 		return ml, fp, dupOther
 	}
@@ -80,6 +80,9 @@ func (m *LinkManager) cs229LiteLocked(p mPlane, avoid []any, pool *peerInfo) (*m
 		}
 		if ml2, fp2 := m.pickPlaneTiersFP(p, avoid, pool, m.cs229OtherLocked(healthy, ok)); ml2 != nil {
 			cs229Stat.repicked.Add(1)
+			if ml2.warm {
+				touStat.dup.Add(1)
+			}
 			return ml2, fp2, dupOther
 		}
 	}
@@ -91,7 +94,7 @@ func (m *LinkManager) cs229LiteLocked(p mPlane, avoid []any, pool *peerInfo) (*m
 // original (light) pick. Returns the link to place.
 func (m *LinkManager) cs229CallLocked(p mPlane, avoid []any, pool *peerInfo, ml *managedLink, light func(*managedLink) bool) *managedLink {
 	skip, healthy := m.dupPathsCoreLocked(avoid)
-	if skip == nil || !skip[mlPath(ml)] {
+	if skip == nil || !inPaths(skip, ml) {
 		cs229Stat.callKept.Add(1)
 		return ml
 	}

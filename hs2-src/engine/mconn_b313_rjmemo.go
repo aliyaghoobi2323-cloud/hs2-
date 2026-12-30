@@ -71,7 +71,7 @@ func (m *LinkManager) rjPickCore(avoid []any, pool *peerInfo, mk *rescueJoinMark
 	}
 	bitsOf := func(ml *managedLink) uint8 {
 		p := mlPath(ml)
-		if rescueLowKey(ml.link) || mk.paths[p] || !linkFresh(ml.mtr, now) {
+		if rescueLowKey(ml.link) || touLast(ml.mtr) || mk.paths[p] || !linkFresh(ml.mtr, now) {
 			return 0
 		}
 		b := rjBase

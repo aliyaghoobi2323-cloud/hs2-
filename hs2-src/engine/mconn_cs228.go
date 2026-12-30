@@ -130,7 +130,7 @@ func (q cs228Qual) rtt() time.Duration {
 // worse than the skipped (primary) paths' by more than the margins. Nil: no
 // path qualifies (the caller falls back to the old pick).
 func (m *LinkManager) cs228PlaceQualLocked(skip, healthy map[string]bool) map[string]bool {
-	if len(healthy) == 0 {
+	if len(healthy) == 0 || touLaneSet(healthy) { // lb_touwarm.go: a second carrier is worth more than its loss
 		return healthy
 	}
 	q := map[string]*cs228Qual{}

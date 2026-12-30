@@ -57,7 +57,7 @@ func rescue169LogLine() string {
 	s := &rs169Stat
 	return "mconn rescue169: repeat " + u64s(s.repeat.Load()) + " repeatsw " + u64s(s.repeatSw.Load()) + " stale " + u64s(s.stale.Load()) +
 		" · lateans " + u64s(s.lateAns.Load()) + " dupans " + u64s(s.dupAns.Load()) + " laterr " + u64s(s.lateRR.Load()) +
-		" · fresh " + u64s(s.fresh.Load()) + " noring " + u64s(s.noRing.Load()) + " overread " + u64s(s.overRead.Load()) + " · held " + u64s(uint64(max(s.held.Load(), 0))>>10) + " KB"
+		" · fresh " + u64s(s.fresh.Load()) + " noring " + u64s(s.noRing.Load()) + " overread " + u64s(s.overRead.Load()) + " · held " + u64s(uint64(max(s.held.Load(), 0))>>10) + " KB" + rescueLateLogPart()
 }
 
 // rescueServed (Kharej): the answer given to RESCUE(bi, ri).
@@ -132,6 +132,7 @@ func (m *mConn) rescueRepeatLocked(s *msub) bool {
 	recs, ok := m.rrRangeLocked(srv.bk, m.sendOff)
 	m.rkMu.Unlock()
 	var gone []*msub
+	keep := false
 	if ok {
 		pushResendLocked(s, srv.bk, recs)
 		if m.wclosed {
@@ -139,6 +140,9 @@ func (m *mConn) rescueRepeatLocked(s *msub) bool {
 			c.setOff(m.sendOff)
 			s.push(c)
 		}
+		keep = m.rescueLateKeepLocked(s) // HS2_RESCUE_LATE (mconn_rescue_late.go)
+	}
+	if ok && !keep {
 		for _, x := range append([]*msub(nil), m.subs...) {
 			if x != s && !x.bulk.Load() {
 				x.retired = true
@@ -150,16 +154,18 @@ func (m *mConn) rescueRepeatLocked(s *msub) bool {
 		}
 	}
 	m.rscSub = s
-	m.prefPrimary = s
+	if !keep {
+		m.prefPrimary = s
+	}
 	m.setPrimaryLocked()
-	m.tr.ev("rescue: RESCUE(%d,%d) again on sub %d, answer (%d,%d) resent %d+%d switched=%v", srv.bi, srv.ri, s.idx, srv.bk, srv.rk, len(srv.data), len(recs), ok)
+	m.tr.ev("rescue: RESCUE(%d,%d) again on sub %d, answer (%d,%d) resent %d+%d switched=%v", srv.bi, srv.ri, s.idx, srv.bk, srv.rk, len(srv.data), len(recs), ok && !keep)
 	m.sendCond.Broadcast()
 	m.mu.Unlock()
 	rs169Stat.repeat.Add(1)
-	if ok {
+	if ok && !keep {
 		rs169Stat.repeatSw.Add(1)
 	}
-	rtrace("%x exit RESCUE(%d,%d) again: answered, resent %d+%d switched=%v", m.id, srv.bi, srv.ri, nd, len(recs), ok)
+	rtrace("%x exit RESCUE(%d,%d) again: answered, resent %d+%d switched=%v", m.id, srv.bi, srv.ri, nd, len(recs), ok && !keep)
 	for _, x := range gone {
 		go x.close()
 	}
