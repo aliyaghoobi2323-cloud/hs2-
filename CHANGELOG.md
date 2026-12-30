@@ -31,6 +31,8 @@ Source = branch p31-autodir (code `62969ec4`), since rel69r-rc15p30 `834bbe9d`. 
 - `via auto`: TCP and UDP are compared by download and upload loss weighed by the traffic, not by the worse side (`HS2_VIA_SCORE`); one
   failed dial inside a live UDP carrier no longer sends the path back to TCP (`HS2_VIA_DIAL2`). All on, `=0` off; both sides need it.
 - `hs2 lb status` shows both sides' loss and the reason of the last decision.
+- installer (after the tag): in the live load-balancing view a Kharej IP over UDP and TCP paths says `TCP+UDP n/m` and its MTU range instead
+  of `UDP` and the lowest MTU; the count at the top is named connections, not users.
 
 ## rel69r-rc15p30 — GitHub release 2026-12-30: rel69r-rc15p29 + TCP links in masked UDP, per address
 

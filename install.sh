@@ -4670,7 +4670,8 @@ def pmtu(p):
         lvl = 1
     f = lambda x: str(x.get("pmtu_med", 0)) if x else "-"
     return med, lo, lvl, f(p.get("pmtu_down")) + "/" + f(p.get("pmtu_up"))
-def mtu_txt(med, lo):
+def mtu_txt(med, lo, hi=0):
+    if med and hi > med: return "%d-%d" % (med, hi)  # a Kharej IP over TCP and UDP paths
     return "-" if not med else str(med) + (" (min %d)" % lo if lo else "")
 
 # ---- cuts in the last 24 h: `hs2 lb history` (the judge's journal lines,
@@ -4780,6 +4781,7 @@ def agg(keyf, skip=()):
             m = pmtu(p)
             if m:
                 med, lo, ml, _ = m
+                r["mtuhi"] = max(r.get("mtuhi", 0), med)
                 if med and (not r["mtu"] or med < r["mtu"]): r["mtu"] = med
                 if lo and (not r["mtulo"] or lo < r["mtulo"]): r["mtulo"] = lo
                 r["mtulvl"] = max(r["mtulvl"], min(ml, 1)); r["mtulow"] += ml == 2
@@ -4818,6 +4820,8 @@ def agg(keyf, skip=()):
         vs = r.get("vias") or {"tcp"}
         r["vset"] = list(vs)[0] if len(vs) == 1 else ""
         r["via"] = via_txt(r["vset"], r.get("ul", 0), r["links"])
+        if len(vs) > 1 and 0 < r.get("ul", 0) < r["links"]:   # its paths differ: some run in UDP, the rest in TCP
+            r["via"] = "TCP+UDP %d/%d" % (r["ul"], r["links"])
         r["loss"] = ls / lw if lw else None
         r["uloss"] = uls / ulw if ulw else None
         r["est"] = est
@@ -4889,7 +4893,7 @@ t = tot or {}
 streams = sum(r["users"] for r in ir_rows) or t.get("users", 0)
 if st.get("users_kind") == "streams":
     users = st.get("mconn_open") or 0
-    utxt = ("%d users · %d streams" % (users, st.get("users", 0))) if users else "%d streams" % st.get("users", streams)
+    utxt = ("%d connections · %d streams" % (users, st.get("users", 0))) if users else "%d streams" % st.get("users", streams)
 else:
     users = st.get("users", 0) if "users" in st else streams
     utxt = "%d users" % users
@@ -4930,7 +4934,7 @@ def health():
 ipw = min(22, max([15] + [len(r["ip"]) for r in ir_rows + kh_rows]))
 GROUP = {"ip": 0, "dir": 0, "via": 0, "share": 1, "links": 1, "dn": 2, "up": 2, "users": 2, "loss": 3, "rtt": 3, "mtu": 3, "cuts": 4, "state": 4}
 anyr = ir_rows + kh_rows
-mtuw = max([4] + [len(mtu_txt(r["mtu"], r["mtulo"])) for r in anyr])
+mtuw = max([4] + [len(mtu_txt(r["mtu"], r["mtulo"], r.get("mtuhi", 0))) for r in anyr])
 dirw = max([7] + [len(r["dir"]) for r in anyr])
 viaw = max([5] + [len(r["via"]) for r in anyr])
 def cols_for(width):
@@ -4990,7 +4994,7 @@ def cell(r, key, w, top):
         return (R + c + Z) if v > 5 else (Y + c + Z) if v > 3 else c
     if key == "rtt": return ("-" if r["rtt"] is None else "%.0f" % r["rtt"]).rjust(w)
     if key == "mtu":
-        c = mtu_txt(r["mtu"], r["mtulo"]).ljust(w)
+        c = mtu_txt(r["mtu"], r["mtulo"], r.get("mtuhi", 0)).ljust(w)
         return (R + c + Z) if r["mtulvl"] == 2 else (Y + c + Z) if r["mtulvl"] == 1 else c
     if key == "cuts":
         c = ("-" if r["cuts"] is None else str(r["cuts"])).rjust(w)
@@ -5224,7 +5228,7 @@ def paths_view():
     print("  " + D + " · ".join(l2) + Z)
     print("  " + D + " · ".join(l3) + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
-    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
     if side == "listen":
         print("  " + D + "Rows are the addresses this server is reached on; " +
               ("targets and shares as the Kharej server reports them." if rep else "targets split the live links by its shares.") + Z)
@@ -5289,7 +5293,7 @@ def legend():
     print("  " + D + "STREAMS = user streams on its links (a connection rides 2+) · LINKS = live/target · CUTS = auto cuts in the last 24 h" + Z)
     print("  " + D + "MTU = path MTU median, the lower direction (min = its lowest link) · red under 1280, yellow a link under 1280 or a drop in 10 min" + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
-    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
     more = []
     src = {"advert": "the other server's announcement", "local": "this config",
            "announces": "this config (announced to the other server)"}.get(st.get("lb_source", ""), "")
