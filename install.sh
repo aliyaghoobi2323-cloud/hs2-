@@ -5388,7 +5388,7 @@ lb_set(){ # unit cfg
     IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
     say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
     say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets and UDP does not)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
-    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (reverse first; changes when the path is cut or a dial fails)" "خودکار (اول ریورس؛ با بریده‌شدن مسیر یا شکست اتصال عوض می‌شود)")"
+    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (measures both; changes only when the other is clearly better)" "خودکار (هر دو را می‌سنجد؛ فقط اگر دیگری به‌روشنی بهتر بود عوض می‌کند)")"
     read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
     ex=()
     case "$k" in

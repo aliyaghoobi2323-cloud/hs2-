@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -134,5 +136,27 @@ func TestL689TwoHosts(t *testing.T) {
 	got = directTargets(fc, r)
 	if len(got) != 2 || got[0].Host != "k1.example.com" || got[0].Addr != "198.51.100.7:2082" || got[1].Host != "k2.example.com" || got[1].Addr != "198.51.100.8:443" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestDirsFile(t *testing.T) {
+	old := configPath
+	defer func() { configPath = old }()
+	configPath = t.TempDir() + "/k.json"
+	f := dirsPath()
+	os.MkdirAll(filepath.Dir(f), 0o755)
+	defer os.Remove(f)
+	now := time.Now()
+	x := &directExit{}
+	x.saveDirs(map[string]bool{"k>i": true}, now)
+	if !loadDirs(now.Add(time.Minute))["k>i"] {
+		t.Fatal("not read back")
+	}
+	if loadDirs(now.Add(3*time.Minute)) != nil {
+		t.Fatal("an old file is believed")
+	}
+	x.saveDirs(map[string]bool{"k>i": false}, now) // a change is written at once
+	if loadDirs(now)["k>i"] {
+		t.Fatal("stale")
 	}
 }

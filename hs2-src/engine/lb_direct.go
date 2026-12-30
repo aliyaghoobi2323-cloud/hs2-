@@ -109,6 +109,7 @@ type directPath struct {
 	last   time.Time
 	direct bool // auto: the direction in use
 	since  time.Time
+	a      *dirAuto // auto: its numbers (lb_dirauto.go)
 }
 
 // DirectHub is the exit's store of parked connections.
@@ -120,6 +121,12 @@ type DirectHub struct {
 	closed bool
 	logf   func(string, ...any)
 	now    func() time.Time
+
+	last map[any]LinkCount // lb_dirauto.go
+	up   map[string][4]uint64
+	upID int64
+	upAt time.Time
+	kept map[string]bool // auto paths' directions of the process before (Restore)
 }
 
 func NewDirectHub(logf func(string, ...any)) *DirectHub {
@@ -190,6 +197,13 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 	if p == nil {
 		p = &directPath{}
 		h.m[k] = p
+		if h.kept[k] && b[5] == 1 { // lb_dirauto.go
+			p.direct, p.since = true, now
+			a := p.autoState(now)
+			a.why, a.whyAt = "direct kept over the restart", now
+			h.logf("lb direct: path %s: auto: direct kept over the restart", k)
+			delete(h.kept, k)
+		}
 		h.logf("lb direct: path %s: the Iran side dials it now (wish: %s)", k, want)
 	} else if p.want != want {
 		h.logf("lb direct: path %s: wish %s -> %s", k, p.want, want)
@@ -254,6 +268,9 @@ func (h *DirectHub) Close() {
 // pathLocked is the path's state; local "" (the default route) takes the first
 // one with that Iran address.
 func (h *DirectHub) pathLocked(local, remote string) (string, *directPath) {
+	if local == "*" {
+		local = ""
+	}
 	k := local + ">" + remote
 	if local != "" {
 		return k, h.m[k]
@@ -267,9 +284,11 @@ func (h *DirectHub) pathLocked(local, remote string) (string, *directPath) {
 }
 
 // Use reports whether the next link of path local>remote should be direct.
-// cut: the balancer holds the path cut now. auto starts in reverse and
-// changes direction when the one in use is cut (at most every directHold).
-func (h *DirectHub) Use(local, remote string, cut bool) bool {
+// cut: the balancer holds the path cut now. auto starts in reverse; when it
+// changes says lb_dirauto.go.
+func (h *DirectHub) Use(local, remote string, cut bool) bool { return h.use(local, remote, cut, true) }
+
+func (h *DirectHub) use(local, remote string, cut, dial bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k, p := h.pathLocked(local, remote)
@@ -283,7 +302,13 @@ func (h *DirectHub) Use(local, remote string, cut bool) bool {
 	if p.want == DirDirect {
 		return true
 	}
-	if cut && now.Sub(p.since) >= directHold {
+	if yes, wait := h.scoredLocked(p, now); yes {
+		h.stepLocked(k, p, cut, now)
+		if a := p.a; dial && a.trial && a.links[dirIdx(!p.direct)]+a.given < dirTrialLinks {
+			a.given++
+			return !p.direct
+		}
+	} else if !wait && cut && now.Sub(p.since) >= directHold {
 		h.flipLocked(k, p, now, "the path is cut")
 	}
 	return p.direct
@@ -294,6 +319,9 @@ func (h *DirectHub) Failed(local, remote string, direct bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k, p := h.pathLocked(local, remote)
+	if p != nil && p.a != nil && p.a.trial && p.direct != direct {
+		p.a.dialBad++ // of the try: the path itself does not depend on it
+	}
 	if p == nil || p.want != DirAuto || p.direct != direct {
 		return
 	}
@@ -313,6 +341,7 @@ func (h *DirectHub) flipLocked(k string, p *directPath, now time.Time, why strin
 	if p.direct {
 		d = DirDirect
 	}
+	p.a.flipped(now, why)
 	h.logf("lb direct: path %s: auto -> %s (%s)", k, d, why)
 }
 
@@ -610,11 +639,16 @@ func (h *DirectHub) Wish(local, remote string) string {
 // user connection is left alone and turns once it is free. It returns the
 // path it did that on ("" = none).
 func (b *LB) TurnLinks(wantDirect func(p LBPath) bool) string {
+	return b.TurnLinksOK(func(p LBPath) (bool, bool) { return wantDirect(p), true })
+}
+
+// TurnLinksOK is TurnLinks for a wantDirect that may leave a path alone (ok false).
+func (b *LB) TurnLinksOK(wantDirect func(p LBPath) (direct, ok bool)) string {
 	return b.turnIdle(wantDirect, func(m *linkMeter) (bool, bool) { return m.direct, !m.udp })
 }
 
 // turnIdle: of a link, is says which way it runs, and whether that counts.
-func (b *LB) turnIdle(wantIt func(p LBPath) bool, is func(*linkMeter) (bool, bool)) string {
+func (b *LB) turnIdle(wantIt func(p LBPath) (on, ok bool), is func(*linkMeter) (bool, bool)) string {
 	type cand struct {
 		p LBPath
 		h lbHooks
@@ -630,15 +664,15 @@ func (b *LB) turnIdle(wantIt func(p LBPath) bool, is func(*linkMeter) (bool, boo
 	if len(cs) < 2 {
 		return "" // never the only link
 	}
-	want := map[string]bool{}
+	want := map[string][2]bool{}
 	for _, c := range cs {
 		n := c.p.Name()
 		w, ok := want[n]
 		if !ok {
-			w = wantIt(c.p)
+			w[0], w[1] = wantIt(c.p)
 			want[n] = w
 		}
-		if on, ok := is(c.h.mtr); ok && on != w && c.h.retire() {
+		if on, ok := is(c.h.mtr); ok && w[1] && on != w[0] && c.h.retire() {
 			return n
 		}
 	}

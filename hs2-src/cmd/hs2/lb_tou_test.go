@@ -246,3 +246,33 @@ func TestTouSaveOffLock(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// A carrier that just came up has no counts yet: that is not a loss of 0. One
+// whose service never tells them (rc15p30) is judged by its last 5 s.
+func TestTouNoteSentFirstCounts(t *testing.T) {
+	c, _ := tou.AutoConf{WindowS: 20}.Norm()
+	now := time.Unix(1e9, 0)
+	r := &touRun{sw: newSwitch()}
+	step := func(n int, cur [2]uint64, pct float64) {
+		for range n {
+			now = now.Add(time.Second)
+			r.noteSent(now, c, 0, cur, pct)
+			r.noteSent(now, c, 1, cur, pct)
+			r.sw.Tick(now, "auto", c, true, pct)
+		}
+	}
+	step(15, [2]uint64{}, 0)
+	if _, u := r.sw.Sides(now, c); u[0] != -1 || u[1] != -1 {
+		t.Fatalf("believed %v before any count", u)
+	}
+	step(1, [2]uint64{100, 22}, 22)
+	step(1, [2]uint64{400, 88}, 22)
+	if _, u := r.sw.Sides(now, c); u[1] < 21 || u[1] > 23 {
+		t.Fatal(u)
+	}
+	r = &touRun{sw: newSwitch()}
+	step(60, [2]uint64{}, 12)
+	if _, u := r.sw.Sides(now, c); u[0] < 11 || u[0] > 13 {
+		t.Fatalf("an older service: %v", u)
+	}
+}

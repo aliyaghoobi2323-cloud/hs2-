@@ -397,6 +397,7 @@ type health struct {
 	top0, got0, top, got uint64
 	lossAt               time.Time
 	txLoss               float64
+	sentN, sentBad       uint64    // packets txLoss was computed from, and lost, all told
 	txAt                 uint64    // data packets sent as of lastPong
 	unans                int       // pings since lastPong
 	unansAt              time.Time // the first of them
@@ -524,6 +525,8 @@ func (h *health) pong(now time.Time, rtt time.Duration, full bool, top, got, tx 
 		h.top0, h.got0, h.lossAt = top, got, now
 	} else if now.Sub(h.lossAt) >= 5*time.Second && top > h.top0 {
 		h.txLoss = max(0, 100*(1-float64(got-h.got0)/float64(top-h.top0)))
+		h.sentN += top - h.top0
+		h.sentBad += (top - h.top0) - min(got-h.got0, top-h.top0)
 		h.top0, h.got0, h.lossAt = top, got, now
 	}
 }

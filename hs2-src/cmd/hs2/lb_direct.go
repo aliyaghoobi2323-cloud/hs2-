@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
@@ -235,9 +238,59 @@ type directExit struct {
 	mu   sync.Mutex
 	hub  *engine.DirectHub
 	used bool // run loop only
+
+	saved   string // run loop only: what the file holds
+	savedAt time.Time
 }
 
+// The directions of the auto paths go to the next process in a file beside the
+// status file: written on a change and every 30 s, believed for two minutes.
+type dirsFile struct {
+	At   int64           `json:"at"`
+	Dirs map[string]bool `json:"direct"`
+}
+
+const dirsFresh = 2 * time.Minute
+
+func dirsPath() string {
+	if configPath == "" {
+		return ""
+	}
+	return strings.TrimSuffix(statusPath(configPath), ".status.json") + ".dirs.json"
+}
+
+func (x *directExit) saveDirs(d map[string]bool, now time.Time) {
+	f := dirsPath()
+	js, err := json.Marshal(d)
+	if f == "" || err != nil || string(js) == x.saved && now.Sub(x.savedAt) < 30*time.Second {
+		return
+	}
+	x.saved, x.savedAt = string(js), now
+	if b, err := json.Marshal(dirsFile{now.Unix(), d}); err == nil && os.WriteFile(f+".tmp", b, 0o600) == nil {
+		os.Rename(f+".tmp", f)
+	}
+}
+
+func loadDirs(now time.Time) map[string]bool {
+	f := dirsPath()
+	if f == "" {
+		return nil
+	}
+	var d dirsFile
+	b, err := os.ReadFile(f)
+	if err != nil || json.Unmarshal(b, &d) != nil || now.Unix()-d.At > int64(dirsFresh/time.Second) || d.At > now.Unix()+5 {
+		return nil
+	}
+	return d.Dirs
+}
+
+// curDirect is the exit's (lb_tou.go passes Iran's counts to it).
+var curDirect atomic.Pointer[directExit]
+
 func (x *directExit) get() *engine.DirectHub {
+	if x == nil {
+		return nil
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return x.hub
@@ -249,11 +302,23 @@ func (x *directExit) turn(lb *engine.LB, logf func(string, ...any)) {
 		return
 	}
 	x.used = true // after the listener is turned off, the direct links go too
-	if n := lb.TurnLinks(func(p engine.LBPath) bool {
+	if hub := x.get(); hub.Scored() {
+		hub.Count(lb.LinkCounts())
+		x.saveDirs(hub.Directions(), time.Now())
+	}
+	if n := lb.TurnLinksOK(func(p engine.LBPath) (bool, bool) {
 		hub := x.get()
-		return hub != nil && hub.Use(p.Local, p.Remote, lb.PathCut(p))
+		if hub == nil {
+			return false, true
+		}
+		return hub.Turn(p.Local, p.Remote, lb.PathCut(p))
 	}); n != "" {
+		if hub := x.get(); hub != nil {
+			hub.Turned(pathCut(n))
+		}
 		logf("lb direct: path %s: an idle link closed to come back in the path's direction", n)
+	} else if hub := x.get(); hub.Scored() && hub.Lacks() {
+		lb.SpareLinks(1)
 	}
 }
 
@@ -331,6 +396,7 @@ func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byt
 	engine.NoteDirectPort(d.Port)
 	c, cancel := context.WithCancel(ctx)
 	hub := engine.NewDirectHub(logf)
+	hub.Restore(loadDirs(time.Now()))
 	srv := &tlscarrier.Server{SharedKey: key, GetCertificate: cert.getCertificate, BackendAddr: backend, Logf: logf}
 	go hub.Serve(c, ln, srv)
 	return hub, func() { cancel(); ln.Close(); hub.Close() }, nil
@@ -338,6 +404,7 @@ func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byt
 
 // dialPath wraps the reverse dial of a path with the direct one.
 func (x *directExit) dialPath(ctx context.Context, lb *engine.LB, rev func(engine.LBPath, bool) (*tlscarrier.Carrier, error)) func(engine.LBPath, bool) (*tlscarrier.Carrier, error) {
+	curDirect.Store(x)
 	return func(p engine.LBPath, scout bool) (*tlscarrier.Carrier, error) {
 		hub := x.get()
 		if hub == nil {
@@ -461,4 +528,24 @@ func setDirIP(fc fileConfig, l []lbIP, ip, dir, host string) ([]lbIP, error) {
 	}
 	l[at].Dir, l[at].DirectHost = d, strings.TrimSpace(host)
 	return l, nil
+}
+
+// dirStatusNow is what decides the dir=auto paths, "local>remote" -> text; on
+// Iran as Kharej told it.
+func dirStatusNow() map[string]string {
+	if x := curDirect.Load(); x != nil {
+		out := map[string]string{}
+		for k, v := range x.get().Infos() {
+			i, e := pathCut(k)
+			out[e+">"+i] = v
+		}
+		return out
+	}
+	m := curTou.Load()
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.dirs
 }

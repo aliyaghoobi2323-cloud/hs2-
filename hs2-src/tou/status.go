@@ -29,7 +29,9 @@ type Status struct {
 
 	RTTMs     float64 `json:"rtt_ms"`
 	MinRTTMs  float64 `json:"min_rtt_ms"`
-	TxLossPct float64 `json:"tx_loss_pct"` // of what we sent, as the peer counts it (last ~5 s)
+	TxLossPct float64 `json:"tx_loss_pct"`      // of what we sent, as the peer counts it (last ~5 s)
+	SentN     uint64  `json:"sent_n,omitempty"` // packets the peer reported on since the start, and lost
+	SentBad   uint64  `json:"sent_bad,omitempty"`
 	MTUOK     bool    `json:"mtu_ok"`
 	LastRxMs  int64   `json:"last_rx_ms"` // ago; -1 never
 	LastPong  int64   `json:"last_pong_ms"`
@@ -61,7 +63,7 @@ func (l *link) status(now time.Time) Status {
 	s := Status{Name: p.Name, State: "connecting", UpdatedMs: now.UnixMilli(), PID: os.Getpid(), Tun: p.Tun,
 		Local: p.local.String(), Remote: p.remote.String(), InnerLocal: p.inLoc.String(), InnerPeer: p.inPeer.String(),
 		Ports: p.Ports, InnerMTU: p.innerMTU, RateMbit: p.RateMbit,
-		RTTMs: float64(h.rtt.Microseconds()) / 1000, MinRTTMs: float64(h.minRTT.Microseconds()) / 1000, TxLossPct: h.txLoss,
+		RTTMs: float64(h.rtt.Microseconds()) / 1000, MinRTTMs: float64(h.minRTT.Microseconds()) / 1000, TxLossPct: h.txLoss, SentN: h.sentN, SentBad: h.sentBad,
 		LastRxMs: agoMs(now, h.lastRx), LastPong: agoMs(now, h.lastPong)}
 	if d := l.dst.Load(); d != nil {
 		s.Remote = d.String()

@@ -47,9 +47,17 @@ type TouBlock struct {
 	Want map[string]string  `json:"want,omitempty"` // its address -> udp | auto
 	Auto *tou.AutoConf      `json:"auto,omitempty"`
 	Loss map[string]float64 `json:"loss,omitempty"` // path -> UDP loss of what Iran sends, %
+	// Up: what Iran's plain links sent and resent (lb_dirauto.go), "iranIP>exitIP"
+	// -> reverse links' segments, resent, direct links' segments, resent since
+	// UpID, the start of its process (0: a side that does not count).
+	Up   map[string][4]uint64 `json:"up,omitempty"`
+	UpID int64                `json:"up_id,omitempty"`
+	// Sent: path -> packets Iran's carrier sent and lost since its start
+	Sent map[string][2]uint64 `json:"sent,omitempty"`
 	// Kharej
-	Listen bool      `json:"listen,omitempty"` // it has a UDP port open
-	Pairs  []TouPair `json:"pairs,omitempty"`
+	Dirs   map[string]string `json:"dirs,omitempty"`   // "iranIP>exitIP" -> dir=auto: the numbers and why
+	Listen bool              `json:"listen,omitempty"` // it has a UDP port open
+	Pairs  []TouPair         `json:"pairs,omitempty"`
 }
 
 // TouPair is one path's carrier.
@@ -99,7 +107,7 @@ func (a *LBAdvert) touOut() []byte {
 	js, err := json.Marshal(t)
 	if err == nil && len(js) > touBlockMax { // first without what is only shown
 		c := *t
-		c.Loss, c.Pairs = nil, slices.Clone(t.Pairs)
+		c.Loss, c.Dirs, c.Pairs = nil, nil, slices.Clone(t.Pairs)
 		for i := range c.Pairs {
 			c.Pairs[i].Why, c.Pairs[i].Loss = "", ""
 		}
@@ -246,7 +254,7 @@ func (b *LB) SetCarrier(name string, udp bool) {
 // TurnCarrier closes one idle link that runs over the other carrier than its
 // path uses now (see TurnLinks). warm: the path keeps its plain links.
 func (b *LB) TurnCarrier(udp func(p LBPath) bool, warm func(path string) bool) string {
-	return b.turnIdle(udp, func(m *linkMeter) (bool, bool) { return m.udp, m.udp || !warm(m.path) })
+	return b.turnIdle(func(p LBPath) (bool, bool) { return udp(p), true }, func(m *linkMeter) (bool, bool) { return m.udp, m.udp || !warm(m.path) })
 }
 
 // LinkCount is one live link's TCP counters.
@@ -255,6 +263,10 @@ type LinkCount struct {
 	Path         string
 	UDP          bool
 	Segs, Resent uint64
+
+	Key      string // "exitIP>iranIP" of its socket
+	Direct   bool   // Iran dialed it
+	Down, Up uint64 // payload bytes sent and received
 }
 
 // LinkCounts reads the dialing side's live links.
@@ -267,7 +279,7 @@ func (b *LB) LinkCounts() []LinkCount {
 	var ls []one
 	for k, h := range b.hooks {
 		if i, ok := b.held[k]; ok && h.mtr != nil && h.stats != nil {
-			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp}, h.stats})
+			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp, Key: h.mtr.path, Direct: h.mtr.direct, Down: h.mtr.wrBytes.Load(), Up: h.mtr.rdBytes.Load()}, h.stats})
 		}
 	}
 	b.mu.Unlock()

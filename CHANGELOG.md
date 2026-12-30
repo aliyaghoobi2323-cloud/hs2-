@@ -22,6 +22,16 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p31 — GitHub release 2026-12-30: rel69r-rc15p30 + automatic direction and carrier by measured loss
+
+Source = branch p31-autodir (code `62969ec4`), since rel69r-rc15p30 `834bbe9d`. No wire change on the links.
+
+- `dir auto`: a cut path no longer turns around every 5 minutes. It tries the other direction with 2 links, compares the loss of both sides
+  of both directions, and changes only when the other one is clearly better (`HS2_DIR_SCORE`).
+- `via auto`: TCP and UDP are compared by download and upload loss weighed by the traffic, not by the worse side (`HS2_VIA_SCORE`); one
+  failed dial inside a live UDP carrier no longer sends the path back to TCP (`HS2_VIA_DIAL2`). All on, `=0` off; both sides need it.
+- `hs2 lb status` shows both sides' loss and the reason of the last decision.
+
 ## rel69r-rc15p30 — GitHub release 2026-12-30: rel69r-rc15p29 + TCP links in masked UDP, per address
 
 Source = branch p30-tou (code `834bbe9d`), since rel69r-rc15p29 `23a4c8ce`. No wire change on TCP links.

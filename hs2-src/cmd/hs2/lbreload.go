@@ -568,6 +568,7 @@ type lbStatus struct {
 	PeerList []engine.LBAdvertIP `json:"lb_peer_list,omitempty"`
 	Rejected string              `json:"lb_rejected,omitempty"`
 	Tou      []touPairStatus     `json:"lb_tou,omitempty"`      // the TCP-over-UDP carriers (lb_tou.go)
+	Dirs     map[string]string   `json:"lb_dirs,omitempty"`     // dir=auto: "local>remote" -> numbers and why (engine/lb_dirauto.go)
 	TouNote  string              `json:"lb_tou_note,omitempty"` // why a wished carrier is not there
 }
 
@@ -595,6 +596,7 @@ func lbStatusNow() lbStatus {
 		s.Source = "local"
 	}
 	s.Tou, s.TouNote = touStatusNow()
+	s.Dirs = dirStatusNow()
 	if st.PeerHas {
 		t := true
 		s.PeerAdvert = &t

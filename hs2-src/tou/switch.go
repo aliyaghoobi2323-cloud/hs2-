@@ -109,12 +109,84 @@ type Switch struct {
 	good    time.Time // TCP healthy since
 	badTill time.Time
 	badAt   time.Time // the failed dial of badTill
+
+	// Twice (HS2_VIA_DIAL2): on auto, one failed dial inside a carrier that
+	// hears its peer is a loss like any other (its link goes over TCP and that
+	// is all); a second one begun after it, with none that worked between, says
+	// hs2 is not reachable there.
+	Twice    bool
+	Spared   int       // failed dials that changed nothing
+	firstBad time.Time // the failure waiting for a second one
+	via      string    // of the last Tick
+
+	// Score (HS2_VIA_SCORE): the loss of TCP and of UDP is that of both sides
+	// weighed by the bytes the users really move each way, not the worse
+	// side's: a route that is bad one way only is bad the other way inside the
+	// other carrier, and the worse side says the same of both.
+	Score bool
+	tw    [2]Win // TCP, UDP by side
+	uw    [2]Win
+	bytes [2]float64 // of the users by side, halved every few windows
+	bytAt time.Time
+	win   time.Duration // the window of the last Tick
+}
+
+// Moved notes the users' bytes on the path, whatever carried them.
+func (s *Switch) Moved(now time.Time, d time.Duration, down, up uint64) {
+	if now.Sub(s.bytAt) > winKeep*d {
+		s.bytes[0], s.bytes[1], s.bytAt = s.bytes[0]/2, s.bytes[1]/2, now
+	}
+	s.bytes[0] += float64(down)
+	s.bytes[1] += float64(up)
+}
+
+// UDPSent notes packets a side (0 Kharej) sent through the carrier and lost.
+func (s *Switch) UDPSent(now time.Time, c AutoConf, side int, n, bad uint64) {
+	s.uw[side&1].Add(now, time.Duration(c.WindowS)*time.Second, float64(n), float64(bad))
+}
+
+// UpFor is how long the carrier has been usable without a break.
+func (s *Switch) UpFor(now time.Time) time.Duration {
+	if s.upSince.IsZero() {
+		return 0
+	}
+	return now.Sub(s.upSince)
+}
+
+// DropTCP forgets what plain TCP lost: its links run the other way now.
+func (s *Switch) DropTCP() { s.tcp, s.tw = [2]lossWin{}, [2]Win{} }
+
+// Sides is each side's loss of TCP and of UDP in percent, -1 unknown.
+func (s *Switch) Sides(now time.Time, c AutoConf) (tcp, udp [2]float64) {
+	d := time.Duration(c.WindowS) * time.Second
+	for i := range tcp {
+		tcp[i], udp[i] = -1, -1
+		if p, n := s.tw[i].Loss(now, d, switchMinSegs); n >= switchMinSegs {
+			tcp[i] = p
+		}
+		if p, n := s.uw[i].Loss(now, d, switchMinSegs); n >= switchMinSegs {
+			udp[i] = p
+		}
+	}
+	return
+}
+
+// weighed is the two sides as one number, -1 while a side is not known.
+func (s *Switch) weighed(p [2]float64) float64 {
+	if p[0] < 0 || p[1] < 0 {
+		return -1
+	}
+	w := Weights(s.bytes[0], s.bytes[1])
+	return w[0]*p[0] + w[1]*p[1]
 }
 
 // TCP notes segments sent and resent over plain TCP on the path (dir 0 by
 // Kharej, 1 by Iran).
 func (s *Switch) TCP(now time.Time, dir int, segs, resent uint64) {
 	s.tcp[dir&1].add(now, float64(segs), float64(resent))
+	if s.Score {
+		s.tw[dir&1].Add(now, s.win, float64(segs), float64(resent))
+	}
 }
 
 // DialFailed: hs2 could not be reached inside a carrier that looks usable: TCP
@@ -122,12 +194,28 @@ func (s *Switch) TCP(now time.Time, dir int, segs, resent uint64) {
 // and more), so most failures are the carrier's own death: silent says it
 // already hears nothing, and Tick forgets a failure that a death follows. Then
 // only the carrier's recovery counts, not the minute on top.
-func (s *Switch) DialFailed(now time.Time, silent bool) {
+func (s *Switch) DialFailed(now time.Time, silent bool) { s.DialFailedFrom(now, now, silent) }
+
+// DialOK: a link came up inside the carrier.
+func (s *Switch) DialOK() { s.firstBad = time.Time{} }
+
+// DialFailedFrom is DialFailed of a dial begun at start.
+func (s *Switch) DialFailedFrom(start, now time.Time, silent bool) {
 	if silent {
 		if s.badTill.Before(now) { // off at the next tick, no more
 			s.badTill, s.badAt = now.Add(rxFresh), now
 		}
 		return
+	}
+	if s.Twice && s.via == "auto" && s.On {
+		if s.firstBad.IsZero() || start.Before(s.firstBad) {
+			if s.firstBad.IsZero() {
+				s.firstBad = now
+			}
+			s.Spared++
+			return
+		}
+		s.firstBad = time.Time{}
 	}
 	s.badTill, s.badAt = now.Add(dialBad), now
 }
@@ -138,8 +226,18 @@ func (s *Status) Silent(now time.Time) bool {
 	return s == nil || s.LastRxMs < 0 || s.LastRxMs+now.UnixMilli()-s.UpdatedMs > rxFresh.Milliseconds()+1000
 }
 
-// TCPLoss is the worse direction's loss, -1 unknown.
+// TCPLoss is the worse direction's loss (Score: both, weighed), -1 unknown.
 func (s *Switch) TCPLoss(now time.Time, c AutoConf) (pct float64, full bool) {
+	if s.Score {
+		t, _ := s.Sides(now, c)
+		if pct = s.weighed(t); pct >= 0 {
+			for i := range s.tcp { // full: as below, the samples cover the window
+				_, f := s.tcp[i].loss(now, time.Duration(c.WindowS)*time.Second, 1)
+				full = full || f
+			}
+		}
+		return
+	}
 	pct = -1
 	for i := range s.tcp {
 		if p, f := s.tcp[i].loss(now, time.Duration(c.WindowS)*time.Second, switchMinSegs); p > pct {
@@ -151,6 +249,10 @@ func (s *Switch) TCPLoss(now time.Time, c AutoConf) (pct float64, full bool) {
 
 // UDPLoss is the carrier's mean loss over the window, -1 unknown.
 func (s *Switch) UDPLoss(now time.Time, c AutoConf) float64 {
+	if s.Score {
+		_, u := s.Sides(now, c)
+		return s.weighed(u)
+	}
 	p, _ := s.udp.loss(now, time.Duration(c.WindowS)*time.Second, 1)
 	return p
 }
@@ -158,12 +260,13 @@ func (s *Switch) UDPLoss(now time.Time, c AutoConf) float64 {
 // Tick decides. via: tcp, udp or auto; usable: the carrier's health now;
 // udpLoss its worse direction's loss in percent. It reports a change.
 func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLoss float64) bool {
+	s.win, s.via = time.Duration(c.WindowS)*time.Second, via
 	if !usable && now.Sub(s.badAt) < dialDeadIn {
 		s.badTill = time.Time{}
 	}
 	usable = usable && !now.Before(s.badTill)
 	if !usable {
-		s.upSince, s.udp = time.Time{}, lossWin{}
+		s.upSince, s.udp, s.uw = time.Time{}, lossWin{}, [2]Win{}
 	} else {
 		if s.upSince.IsZero() {
 			s.upSince = now
@@ -180,7 +283,7 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	}
 	set := func(on bool, f string, a ...any) bool {
 		s.On, s.Since, s.Why = on, now, fmt.Sprintf(f, a...)
-		s.good = time.Time{}
+		s.good, s.firstBad = time.Time{}, time.Time{}
 		return true
 	}
 	if s.On && !usable {

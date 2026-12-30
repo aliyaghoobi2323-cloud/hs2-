@@ -260,6 +260,10 @@ type touMgr struct {
 	peerListen   bool
 	peerKnown    bool // the other side answered an exchange
 	peerLoss     map[string]float64
+	peerSent     map[string][2]uint64 // pairKey -> packets Iran's carrier sent, lost
+	up           map[string][4]uint64 // Iran's plain links' last counts (TouBlock.Up)
+	upID         int64
+	dirs         map[string]string  // Iran: what Kharej says of its dir=auto paths
 	run          map[string]*touRun // by pairKey
 	count        map[any]engine.LinkCount
 	lastErr      string
@@ -274,8 +278,10 @@ type touMgr struct {
 
 type touRun struct {
 	sw       tou.Switch
-	links    int       // over UDP
-	idle     time.Time // no UDP link and not wanted since
+	sent     [2][2]uint64 // carrier packets sent, lost at the last look: Kharej, Iran
+	direct   bool         // the direction sw's TCP numbers are of
+	links    int          // over UDP
+	idle     time.Time    // no UDP link and not wanted since
 	probing  bool
 	probeAt  time.Time
 	probeErr string
@@ -325,7 +331,7 @@ func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv
 	m.st.Pairs = slices.DeleteFunc(m.st.Pairs, func(p engine.TouPair) bool { return checkTouPair(p) != nil })
 	m.publishLocked()
 	for _, p := range m.st.Pairs { // the last decision, until the carrier says otherwise
-		m.run[pairKey(p)] = &touRun{sw: tou.Switch{On: p.On, Why: p.Why, Since: time.Unix(p.At, 0)}}
+		m.run[pairKey(p)] = &touRun{sw: tou.Switch{Score: viaScore, Twice: viaTwice, On: p.On, Why: p.Why, Since: time.Unix(p.At, 0)}}
 	}
 	engine.LBViaOf = m.viaOf
 	if m.edge {
@@ -610,16 +616,31 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	w := edgeWishes(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(w) == 0 && len(m.st.Pairs) == 0 {
+	auto := false // Kharej weighs what this side's links lose too
+	if cfg.LB != nil && lbOn(cfg) {
+		for _, e := range cfg.LB.Iran {
+			auto = auto || e.Dir == engine.DirAuto || e.Via == "auto"
+		}
+	}
+	if len(w) == 0 && len(m.st.Pairs) == 0 && !auto {
 		return nil
 	}
 	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}}
+	if auto {
+		b.Up, b.UpID = engine.DirUpCounts()
+	}
 	if cfg.LB != nil {
 		b.Auto = cfg.LB.UDPAuto
 	}
 	for _, p := range m.st.Pairs {
 		if s := m.stat[pairKey(p)]; s != nil {
 			b.Loss[pairKey(p)] = s.TxLossPct
+			if s.SentN > 0 {
+				if b.Sent == nil {
+					b.Sent = map[string][2]uint64{}
+				}
+				b.Sent[pairKey(p)] = [2]uint64{s.SentN, s.SentBad}
+			}
 		}
 	}
 	return b
@@ -630,6 +651,10 @@ func (m *touMgr) edgeGot(b *engine.TouBlock) {
 	w := edgeWishes(cfg)
 	m.mu.Lock()
 	m.peerKnown, m.peerListen = true, b != nil && b.Listen
+	m.dirs = nil
+	if b != nil {
+		m.dirs = b.Dirs
+	}
 	var next []engine.TouPair
 	if b == nil {
 		if len(w) > 0 {
@@ -796,20 +821,24 @@ func (m *touMgr) exitBlock() *engine.TouBlock {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := lbOn(cfg) && cfg.LB.UDPListen != nil
-	if !l && len(m.st.Pairs) == 0 {
+	dirs := curDirect.Load().get().Infos()
+	if !l && len(m.st.Pairs) == 0 && len(dirs) == 0 {
 		return nil
 	}
-	return &engine.TouBlock{Listen: l, Pairs: slices.Clone(m.st.Pairs)} // save sorts ours in place
+	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: slices.Clone(m.st.Pairs)} // save sorts ours in place
 }
 
 func (m *touMgr) exitGot(b *engine.TouBlock) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.peerKnown = true
-	m.st.Want, m.st.Auto, m.peerLoss = nil, nil, nil
+	m.st.Want, m.st.Auto, m.peerLoss, m.peerSent = nil, nil, nil, nil
 	if b == nil {
 		return
 	}
+	curDirect.Load().get().PeerUp(b.Up, b.UpID)
+	m.peerUpLocked(b.Up, b.UpID)
+	m.peerSent = b.Sent
 	m.peerLoss = b.Loss
 	if b.Auto != nil {
 		if _, err := b.Auto.Norm(); err == nil {
@@ -903,14 +932,21 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	// links: how many run over UDP, and what plain TCP loses
 	links, plain, spares := map[string]int{}, map[string]int{}, 0
 	next := make(map[any]engine.LinkCount, len(counts))
-	tcp := map[string][2]uint64{}
+	tcp, moved := map[string][2]uint64{}, [2]uint64{} // moved: by the whole tunnel (engine/lb_dirauto.go)
+	hub := curDirect.Load().get()
 	for _, c := range counts {
 		next[c.Link] = c
+		if o, ok := m.count[c.Link]; ok && c.Down >= o.Down && c.Up >= o.Up {
+			moved[0], moved[1] = moved[0]+c.Down-o.Down, moved[1]+c.Up-o.Up
+		}
 		if c.UDP {
 			links[c.Path]++
 			continue
 		}
 		plain[c.Path]++
+		if d, known := hub.Current(pathCut(c.Key)); viaScore && known && d != c.Direct {
+			continue // left from the other direction, or a try of it
+		}
 		if o, ok := m.count[c.Link]; ok && c.Segs >= o.Segs && c.Resent >= o.Resent {
 			t := tcp[c.Path]
 			t[0], t[1] = t[0]+c.Segs-o.Segs, t[1]+c.Resent-o.Resent
@@ -924,7 +960,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		key := pairKey(p)
 		r := m.run[key]
 		if r == nil {
-			r = &touRun{}
+			r = &touRun{sw: newSwitch()}
 			m.run[key] = r
 		}
 		w, ok := want[key]
@@ -965,7 +1001,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			continue
 		}
 		used[p.KIn], used[p.IIn] = true, true
-		m.run[k] = &touRun{path: name[k]}
+		m.run[k] = &touRun{sw: newSwitch(), path: name[k]}
 		keep = append(keep, p)
 		m.logf("lb via: path %s: carrier on UDP %s, inner %s > %s", k, p.UDP, p.KIn, p.IIn)
 	}
@@ -975,6 +1011,19 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		p := &keep[i]
 		key := pairKey(*p)
 		r, s := m.run[key], m.stat[key]
+		if d, _ := hub.Current(p.K, p.I); viaScore && d != r.direct {
+			r.direct = d
+			r.sw.DropTCP()
+		}
+		if moved[0]+moved[1] > 0 {
+			r.sw.Moved(now, time.Duration(auto.WindowS)*time.Second, moved[0], moved[1])
+		}
+		if s != nil {
+			r.noteSent(now, auto, 0, [2]uint64{s.SentN, s.SentBad}, s.TxLossPct)
+			if l, ok := m.peerLoss[key]; ok {
+				r.noteSent(now, auto, 1, m.peerSent[key], l)
+			}
+		}
 		if t := tcp[r.path]; t[0] > 0 {
 			r.sw.TCP(now, 0, t[0], t[1])
 		}
@@ -1045,6 +1094,65 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	}
 }
 
+// viaScore: HS2_VIA_SCORE=0 compares the worse side of TCP and UDP as before.
+var viaScore = os.Getenv("HS2_VIA_SCORE") != "0"
+
+// viaTwice: HS2_VIA_DIAL2=0: one failed dial inside a live carrier sends an
+// auto path back to TCP for a minute, as before.
+var viaTwice = os.Getenv("HS2_VIA_DIAL2") != "0"
+
+func newSwitch() tou.Switch { return tou.Switch{Score: viaScore, Twice: viaTwice} }
+
+func pathCut(k string) (string, string) {
+	a, b, _ := strings.Cut(k, ">")
+	return a, b
+}
+
+// noteSent adds what a side's carrier sent since the last look. A carrier
+// service without the counts tells only its last 5 s: about what an idle one
+// sends counts then. No counts from a carrier that just came up are no counts
+// yet, not a loss of 0.
+func (r *touRun) noteSent(now time.Time, c tou.AutoConf, side int, cur [2]uint64, pct float64) {
+	const (
+		idlePkts = 4
+		countsIn = 20 * time.Second // the first ones come after about 5 s, Iran's with the next exchange
+	)
+	o := r.sent[side]
+	r.sent[side] = cur
+	switch {
+	case cur[0] == 0 && r.sw.UpFor(now) < countsIn:
+	case cur[0] == 0:
+		r.sw.UDPSent(now, c, side, 100*idlePkts, uint64(pct*idlePkts))
+	case o[0] > 0 && cur[0] > o[0] && cur[1] >= o[1]:
+		r.sw.UDPSent(now, c, side, cur[0]-o[0], cur[1]-o[1])
+	}
+}
+
+// peerUpLocked: Iran's plain links' upload counts for via=auto. Caller holds m.mu.
+func (m *touMgr) peerUpLocked(up map[string][4]uint64, id int64) {
+	if !viaScore {
+		return
+	}
+	now := time.Now()
+	if id != 0 && id == m.upID {
+		for _, p := range m.st.Pairs {
+			r, k := m.run[pairKey(p)], p.I+">"+p.K
+			c, o := up[k], m.up[k]
+			if r == nil || o == [4]uint64{} {
+				continue
+			}
+			i := 0
+			if r.direct {
+				i = 2
+			}
+			if c[i] > o[i] && c[i+1] >= o[i+1] {
+				r.sw.TCP(now, 1, c[i]-o[i], c[i+1]-o[i+1])
+			}
+		}
+	}
+	m.up, m.upID = up, id
+}
+
 // touParent: the old process that handed over to this one and still drains.
 var touParent = zduParentDraining
 
@@ -1107,6 +1215,9 @@ func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, pa
 		return
 	}
 	r.probing, r.probeErr = false, ""
+	if viaScore && r.direct {
+		return // it measured the reverse direction
+	}
 	if err != nil {
 		r.probeErr = err.Error()
 	}
@@ -1149,9 +1260,15 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 			m.logf("lb via: path %s: no warm TCP link (%v), none for %v", pairKey(x), err, touWarmRest)
 		}
 		_, port, _ := net.SplitHostPort(p.Addr)
+		start := time.Now()
 		c, err := tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: net.JoinHostPort(x.IIn, port), SNI: lbSNIFor(lbCur(m.fc), p.Remote), BindIP: x.KIn,
 			Key: m.key, Connect: 2 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
 		if err == nil {
+			m.mu.Lock()
+			if r := m.run[pairKey(x)]; r != nil {
+				r.sw.DialOK()
+			}
+			m.mu.Unlock()
 			return c, nil
 		}
 		now := time.Now()
@@ -1159,7 +1276,7 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 		m.logf("lb via: path %s: a link over UDP failed (%v, carrier silent: %v), dialing TCP", pairKey(x), err, silent)
 		m.mu.Lock()
 		if r := m.run[pairKey(x)]; r != nil {
-			r.sw.DialFailed(now, silent)
+			r.sw.DialFailedFrom(start, now, silent)
 		}
 		m.mu.Unlock()
 		return next(p, scout)
@@ -1178,6 +1295,7 @@ type touPairStatus struct {
 	State  string  `json:"state"` // no-service | connecting | up | down | mtu | clock
 	Clock  int64   `json:"clock_off_s,omitempty"`
 	Loss   float64 `json:"udp_loss_pct"`
+	Sides  string  `json:"sides,omitempty"` // Kharej, HS2_VIA_SCORE: both by side
 	RTT    float64 `json:"rtt_ms"`
 	TCP    string  `json:"tcp_loss_pct,omitempty"`
 	Why    string  `json:"why,omitempty"`
@@ -1202,6 +1320,24 @@ func touStatusNow() ([]touPairStatus, string) {
 			x.Listen = m.lnErr[p.IIn]
 		} else if r := m.run[key]; r != nil {
 			x.Links, x.Probe = r.links, r.probeErr
+			if viaScore && x.Via == "auto" {
+				a := tou.AutoConf{}
+				if m.st.Auto != nil {
+					a = *m.st.Auto
+				}
+				a, _ = a.Norm()
+				t, u := r.sw.Sides(time.Now(), a)
+				f := func(x float64) string {
+					if x < 0 {
+						return "?"
+					}
+					return fmt.Sprintf("%.1f", x)
+				}
+				x.Sides = fmt.Sprintf("TCP download %s upload %s, UDP download %s upload %s", f(t[0]), f(t[1]), f(u[0]), f(u[1]))
+				if r.sw.Spared > 0 {
+					x.Sides += fmt.Sprintf(", failed dials %d", r.sw.Spared)
+				}
+			}
 		}
 		if s := m.stat[key]; s != nil {
 			x.State, x.RTT, x.Loss = s.State, s.RTTMs, max(s.TxLossPct, m.peerLoss[key])
@@ -1277,7 +1413,12 @@ func whyText(s string) string {
 	if deepLang != "fa" {
 		return s
 	}
-	return strings.NewReplacer("UDP does not get through", "UDP عبور نمی‌کند", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
+	return strings.NewReplacer("the Iran side does not tell its loss: by cuts only", "سوی ایران افت خود را نمی‌گوید: فقط با بریده‌شدن",
+		"cannot be dialed", "شماره‌گیری نمی‌شود", "too little traffic to tell", "ترافیک برای داوری کم است", "a try runs", "آزمودن در جریان است",
+		"next try after ", "آزمودن بعدی دست‌کم پس از ", " min at the earliest", " دقیقه", " min ago", " دقیقه پیش", "not clearly better", "برتری روشن ندارد",
+		"not known", "نامعلوم", "stays ", "می‌ماند ", "trying ", "آزمودن ", " with 2 links", " با ۲ لینک", "changes ", "تعویض ", "tries ", "آزمودن ",
+		"the path is cut", "مسیر بریده است", "failed dials", "شماره‌گیری ناکام", "kept over the restart", "از پردازهٔ پیشین", "a dial failed", "شماره‌گیری ناکام", "download", "دانلود", "upload", "آپلود", " loses ", " افت ",
+		"auto:", "خودکار:", "reverse", "ریورس", "direct", "دایرکت", "UDP does not get through", "UDP عبور نمی‌کند", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
 		"TCP healthy for", "TCP سالم به مدت", "loss", "افت").Replace(s)
 }
 
@@ -1299,10 +1440,17 @@ func touLines(s lbStatus) []string {
 		if p.At > 0 && p.Why != "" {
 			l += fmt.Sprintf(tr(" since %s (%s)", " از %s (%s)"), time.Unix(p.At, 0).Format("01-02 15:04:05"), whyText(p.Why))
 		}
+		if p.Sides != "" {
+			l += " · " + whyText(p.Sides)
+		}
 		if p.Listen != "" {
 			l += " · " + p.Listen
 		}
 		out = append(out, l)
+	}
+	ks := slices.Sorted(maps.Keys(s.Dirs))
+	for _, k := range ks {
+		out = append(out, tr("direction ", "جهت ")+strings.ReplaceAll(k, ">", " > ")+": "+whyText(s.Dirs[k]))
 	}
 	if s.TouNote != "" {
 		out = append(out, "UDP: "+s.TouNote)

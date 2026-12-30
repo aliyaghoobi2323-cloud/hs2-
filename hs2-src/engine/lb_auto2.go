@@ -913,6 +913,9 @@ func (st *lbSteerState) note(ml *managedLink, o *linkObs) {
 		if o.ts.retrans >= s.retrans && o.ts.segsOut != 0 && s.segsOut != 0 {
 			st.upRt[path] += o.ts.retrans - s.retrans
 			st.upSegs[path] += uint64(o.ts.segsOut - s.segsOut)
+			if !ml.mtr.udp {
+				dirUp.add(ml.mtr.path, ml.mtr.direct, uint64(o.ts.segsOut-s.segsOut), o.ts.retrans-s.retrans) // lb_dirauto.go
+			}
 		}
 		s.retrans, s.segsOut = o.ts.retrans, o.ts.segsOut
 	}

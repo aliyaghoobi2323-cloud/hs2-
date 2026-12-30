@@ -39,6 +39,14 @@ type directRig struct {
 }
 
 func newDirectRig(t *testing.T, network, bind string, auto bool) *directRig {
+	return newDirectRigFrom(t, network, bind, auto, nil)
+}
+
+func newDirectRigKept(t *testing.T, kept map[string]bool) *directRig {
+	return newDirectRigFrom(t, "tcp4", "127.0.0.1", true, kept)
+}
+
+func newDirectRigFrom(t *testing.T, network, bind string, auto bool, kept map[string]bool) *directRig {
 	t.Helper()
 	key := make([]byte, 32)
 	ln, err := net.Listen(network, net.JoinHostPort(bind, "0"))
@@ -48,6 +56,7 @@ func newDirectRig(t *testing.T, network, bind string, auto bool) *directRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	r := &directRig{hub: NewDirectHub(t.Logf), served: make(chan *tlscarrier.Carrier, 64), addr: ln.Addr().String()}
+	r.hub.Restore(kept)
 	go r.hub.Serve(ctx, ln, directTestServer(t, key))
 	r.tg = []DirectTarget{{Local: bind, Addr: r.addr, Host: "k.example.com", Auto: auto}}
 	k := &DirectKeeper{Log: func(string, ...any) {},
@@ -134,7 +143,9 @@ func TestL689TargetRemoved(t *testing.T) {
 	dirWait(t, "reverse again", 8*time.Second, func() bool { return !r.hub.Use("127.0.0.1", "127.0.0.1", false) })
 }
 
-func TestL689AutoSwitch(t *testing.T) {
+func TestL689AutoSwitch(t *testing.T) { // the rule by cuts alone (HS2_DIR_SCORE=0)
+	dirScore = false
+	defer func() { dirScore = true }()
 	now := time.Unix(1000, 0)
 	h := NewDirectHub(t.Logf)
 	h.now = func() time.Time { return now }
