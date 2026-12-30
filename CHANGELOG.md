@@ -32,6 +32,7 @@ Source = branch p30-tou (code `834bbe9d`), since rel69r-rc15p29 `23a4c8ce`. No w
 - installer: PROTO column in the live view; key `e` = direction and protocol of each address on one screen; the classic screen's Apply no
   longer drops direction, carrier, Reality and the UDP port of the load-balancing section; when most addresses lose packets at once the
   live view names the shared route instead of advising to replace the addresses.
+- installer (after the tag): the menu is English unless `lang=fa` is set; the text of the automatic direction says what it does.
 
 ## rel69r-rc15p29 — GitHub release 2026-12-29: rel69r-rc15p28 + direction per load-balancing address (l689)
 

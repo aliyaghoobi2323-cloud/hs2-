@@ -2189,8 +2189,8 @@ screens (sections below), and 4 Security & camouflage too (M5). Screens that cha
 admin lock (`hs2 config lock`) while they are open; another admin's lock is
 shown with its owner and can be broken only after a question.
 
-**Menu settings** (`/etc/hs2/menu.conf`, `key=value`): `lang=fa|en` (Persian
-needs a UTF-8 locale; otherwise English is used), `mode=simple|advanced`
+**Menu settings** (`/etc/hs2/menu.conf`, `key=value`): `lang=en|fa` (English
+is the default; Persian needs a UTF-8 locale; otherwise English is used), `mode=simple|advanced`
 (advanced shows a description under the items and the build stamp; later
 milestones hide expert options in simple mode), `color=on|off`,
 `default_menu=classic|new`, and the optional history sampler below.

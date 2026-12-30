@@ -4027,7 +4027,7 @@ doctor_lang(){
   if [ -z "${HS2_DOCTOR_LANG:-}" ]; then
     case "${HS2_LANG:-}" in
       fa|en) HS2_DOCTOR_LANG="$HS2_LANG" ;;
-      *) local a; read -rp "  Report language — 1) English  2) فارسی [1]: " a </dev/tty || a=1
+      *) local a; read -rp "  Report language — 1) English  2) Persian [1]: " a </dev/tty || a=1
          case "$a" in 2|fa|FA) HS2_DOCTOR_LANG=fa ;; *) HS2_DOCTOR_LANG=en ;; esac ;;
     esac
   fi
@@ -5387,8 +5387,8 @@ lb_set(){ # unit cfg
     c=$((10#$c)); [ "$c" -ge 1 ] && [ "$c" -le ${#rows[@]} ] || continue
     IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
     say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
-    say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
-    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (the better one is chosen by itself)" "خودکار (بهتر را خودش انتخاب می‌کند)")"
+    say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets and UDP does not)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
+    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (reverse first; changes when the path is cut or a dial fails)" "خودکار (اول ریورس؛ با بریده‌شدن مسیر یا شکست اتصال عوض می‌شود)")"
     read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
     ex=()
     case "$k" in
@@ -6450,7 +6450,7 @@ mc_set(){ # key value — atomic rewrite, other keys kept
 }
 nm_utf8(){ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) return 0 ;; esac; return 1; }
 nm_load(){
-  NM_LANG=$(mc_get lang); case "$NM_LANG" in fa|en) ;; *) NM_LANG=fa ;; esac
+  NM_LANG=$(mc_get lang); case "$NM_LANG" in fa|en) ;; *) NM_LANG=en ;; esac
   nm_utf8 || NM_LANG=en                       # Persian needs a UTF-8 terminal
   NM_MODE=$(mc_get mode); case "$NM_MODE" in simple|advanced) ;; *) NM_MODE=simple ;; esac
   NM_COLOR=$(mc_get color); case "$NM_COLOR" in on|off) ;; *) NM_COLOR=on ;; esac
