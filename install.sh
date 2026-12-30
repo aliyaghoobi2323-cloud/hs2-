@@ -519,7 +519,7 @@ norm_unit(){ # name
   n=${n#hs2-}
   # stats, lb-park, coreguard, alert-*: hs2's own helper units (hs2-stats.service
   # etc.) — a tunnel with that name was overwritten when the helper was enabled.
-  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|alert-*) return 1 ;; esac
+  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|alert-*) return 1 ;; esac
   [ ${#n} -le 20 ] || return 1
   echo "hs2-$n"
 }
@@ -2625,6 +2625,16 @@ remove_tunnel(){ # unit
     fi
     rm -rf "${UNIT_DIR:?}/$u.service.d"
   fi
+  # Its TCP-over-UDP carrier (hs2 lb via / udp-listen): the service, and its
+  # files, which hold the tunnel's key.
+  if [ -n "$cfg" ]; then
+    local tn="${cfg##*/}"; tn=${tn%.json}
+    if [ -n "$tn" ] && [ -e "$UNIT_DIR/hs2-tou@.service" ]; then
+      systemctl disable --now "hs2-tou@$tn.service" >/dev/null 2>&1 || true
+    fi
+    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.state.json"
+    rmdir "$CFG_DIR/tou" 2>/dev/null || true
+  fi
   # Its alert timer (hs2-alert-UNIT.timer): left behind, it went on firing every
   # 60 s against a tunnel that no longer exists.
   if [ -n "$u" ] && { [ -e "$UNIT_DIR/hs2-alert-$u.timer" ] || [ -e "$UNIT_DIR/hs2-alert-$u.service" ]; }; then
@@ -2678,6 +2688,7 @@ uninstall(){
       rm -f "$UNIT_DIR/$h.timer" "$UNIT_DIR/$h.service"
     fi
   done
+  rm -f "$UNIT_DIR/hs2-tou@.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -f /etc/sysctl.d/99-hs2.conf /etc/modules-load.d/hs2.conf
   # What the daemons left in /run/hs2: warm-start records and status files of
@@ -2809,6 +2820,7 @@ tm_units(){
     # that really runs a tunnel (a tunnel made before the names were reserved)
     # is still listed.
     case "${f##*/}" in
+      hs2-tou@*.service) continue ;;   # the TCP-over-UDP carrier's template
       hs2-stats.service|hs2-lb-park.service|hs2-coreguard.service|hs2-alert-*.service)
         grep -q ' run -c ' "$f" 2>/dev/null || continue ;;
     esac
@@ -6485,6 +6497,7 @@ nm_tunnel_actions(){ # unit
 # change: semantic diff + safe apply (auto-rollback) under the admin lock. A
 # binary without `hs2 lb` falls back to the classic LB screen.
 nm_has_dir(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbdir( |$)"; }   # l689
+nm_has_via(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbvia( |$)"; }   # TCP over UDP
 nm_has_lb(){ [ -x "$BIN" ] && "$BIN" lb --supported >/dev/null 2>&1; }
 nm_lbx(){ "$BIN" lb "$@" --lang "$NM_LANG" </dev/tty || true; }   # never trips set -e
 nm_lb_classic(){
@@ -6511,6 +6524,10 @@ nm_lb(){
     if nm_has_dir; then
       say "   d) $(nm_t "Direction of an IP: reverse / direct / auto (Iran server)" "جهت مسیر یک IP: ریورس / دایرکت / خودکار (سرور ایران)")"
       say "   a) $(nm_t "Accept direct paths: domain certificate (Kharej server)" "پذیرش مسیر دایرکت: گواهی دامنه (سرور خارج)")"
+    fi
+    if nm_has_via; then
+      say "   u) $(nm_t "Carrier of an IP: TCP / UDP / auto (Iran server)" "حامل یک IP: TCP / UDP / خودکار (سرور ایران)")"
+      say "   o) $(nm_t "Open the UDP port for these carriers (Kharej server)" "باز کردن پورت UDP برای این حامل‌ها (سرور خارج)")   s) $(nm_t "Carrier status" "وضعیت حامل‌ها")"
     fi
     if [ "$NM_MODE" = advanced ]; then
       say "   9) $(nm_t "Weights editor (ip=w,…; sum 100)" "ویرایش وزن‌ها (ip=w,…؛ جمع ۱۰۰)")   m) $(nm_t "Mode fixed / auto" "حالت ثابت / خودکار")"
@@ -6557,6 +6574,20 @@ nm_lb(){
          if [ "$w" = off ]; then nm_lock && { nm_lbx direct-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
          nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
          nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;
+      u|U) nm_has_via || continue
+         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; UDP while TCP loses packets, then back." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP افت بالا دارد UDP، بعد برگشت به TCP.")"
+         nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
+         nm_ask w "$(nm_t "Carrier (tcp/udp/auto): " "حامل (tcp/udp/auto): ")"
+         case "$w" in tcp|udp|auto) ;; *) continue ;; esac
+         nm_lock && { nm_lbx via -u "$NM_U" --ip "$ip" "$w"; nm_unlock; nm_pause; } ;;
+      o|O) nm_has_via || continue
+         nm_ask w "$(nm_t "UDP port (or off): " "پورت UDP (یا off برای خاموش): ")"; [ -n "$w" ] || continue
+         if [ "$w" = off ]; then nm_lock && { nm_lbx udp-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
+         case "$w" in *[!0-9]*) warn "$(nm_t "Not a port number." "شمارهٔ پورت نیست.")"; continue ;; esac
+         nm_ask h "$(nm_t "A separate IPv4 of this server for UDP (Enter = each path's own IP): " "یک IPv4 جدا از همین سرور برای UDP (Enter = همان IP هر مسیر): ")"
+         ex=(); [ -n "$h" ] && ex+=(--ip "$h")
+         nm_lock && { nm_lbx udp-listen -u "$NM_U" --port "$w" ${ex[@]+"${ex[@]}"}; nm_unlock; nm_pause; } ;;
+      s|S) nm_has_via || continue; nm_lbx status -u "$NM_U"; nm_pause ;;
       9) [ "$NM_MODE" = advanced ] || continue
          nm_ask w "$(nm_t "Weights (ip=w,ip=w; sum 100): " "وزن‌ها (ip=w,ip=w؛ جمع ۱۰۰): ")"
          [ -n "$w" ] && nm_lock && { nm_lbx weights -u "$NM_U" "$w"; nm_unlock; nm_pause; } ;;
