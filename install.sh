@@ -4302,13 +4302,18 @@ lb_write(){
 import json, os, sys
 src, out, en, mode = sys.argv[1:5]
 m = json.load(open(src))
-m.pop("lb", None)
-lb = {"enabled": en == "true", "mode": mode, "iran": [], "kharej": []}
+# What this screen does not show (direction, TCP/UDP, Reality of an address, the
+# UDP port, …) stays as it is.
+old = m.pop("lb", None) or {}
+lb = {k: v for k, v in old.items() if k not in ("enabled", "mode", "iran", "kharej")}
+lb.update({"enabled": en == "true", "mode": mode, "iran": [], "kharej": []})
+keep = {(s, e.get("ip")): {k: v for k, v in e.items() if k not in ("ip", "weight", "sni", "cert_file", "key_file")}
+        for s in ("iran", "kharej") for e in old.get(s) or []}
 for line in os.environ.get("LB_ROWS_TXT", "").splitlines():
     if not line:
         continue
     side, ip, w, sni, cf, kf = (line.split("|") + [""] * 6)[:6]
-    e = {"ip": ip, "weight": int(w or 0)}
+    e = {"ip": ip, "weight": int(w or 0), **keep.get((side, ip), {})}
     if sni: e["sni"] = sni
     if cf: e["cert_file"] = cf
     if kf: e["key_file"] = kf
@@ -5307,10 +5312,103 @@ else:
 keys = [("p", "paths", "paths"), ("m", "matrix", "matrix"), ("k", "kharej", "Kharej IPs"), ("h", "help", "help")]
 foot = "  ".join(("%s[%s] %s%s" % (B, k, n, Z + D)) if v == view else "[%s] %s" % (k, n) for k, v, n in keys)
 print()
-print("  " + D + foot + "  [Enter] back · every 3 s" + Z)
+print("  " + D + foot + "  " + Z + B + "[e] change direction / TCP-UDP" + Z + D + "  [Enter] back · every 3 s" + Z)
 PY
 }
 
+# ---- direction and protocol of each address, on one screen (key e in the live
+# view and in both load-balancing screens). Both are set on the Iran server.
+# lb_set_rows CFG STATUS: "ip|dir set|dir now|proto set|proto now|links" per
+# Iran address of this config.
+lb_set_rows(){
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
+import json, sys
+c = json.load(open(sys.argv[1]))
+try: paths = json.load(open(sys.argv[2])).get("lb_paths") or []
+except Exception: paths = []
+for x in (c.get("lb") or {}).get("iran") or []:
+    ip = x.get("ip", "")
+    ps = [p for p in paths if p.get("local") == ip or (ip == "auto6" and ":" in p.get("local", ""))]
+    n = sum(p.get("links", 0) for p in ps)
+    d = sum(p.get("direct_links", 0) for p in ps); u = sum(p.get("udp_links", 0) for p in ps)
+    part = lambda k, a, b: "-" if not n else b if not k else a if k == n else "%s %d/%d" % (a, k, n)
+    print("|".join([ip, x.get("dir") or "reverse", part(d, "direct", "reverse"),
+                    x.get("via") or "tcp", part(u, "UDP", "TCP"), str(n)]))
+PY
+}
+# lb_set_run UNIT ARGS…: one `hs2 lb` change, then the trial's confirmation.
+lb_set_run(){
+  local u="$1" out rc=0 a i; shift
+  info "$(nm_t "Applying…" "در حال اعمال…")"
+  out=$("$BIN" lb "$1" -u "$u" "${@:2}" --yes --confirm-within 3m --lang "$NM_LANG" 2>&1 </dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" | { grep -vE '^20[0-9]{2}/|^WARN:|hs2://' || true; } | tail -6 | sed 's/^/  /' >&2
+    warn "$(nm_t "Not changed." "تغییری اعمال نشد.")"; pause; return 0
+  fi
+  if printf '%s\n' "$out" | grep -qE 'no change|nothing to change|تغییری نیست'; then ok "$(nm_t "Already set so." "از قبل همین است.")"; pause; return 0; fi
+  ok "$(nm_t "Applied. Connections stay up; new links use it." "اعمال شد. اتصال‌های برقرار می‌مانند و لینک‌های تازه از آن استفاده می‌کنند.")"
+  read -rp "  $(nm_t "Keep it? (n = it goes back by itself within 3 minutes) [Y/n]: " "نگه داشته شود؟ (n = تا ۳ دقیقه خودش برمی‌گردد) [Y/n]: ")" a </dev/tty || a=n
+  case "$a" in [nN]*) warn "$(nm_t "Not confirmed: the old setting comes back within 3 minutes." "تأیید نشد: تا ۳ دقیقه تنظیم قبلی برمی‌گردد.")"; pause; return 0 ;; esac
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if "$BIN" apply --confirm -u "$u" --lang "$NM_LANG" >/dev/null 2>&1 </dev/null; then ok "$(nm_t "Saved." "ذخیره شد.")"; sleep 1; return 0; fi
+    sleep 3
+  done
+  warn "$(nm_t "Could not confirm it; unless you do, the old setting comes back: hs2 apply --confirm -u $u" "تأیید نشد؛ اگر این را نزنید تنظیم قبلی برمی‌گردد: hs2 apply --confirm -u $u")"
+  pause
+}
+lb_set(){ # unit cfg
+  local u="$1" cfg="$2" rows=() r i c k ip ds dn vs vn ln h ex
+  if ! nm_has_dir && ! nm_has_via; then warn "$(nm_t "This hs2 is too old for it." "این نسخهٔ hs2 این تنظیم را ندارد.")"; pause; return 0; fi
+  if [ "${LB_DIRTY:-0}" = 1 ]; then warn "$(nm_t "Apply (8) or drop your other changes first." "اول تغییرهای دیگر را اعمال (8) یا رها کنید.")"; pause; return 0; fi
+  if [ "$(lb_own_side "$cfg")" != iran ]; then
+    echo >&2; hr; say " ${C_B}$(nm_t "Direction and protocol" "جهت و پروتکل") — $u${C_0}"; hr
+    say "  $(nm_t "They are set on the Iran server, on this same screen (key e)." "این‌ها روی سرور ایران و در همین صفحه (کلید e) تنظیم می‌شوند.")"
+    say "  $(nm_t "This server only opens the UDP port:" "این سرور فقط پورت UDP را باز می‌کند:") $(python3 -c 'import json,sys; print(((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("port") or "off")' "$cfg" 2>/dev/null || echo "?")"
+    pause; return 0
+  fi
+  while :; do
+    mapfile -t rows < <(lb_set_rows "$cfg" "$(status_path "$cfg")")
+    if [ ${#rows[@]} -eq 0 ]; then warn "$(nm_t "No Iran address is listed in this tunnel's load balancing." "در لود بالانس این تانل آی‌پی ایرانی ثبت نشده است.")"; pause; return 0; fi
+    printf '\033[2J\033[H' >&2
+    hr; say " ${C_B}$(nm_t "Direction and protocol of each address" "جهت و پروتکل هر آی‌پی") — $u${C_0}"; hr
+    say "${C_B}$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' '#' 'IRAN IP' 'DIR' '(now)' 'PROTO' '(now)' 'LINKS')${C_0}"
+    i=0
+    for r in "${rows[@]}"; do
+      i=$((i + 1)); IFS='|' read -r ip ds dn vs vn ln <<<"$r"
+      say "$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' "$i)" "$ip" "$ds" "$dn" "$vs" "$vn" "$ln")"
+    done
+    say ""
+    read -rp "  $(nm_t "Number of the address to change (Enter = back): " "شمارهٔ آی‌پی برای تغییر (Enter = بازگشت): ")" c </dev/tty || return 0
+    case "$c" in '') return 0 ;; *[!0-9]*) continue ;; esac
+    c=$((10#$c)); [ "$c" -ge 1 ] && [ "$c" -le ${#rows[@]} ] || continue
+    IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
+    say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
+    say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
+    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (the better one is chosen by itself)" "خودکار (بهتر را خودش انتخاب می‌کند)")"
+    read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
+    ex=()
+    case "$k" in
+      1|2|3)
+        nm_has_via || { warn "$(nm_t "This hs2 has no UDP." "این نسخه UDP ندارد.")"; pause; continue; }
+        nm_run_via "$u" || continue
+        case "$k" in 1) k=tcp ;; 2) k=udp ;; *) k=auto ;; esac
+        ex=(via --ip "$ip" "$k") ;;
+      4|5|6)
+        nm_has_dir || { warn "$(nm_t "This hs2 has no direction setting." "این نسخه تنظیم جهت ندارد.")"; pause; continue; }
+        case "$k" in 4) k=reverse ;; 5) k=direct ;; *) k=auto ;; esac
+        ex=(dir --ip "$ip")
+        if [ "$k" != reverse ]; then
+          read -rp "  $(nm_t "Domain(s) of the Kharej server, comma separated (Enter = the one already set): " "دامنه(های) سرور خارج با ویرگول انگلیسی (Enter = همان قبلی): ")" h </dev/tty || continue
+          [ -n "$h" ] && ex+=(--host "$h")
+        fi
+        ex+=("$k") ;;
+      *) continue ;;
+    esac
+    nm_lock || continue
+    lb_set_run "$u" "${ex[@]}" || true
+    nm_unlock
+  done
+}
 # lb_live UNIT CFG: the live view, refreshed every 3 s. One key switches the
 # detail (p paths, m matrix, k Kharej IPs, h help; the same key again goes
 # back to the main table); Enter (or q, or EOF) returns to the menu. The view
@@ -5389,6 +5487,7 @@ lb_live(){
     [ "$rc" -eq 0 ] || return 0
     case "$k" in
       p|P) v=paths ;; m|M) v=matrix ;; k|K) v=kharej ;; h|H|'?') v=help ;;
+      e|E) lb_set "$1" "$cfg"; shown=""; continue ;;   # direction and protocol
       q|Q) return 0 ;;
       '') return 0 ;;
       *) continue ;;
@@ -5641,9 +5740,11 @@ tm_lb(){ # unit cfg
     say "  7) Get a certificate for an address (Let's Encrypt, its own subdomain)"
     say "  8) Check & apply (backup, reload this tunnel — restart only for an older hs2 or on/off — rollback on failure)"
     say "  9) Live view (health, share, traffic, loss, RTT, MTU, cuts per IP — every 3 s; also: hs2-menu lb)"
+    say "  ${C_B}e) Direction and protocol of each address: reverse / direct / auto · TCP / UDP / auto${C_0}"
     say "  0) Back"
     read -rp "Choose: " c </dev/tty || return 0
     case "$c" in
+      e|E) lb_set "$u" "$cfg"; [ "$LB_DIRTY" = 1 ] || lb_load "$cfg" || return 0 ;;
       1) if [ "$LB_EN" = true ]; then LB_EN=false; else LB_EN=true; fi; LB_DIRTY=1 ;;
       2) if [ "$LB_MODE" = auto ]; then LB_MODE=fixed; else LB_MODE=auto; fi; LB_DIRTY=1 ;;
       3) lb_add "$cfg" ;;
@@ -5659,7 +5760,7 @@ tm_lb(){ # unit cfg
            else lb_get_cert "$u" "$cfg" "$i"; fi
          fi ;;
       8) lb_apply "$u" "$cfg" || true; pause ;;
-      9) lb_live "$u" "$cfg" ;;
+      9) lb_live "$u" "$cfg"; [ "$LB_DIRTY" = 1 ] || lb_load "$cfg" || return 0 ;;
       0|b|B|"")
          if [ "$LB_DIRTY" = 1 ]; then
            read -rp "  Leave without applying your changes? [y/N]: " a </dev/tty || a=y
@@ -6555,11 +6656,10 @@ nm_lb(){
     say "   6) $(nm_t "Split weights equally" "تقسیم مساوی وزن‌ها")"
     say "   7) $(nm_t "Park an IP for N hours (weight 0, restored by itself)" "پارک یک IP برای N ساعت (وزن ۰، خودکار برمی‌گردد)")   8) $(nm_t "Unpark" "خروج از پارک")"
     if nm_has_dir; then
-      say "   d) $(nm_t "Direction of an IP: reverse / direct / auto (Iran server)" "جهت مسیر یک IP: ریورس / دایرکت / خودکار (سرور ایران)")"
+      say "   ${C_B}e) $(nm_t "Direction and protocol of each IP: reverse / direct / auto · TCP / UDP / auto" "جهت و پروتکل هر IP: ریورس / دایرکت / خودکار · TCP / UDP / خودکار")${C_0}"
       say "   a) $(nm_t "Accept direct paths: domain certificate (Kharej server)" "پذیرش مسیر دایرکت: گواهی دامنه (سرور خارج)")"
     fi
     if nm_has_via; then
-      say "   u) $(nm_t "Carrier of an IP: TCP / UDP / auto (Iran server)" "حامل یک IP: TCP / UDP / خودکار (سرور ایران)")"
       say "   o) $(nm_t "Open the UDP port for these carriers (Kharej server)" "باز کردن پورت UDP برای این حامل‌ها (سرور خارج)")   s) $(nm_t "Carrier status" "وضعیت حامل‌ها")"
     fi
     if [ "$NM_MODE" = advanced ]; then
@@ -6572,6 +6672,7 @@ nm_lb(){
       0|"") return 0 ;;
       1) ;;
       l|L) lb_live "$NM_U" "$NM_CFG" ;;
+      e|E) lb_set "$NM_U" "$NM_CFG" ;;
       2) nm_lbx history -u "$NM_U"; nm_pause ;;
       3) nm_lbx suggest -u "$NM_U"; nm_pause ;;
       4) nm_ask ip "$(nm_t "Local IP to add (or auto6 = this server's current IPv6, follows a new one after a reboot): " "IP محلی برای افزودن (یا auto6 = IPv6 فعلی این سرور؛ بعد از ریبوت خودش IP تازه را می‌گیرد): ")"
