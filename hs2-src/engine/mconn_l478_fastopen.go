@@ -65,7 +65,7 @@ func l478Silent(s *msub, nowc int64) bool {
 		return false
 	}
 	th := max(l478SilMin, 3*s.subSrtt)
-	rd, wr, ps := mtr.marks()
+	rd, wr, ps := s.p32Marks(mtr)
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= th && time.Duration(nowc-ps) >= th
 }
 

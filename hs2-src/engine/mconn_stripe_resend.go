@@ -186,6 +186,9 @@ func (m *mConn) dropSentRawLocked(s *msub, k int) {
 
 // resendTargetLocked: the live sub that takes a dead sub's chunks.
 func (m *mConn) resendTargetLocked() *msub {
+	if b := m.p31TgtLocked(); b != nil { // HS2_P31_ACKDEAD
+		return b
+	}
 	if b := m.ackStallTargetLocked(time.Now()); b != nil { // HS2_MCONN_STRIPE_KEEPSTALL
 		return b
 	}

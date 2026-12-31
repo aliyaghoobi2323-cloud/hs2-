@@ -63,6 +63,11 @@ func (b *LB) fillMin() int {
 		b.mu.Unlock()
 		return 0
 	}
+	b.mu.Unlock()
+	if n, done := b.fillMinPath(); done { // lb_minpath.go
+		return n
+	}
+	b.mu.Lock()
 	n := b.minDeficitLocked(b.now())
 	if n == 0 && b.silentProbeDueLocked(b.now()) {
 		n = 1 // HS2_LB_SILENT: a cooled path's probe rides on a spare dial (lb_silent.go)
@@ -218,7 +223,7 @@ func (m *LinkManager) arrivalWantedLocked(ml *managedLink) bool {
 	for _, x := range m.links {
 		if x.serving() {
 			ms = append(ms, x)
-			if mlPath(x) == path {
+			if mlPath(x) == path && (!leftCarrier(x) || leftCarrier(ml)) {
 				np++
 			}
 		}
@@ -274,17 +279,23 @@ func reportShares(rep LBReport) []LBAdvertIP {
 // retiring them left the main tunnel's cut paths at 0 links, never measured
 // again. The pool then stays a link or two over its target.
 func keepPathMin(serving []*managedLink, drop []bool) {
-	left := map[string]int{}
+	left, own := map[string]int{}, map[string]int{} // own: on the carrier in use (lb_minpath.go)
+	keep := func(ml *managedLink) {
+		left[mlPath(ml)]++
+		if !leftCarrier(ml) {
+			own[mlPath(ml)]++
+		}
+	}
 	for i, ml := range serving {
 		if !drop[i] {
-			left[mlPath(ml)]++
+			keep(ml)
 		}
 	}
 	for i, ml := range serving {
 		p := mlPath(ml)
-		if drop[i] && p != "" && left[p] < lb2Keep {
+		if drop[i] && p != "" && (left[p] < lb2Keep || own[p] < lb2Keep && !leftCarrier(ml)) {
 			drop[i] = false
-			left[p]++
+			keep(ml)
 		}
 	}
 }

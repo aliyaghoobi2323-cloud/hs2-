@@ -110,6 +110,7 @@ type directPath struct {
 	direct bool // auto: the direction in use
 	since  time.Time
 	a      *dirAuto // auto: its numbers (lb_dirauto.go)
+	udp    bool     // its links run inside a UDP carrier (SetUDP)
 }
 
 // DirectHub is the exit's store of parked connections.
@@ -301,6 +302,9 @@ func (h *DirectHub) use(local, remote string, cut, dial bool) bool {
 	}
 	if p.want == DirDirect {
 		return true
+	}
+	if p.udp { // nothing to compare: lb_dirauto.go
+		return p.direct
 	}
 	if yes, wait := h.scoredLocked(p, now); yes {
 		h.stepLocked(k, p, cut, now)

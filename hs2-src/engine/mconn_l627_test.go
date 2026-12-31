@@ -197,6 +197,7 @@ func TestL627FirstOpenMoves(t *testing.T) {
 		lm, add := l576Pool(dark, live)
 		l576Silence(dark.mtr, 50*time.Millisecond)
 		l576Hear(t, live.mtr)
+		live.mtr.l627Ack.Store(ctrlNow() + int64(time.Minute))
 		ctx, cancel := context.WithCancel(context.Background())
 		e := &mconnEdge{ctx: ctx, lm: lm, port: 443, id: 11}
 		ch := l576Go(e, nil)
@@ -414,5 +415,62 @@ func TestL627LateSubAcked(t *testing.T) {
 		if got.Load() != 1 {
 			t.Fatalf("مقصد %d درخواست دید", got.Load())
 		}
+	}
+}
+
+// قطع تنها ایران->خارج: لینک دیگر می‌شنود ولی تأییدی نمی‌گیرد. با HS2_L627_ACKDST گشایش نخست به آن نمی‌رود، و
+// با نخستین تأیید تازه می‌رود؛ بی کلید همان دم می‌رود.
+func TestL627AckDst(t *testing.T) {
+	setL576(t, false)
+	setLite(t, true)
+	of, oa := l627First.Load(), l627AckDst.Load()
+	t.Cleanup(func() { l627First.Store(of); l627AckDst.Store(oa) })
+	l627First.Store(true)
+	for _, on := range []bool{false, true} {
+		setL590(t, true, 0)
+		l627AckDst.Store(on)
+		dark, live := newL576Link("b"), newL576Link("c")
+		dark.mtr.rttMicros.Store(60_000)
+		dark.gate, dark.syn = make(chan struct{}), true
+		lm, add := l576Pool(dark, live)
+		l576Silence(dark.mtr, 50*time.Millisecond)
+		l576Hear(t, live.mtr)
+		live.mtr.l627Ack.Store(dark.mtr.lastRd.Load() - 1) // واپسین تأیید پیش از خاموشی مبدأ
+		skip0 := l627Stat.ackSkip.Load()
+		ctx, cancel := context.WithCancel(context.Background())
+		e := &mconnEdge{ctx: ctx, lm: lm, port: 443, id: 11}
+		ch := l576Go(e, nil)
+		mWaitFor(t, "باز کردن روی لینک خاموش", time.Second, func() bool { return dark.opens.Load() == 1 })
+		add()
+		var r l576Res
+		select {
+		case r = <-ch:
+			if on {
+				t.Fatal("به لینکی بی تأیید تازه رفت")
+			}
+		case <-time.After(1200 * time.Millisecond):
+			if !on {
+				t.Fatal("بی کلید معلق ماند")
+			}
+			if l627Stat.ackSkip.Load() == skip0 || live.opens.Load() != 0 {
+				t.Fatalf("ackdst %d گشایش %d", l627Stat.ackSkip.Load()-skip0, live.opens.Load())
+			}
+			live.mtr.l627Ack.Store(ctrlNow() + int64(time.Minute))
+			select {
+			case r = <-ch:
+			case <-time.After(1500 * time.Millisecond):
+				t.Fatal("پس از تأیید تازه جابه‌جا نشد")
+			}
+		}
+		if r.err != nil || r.key != Link(live) {
+			t.Fatalf("لینک %v خطا %v", r.key, r.err)
+		}
+		r.s.Close()
+		close(dark.gate)
+		mWaitFor(t, "پایان رهاشده", 2*time.Second, func() bool { return dark.eofs.Load() == 1 })
+		if dark.headers.Load() != 0 {
+			t.Fatal("سرآیند روی لینک خاموش رفت")
+		}
+		cancel()
 	}
 }

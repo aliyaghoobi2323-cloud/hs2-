@@ -54,6 +54,7 @@ var l627Stat struct {
 	live                      atomic.Int64  // رونوشت اتصال‌های باز
 	acked, waited, unmarked   atomic.Uint64 // با سند ACK دوباره فرستاده نشد؛ برای سند صبر کرد؛ بی سند (لینک ناشناخته)
 	look, gap, first          atomic.Uint64 // ایران (mconn_l627_iran.go)
+	ackSkip                   atomic.Uint64 // HS2_L627_ACKDST: لینک شنیده‌شده بود ولی هیچ‌کدام تأیید تازه نداشت
 }
 
 func l627LogPart() string {

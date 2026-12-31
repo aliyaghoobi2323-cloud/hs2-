@@ -190,6 +190,11 @@ type LB struct {
 	// (the exit pool's want); gapBack the per-path backoff of spareForGap's
 	// asks; gapSkipLog the last "edge would not take it" line (unix ns).
 	spareWant func() int
+	// HS2_LB_MINPATH (lb_minpath.go)
+	minDial    func(n int) int
+	minPins    []sparePin
+	minAsk     map[string]*minAsk
+	minStarted uint64
 	// b331 HS2_B331_SPAREPATH (lb_sparepath331.go): the edge's per-path
 	// serving counts, the per-path spares and the pool's past-the-cap dial.
 	sp331      *sparePathState
@@ -295,6 +300,11 @@ func (b *LB) acquireLocked() (i int, probe bool) {
 		}
 	}
 	if j := b.outageRotateLocked(); j >= 0 {
+		b.links[j]++
+		b.dials[j]++
+		return j, false
+	}
+	if j := b.minPinLocked(now); j >= 0 { // a link its path lacks (lb_minpath.go)
 		b.links[j]++
 		b.dials[j]++
 		return j, false

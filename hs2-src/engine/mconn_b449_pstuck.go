@@ -61,7 +61,8 @@ func init() { b449On.Store(envBoolDefault("HS2_B449_PSTUCK", true)) }
 // b449ArmLocked (under m.mu): a one-copy Write waits on a full primary; the
 // manage loop starts watching it.
 func (m *mConn) b449ArmLocked() {
-	m.l493SlowW++ // l493e SLOWPRI
+	m.p31ArmLocked() // p31 HS2_P31_ACKDEAD (mconn_p31_rescue.go)
+	m.l493SlowW++    // l493e SLOWPRI
 	if m.lite && !m.b449Arm && b449On.Load() {
 		m.b449Arm = true
 		m.kickMgr()
@@ -319,11 +320,14 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 	l574 := l574Part(1) && m.l574CallLocked(now) // l574 HS2_L574_CALLFREEZE (mconn_l574_callfreeze.go)
 	young := !l574 && l574Part(1) && m.l574YoungLocked(live, now)
 	l574 = l574 || young
+	many := false // p31 HS2_P31_LIVECAP: subs on dark links do not fill the cap (mconn_p31_rescue.go)
 	if len(live) > 3 && !(l574 && len(live) <= l574MaxLive) && !m.l612Third(len(live)) {
-		return 0
+		if many = m.p31ManyLocked(live, now); !many {
+			return 0
+		}
 	}
 	// l478 HS2_L478_FASTOPEN (mconn_l478_fastopen.go): non-call lite only
-	fast := !young && l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
+	fast := many || !young && l478FastOpen.Load() && m.callLikeAt.IsZero() && !m.dcIsCallLocked(now)
 	if len(live) > 2 && !fast && !l574 && !(m.l502Opened && len(live) == 3) && !m.l612Third(len(live)) { // l502: the early sub is a third
 		return 0
 	}
@@ -379,12 +383,19 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 			if !m.l574AgainLocked(now) {
 				return b449DarkFast
 			}
+		} else if many {
+			if !m.p31OpenOKLocked(live, now, true) {
+				return b449DarkFast
+			}
 		} else if !fast || m.l478N >= l478MaxOpens {
 			return 0
 		}
 		second = true
 	} else {
-		m.l478N, m.l574N = 0, 0
+		m.l478N, m.l574N, m.p31N = 0, 0, 0
+		if many && !m.p31OpenOKLocked(live, now, false) {
+			return b449DarkFast
+		}
 	}
 	if m.lightOpening || m.stOpening || now.Before(m.lightRetryAt) {
 		if m.l674DarkLeaveLocked(fast, now) { // l674: ارتقای در صف جایش را به این نجات می‌دهد (mconn_l663_pickprio.go)
@@ -424,6 +435,9 @@ func (m *mConn) b449DarkOpenInnerLocked(live []*msub, now time.Time) time.Durati
 		if second {
 			l478Stat.second.Add(1)
 		}
+	}
+	if many {
+		m.p31OpenedLocked(now, second)
 	}
 	m.lightOpening = true
 	b449Stat.darkOpens.Add(1)

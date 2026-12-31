@@ -487,6 +487,8 @@ func (s *mconnSub) Close() error {
 
 // mconnEdge is the edge's side of one connection: its opener and its subs.
 type mconnEdge struct {
+	l627Cur atomic.Pointer[l576Try] // تنها ردپا (l627Try)
+
 	ctx  context.Context
 	lm   *LinkManager
 	port int
@@ -847,6 +849,7 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 	}
 	obs.openLat.observe(uint64(time.Since(t0).Microseconds()))
 	mc.l525Start(port, t0, 0) // HS2_L525_TRACE
+	mc.p33Edge(user)          // HS2_P33_SEEN
 	mc.l532Start(t0, port)    // HS2_L532_TTFB
 	mc.tr.setPort(port)
 	if mtracePort != 0 { // l478 trace: map a client port to the conn id
@@ -1306,7 +1309,9 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			attachExitSub(st, mc, role, cfg.traffic, mtr)
 		}
 		tbl.publish(id, mc)
+		p33t := time.Now()
 		up, err := dialExitTCP(target)
+		mc.p33Exit(p33t, l559ExitProbe(port, target), err) // HS2_P33_SEEN
 		if err != nil {
 			mc.Close()
 			return
@@ -1315,6 +1320,7 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 		c := cfg.traffic.openKill(nil, func() { up.Close(); mc.l618Kill() }) // the user connection, once; its subs count per link
 		defer cfg.traffic.done(c)
 		relayStreamHC(exitTarget{up, mc}, exitMConnCounted{mc, c}, nil, hcIf(halfCloseLink(mtr), hcExit)) // hc183
+		mc.p33ExitEnd()
 		mc.Close()
 	case mconnRoleJoin:
 		mc := tbl.join(id, mconnJoinWait, ctx.Done())

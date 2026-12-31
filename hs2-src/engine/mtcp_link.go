@@ -20,13 +20,14 @@ import (
 // them. smux multiplexes user connections onto the one TLS session so a link
 // with many users still looks like a single HTTPS connection on the wire.
 type mtcpLink struct {
-	tls     *tlscarrier.Carrier
-	sess    *smux.Session
-	active  atomic.Int32
-	dead    atomic.Bool
-	sampler *obfs.LengthSampler
-	mtr     *linkMeter
-	why     func() string // why the underlying connection failed, "" if it has not
+	tls      *tlscarrier.Carrier
+	sess     *smux.Session
+	active   atomic.Int32
+	dead     atomic.Bool
+	r39Drain atomic.Bool // r39: فرسوده یا در تخلیه (LinkManager.r39MarkLocked)
+	sampler  *obfs.LengthSampler
+	mtr      *linkMeter
+	why      func() string // why the underlying connection failed, "" if it has not
 
 	flowMu sync.Mutex
 	flows  map[*countedStream]struct{} // open user streams, for activity sampling
@@ -258,6 +259,7 @@ type countedStream struct {
 	// demand (flowing/heavy/recent): counting it doubled the users the
 	// autopilot saw and the links it built (42 → 80 in the lab).
 	copyOnly atomic.Bool
+	r39Sub   atomic.Pointer[msub] // r39: زیراتصال mconn روی این جریان (lm_r39_holdlone.go)
 
 	// sampler-only bookkeeping (see mtcpLink.flowStats)
 	prevBytes  uint64

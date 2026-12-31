@@ -278,3 +278,32 @@ func TestDirAutoRestore(t *testing.T) {
 		t.Fatal("the direction was lost")
 	}
 }
+
+// While the path runs over UDP no try begins and a running one ends; back on
+// TCP it is measured anew.
+func TestDirAutoUDP(t *testing.T) {
+	old := dirUDP // rc15p32r3: پیش‌فرض خاموش
+	dirUDP = true
+	defer func() { dirUDP = old }()
+	m := newDirSim(t)
+	m.loss = [2][2]float64{{22, 0}, {0, 22}}
+	set := func(udp bool) { m.h.SetUDP(map[LBPath]bool{{Local: "k", Remote: "i"}: udp}) }
+	a := func() *dirAuto { return m.h.m["k>i"].a }
+	m.run(20 * time.Second)
+	if !a().trial {
+		t.Fatal("no try")
+	}
+	set(true)
+	if a().trial || !strings.Contains(m.h.Info("k", "i"), "over UDP") {
+		t.Fatal(m.h.Info("k", "i"))
+	}
+	n := a().trials
+	if m.want(false, 0, m.run(30*time.Minute)); a().trials != n {
+		t.Fatal("a try over UDP")
+	}
+	set(false)
+	if a().num(m.now, 0, 1, true).score >= 0 {
+		t.Fatal("old numbers")
+	}
+	m.want(true, 1, m.run(4*time.Minute))
+}

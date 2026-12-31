@@ -150,8 +150,13 @@ func (m *mConn) l596VisitLocked(now time.Time, nowc int64) bool {
 	}
 	l596Stat.visits.Add(1)
 	silent := false
+	calm := l596Calm
 	for _, s := range m.subs {
-		if s.dead || s.retired || s.bulk.Load() || !l596Silent(s, nowc) {
+		if s.dead || s.retired || s.bulk.Load() {
+			continue
+		}
+		if !l596Silent(s, nowc) {
+			calm = max(calm, p31PairCalm(s)) // HS2_P31_PAIRWATCH
 			continue
 		}
 		silent = true
@@ -160,10 +165,15 @@ func (m *mConn) l596VisitLocked(now time.Time, nowc int64) bool {
 		}
 	}
 	m.l477TailResLocked(nil, now, nowc)
-	return silent || since < l596Calm || m.l676SuspLocked()
+	return silent || since < calm || m.l676SuspLocked()
 }
 
 // l596SilentHook: tests replace the link's silence check.
+// l596Th: سکوتی که لینک s پس از آن خاموش شمرده می‌شود.
+func l596Th(s *msub, mtr *linkMeter) time.Duration {
+	return max(l596ResMin, 3*s.subSrtt, 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
+}
+
 var l596SilentHook atomic.Pointer[func(*msub) bool]
 
 // l596Silent: s's link has a write unanswered and read nothing for
@@ -176,8 +186,8 @@ func l596Silent(s *msub, nowc int64) bool {
 	if mtr == nil {
 		return false
 	}
-	th := max(l596ResMin, 3*s.subSrtt, 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
-	rd, wr, ps := mtr.marks()
+	th := l596Th(s, mtr)
+	rd, wr, ps := s.p32Marks(mtr)
 	return rd != 0 && wr > rd && time.Duration(nowc-rd) >= th && time.Duration(nowc-ps) >= th
 }
 

@@ -396,9 +396,10 @@ type managedLink struct {
 	degraded         bool        // soft-bad: excluded from new-user routing
 	draining         bool        // being retired after its replacement is up
 	drainSince       time.Time
-	drainNoted       bool        // the maxDrain step was logged
-	drainReplace     bool        // it was serving when it degraded: its slot is replaced
-	drainReclaim     atomic.Bool // a stalled-connection reclaim runs for it (drain)
+	drainNoted       bool         // the maxDrain step was logged
+	drainReplace     bool         // it was serving when it degraded: its slot is replaced
+	r39Lone          atomic.Int32 // r39: زیراتصال‌های بی همتای سالم در آخرین دور (lm_r39_holdlone.go)
+	drainReclaim     atomic.Bool  // a stalled-connection reclaim runs for it (drain)
 
 	// Sizing.
 	retiring     bool      // takes no new users; closed once empty
@@ -1547,6 +1548,7 @@ func (m *LinkManager) sweepReverse() {
 	}
 	m.links = alive
 	m.b327Bump() // HS2_B327_PICKLIST: the pool changed (lm_b327_picklist.go)
+	m.r39MarkLocked()
 	// The exit holds as many links as it is told, up to its ceiling; an older
 	// exit (no pool control) holds a fixed count. A link it cannot add is a
 	// slot a draining link must give back.
@@ -1587,6 +1589,8 @@ func (m *LinkManager) drainStepLocked(ml *managedLink, now time.Time, what strin
 	switch {
 	case users == 0:
 		return true, "", false
+	case age > maxDrainActive && ml.r39HoldsLocked(now): // r39 HS2_R39_HOLDLONE (lm_r39_holdlone.go)
+		return false, "", ml.drainReclaim.CompareAndSwap(false, true)
 	case age > maxDrainActive:
 		return true, fmt.Sprintf("%s %d degraded for %s — closed with its %d remaining connection(s) (they reconnect onto healthy links)",
 			what, ml.id, fmtDrain(maxDrainActive), users), false
@@ -1635,7 +1639,7 @@ func (m *LinkManager) slotsBackLocked(now time.Time, room, inflight int) []*mana
 	}
 	var cand []*managedLink
 	for _, ml := range m.links {
-		if ml.draining && ml.link.Alive() && (now.Sub(ml.drainSince) > maxDrain || ml.stuck) {
+		if ml.draining && ml.link.Alive() && (now.Sub(ml.drainSince) > maxDrain || ml.stuck) && !ml.r39HoldsLocked(now) {
 			cand = append(cand, ml)
 		}
 	}
@@ -1729,6 +1733,9 @@ func (m *LinkManager) ctlTarget() int {
 // users waiting minutes. The link is not picked again until all have returned.
 func (m *LinkManager) reclaimStalled(links []*managedLink, now time.Time) {
 	for _, ml := range links {
+		m.mu.RLock()
+		capped := ml.r39CapLocked(now)
+		m.mu.RUnlock()
 		go func(ml *managedLink) {
 			defer ml.drainReclaim.Store(false)
 			ir, ok := ml.link.(idleReclaimer)
@@ -1736,11 +1743,15 @@ func (m *LinkManager) reclaimStalled(links []*managedLink, now time.Time) {
 				return
 			}
 			var wg sync.WaitGroup
+			held := 0
+			if l := r39LinkOf(ml.link); l != nil && r39On.Load() {
+				ml.r39Scan(l, capped)
+			}
 			for i, c := range ir.idleStreams(now, drainStall, math.MaxInt) {
 				if i > 0 {
 					time.Sleep(drainCloseGap)
 				}
-				if c.cs.bytes.Load() != c.snap {
+				if c.cs.bytes.Load() != c.snap || !r39MayClose(c.cs, capped, &held) {
 					continue
 				}
 				m.stalled.Add(1)
@@ -1763,6 +1774,9 @@ func (m *LinkManager) reclaimStalled(links []*managedLink, now time.Time) {
 	m.mu.Unlock()
 	if logNow {
 		m.log("mtcp: closed %d connection(s) on degraded links that moved no data for %s — they reconnect onto healthy links", n, fmtDur(drainStall))
+		if s := r39Line(); s != "" {
+			m.log("%s", s)
+		}
 	}
 }
 
@@ -2773,6 +2787,7 @@ func (m *LinkManager) heal(ctx context.Context) {
 	}
 	m.links = kept
 	m.b327Bump() // HS2_B327_PICKLIST: the pool changed (lm_b327_picklist.go)
+	m.r39MarkLocked()
 	inflight := int(m.dialing.Load())
 	freed := m.slotsBackLocked(now, m.max+drainHeadroom(m.max)-len(m.links)-inflight, inflight)
 	for _, ml := range freed {

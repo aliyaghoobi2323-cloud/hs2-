@@ -31,6 +31,7 @@ import (
 
 var (
 	dirScore = os.Getenv("HS2_DIR_SCORE") != "0"
+	dirUDP   = os.Getenv("HS2_DIR_UDP") == "1" // SetUDP
 
 	dirTrialMin = 30 * time.Second
 	dirTrialMax = 5 * time.Minute
@@ -436,6 +437,9 @@ func (h *DirectHub) Info(local, remote string) string {
 		num[o] = a.mem
 		old = fmt.Sprintf(" [%d min ago]", int(now.Sub(a.memAt).Minutes()))
 	}
+	if p.udp {
+		return fmt.Sprintf("auto: %s; its links run over UDP, where the direction has no part: no try until they are back on TCP; changes %d, tries %d", dirWord(p.direct), a.switches, a.trials)
+	}
 	s := fmt.Sprintf("auto: %s; reverse loses %v, direct loses %v%s; changes %d, tries %d", dirWord(p.direct), num[0], num[1], old, a.switches, a.trials)
 	if a.trial {
 		s += "; a try runs"
@@ -498,5 +502,39 @@ func (h *DirectHub) Restore(d map[string]bool) {
 		if v && len(h.kept) < directMaxHub {
 			h.kept[k] = true
 		}
+	}
+}
+
+// SetUDP tells the hub which paths run inside a UDP carrier. There Kharej
+// always dials and only a warm link or two is left on TCP: a try would find
+// nothing to count. None begins, one that runs ends, and once the path is back
+// on TCP everything is measured anew. HS2_DIR_UDP=1; default off since rc15p32r3 (stage 38: more new v6
+// connections after the path went to UDP).
+func (h *DirectHub) SetUDP(m map[LBPath]bool) {
+	if h == nil || !dirUDP {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	for x, udp := range m {
+		k, p := h.pathLocked(x.Local, x.Remote)
+		if p == nil || p.udp == udp {
+			continue
+		}
+		p.udp = udp
+		if p.want != DirAuto {
+			continue
+		}
+		a := p.autoState(now)
+		switch {
+		case udp && a.trial:
+			h.sayLocked(k, a, now, fmt.Sprintf("stays %s: the links go over UDP now, the try ends", dirWord(p.direct)))
+		case !udp:
+			h.sayLocked(k, a, now, "the links are back on TCP: measuring anew")
+		}
+		a.trial, a.given, a.dialBad = false, 0, 0
+		a.win = [2][2]tou.Win{}
+		a.mem, a.gap, a.next = dirNum{score: -1}, directHold, time.Time{}
 	}
 }

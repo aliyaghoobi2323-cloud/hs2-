@@ -132,6 +132,7 @@ func TestL596LoneCopyResent(t *testing.T) {
 // The list lets go: calm links after l596Calm, silent ones after l596Max, an
 // ended connection at once; no target: nothing is queued.
 func TestL596WatchEnds(t *testing.T) {
+	p32TxKeys(t, false) // l596Calm alone
 	for i, c := range []struct {
 		age  time.Duration
 		dark bool

@@ -31,7 +31,7 @@ var l613Stat struct {
 }
 
 func l613LogPart() string {
-	return fmt.Sprintf(" · l613 keepack %v held %d (%d B) wrpend %v third %v watched %d", l613KeepAck.Load(), l613Stat.held.Load(), l613Stat.bytes.Load(), l613WrPend.Load(), l613Third.Load(), l613Watched.Load()) + l613HcLogPart() + l620LogPart()
+	return fmt.Sprintf(" · l613 keepack %v held %d (%d B) wrpend %v third %v watched %d", l613KeepAck.Load(), l613Stat.held.Load(), l613Stat.bytes.Load(), l613WrPend.Load(), l613Third.Load(), l613Watched.Load()) + p31PairLogPart() + p32AckLogPart() + l613HcLogPart() + l620LogPart()
 }
 
 // l613RdHook: آزمون‌ها به جای سنجهٔ لینک (گذشته از واپسین خواندن).
@@ -51,6 +51,7 @@ func l613RdAge(x *msub) (time.Duration, bool) {
 
 // l613Proof (جاروی TCP، زیر m.mu): زمانی که سن تکه‌های x تا آن شمرده می‌شود، و سن لازم.
 func l613Proof(x *msub, la linkAck, now time.Time, age time.Duration) (time.Time, time.Duration) {
+	ackD := p32AckNote(x, la) // HS2_P32_ACKPROOF
 	if !l613KeepAck.Load() || la.unacked == 0 {
 		return now, age
 	}
@@ -58,6 +59,7 @@ func l613Proof(x *msub, la linkAck, now time.Time, age time.Duration) (time.Time
 	if !ok {
 		return now, age
 	}
+	d = p32AckHeld(x, now, d, ackD, max(age, l613Min))
 	at, lim := now.Add(-d), max(age, l613Min)
 	for _, r := range x.sent {
 		if now.Sub(r.t) <= age {

@@ -22,6 +22,16 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p32 — GitHub release 2026-12-31: rel69r-rc15p31 + users leave a cut path sooner
+
+Source = branch p46-rc15p32r4 (code `15cf4cf7`), since rel69r-rc15p31 `62969ec4`. No wire change on the links.
+
+- A connection whose links died together is rescued sooner: links on dead paths no longer fill its link limit (`HS2_P31_LIVECAP`), a link
+  without TCP acks is left early (`HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH`), kept bytes wait for a real ack (`HS2_P32_ACKPROOF`,
+  `HS2_P32_JOINWATCH`), and a silent first link is replaced (`HS2_L627_FIRSTWAIT`, `HS2_L627_ACKDST`).
+- Draining a worn link no longer closes the only live link of a connection (`HS2_R39_HOLDLONE`).
+- In the tree but off, not proven with 6000 connections: `HS2_P32_TXDEAD`, `HS2_LB_MINPATH`, `HS2_DIR_UDP`.
+
 ## rel69r-rc15p31 — GitHub release 2026-12-30: rel69r-rc15p30 + automatic direction and carrier by measured loss
 
 Source = branch p31-autodir (code `62969ec4`), since rel69r-rc15p30 `834bbe9d`. No wire change on the links.

@@ -106,6 +106,7 @@ func TestL655FirstOpenMoves(t *testing.T) {
 		dark.syn, dark.gate = true, make(chan struct{})
 		l576Hear(t, dark.mtr)
 		l576Hear(t, live.mtr)
+		live.mtr.l627Ack.Store(ctrlNow() + int64(time.Minute)) // HS2_L627_ACKDST
 		lm, add := l576Pool(dark, live)
 		e := &mconnEdge{ctx: context.Background(), lm: lm, port: 2090, id: 655}
 		ch := l576Go(e, nil)

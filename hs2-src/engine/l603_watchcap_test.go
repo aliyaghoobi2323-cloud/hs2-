@@ -79,6 +79,7 @@ func TestL603WatchHolds60k(t *testing.T) {
 // Above l603Inline the sweep runs beside the loop and still looks at every
 // member once a tick; calm members leave.
 func TestL603SweepLooksAtAll(t *testing.T) {
+	p32TxKeys(t, false) // l596Calm alone
 	holdDarkcallLoop(t)
 	l596Key(t, true)
 	od, oc := darkcallOn.Load(), l603Cap.Load()

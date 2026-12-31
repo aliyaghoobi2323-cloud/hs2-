@@ -71,7 +71,7 @@ func cs226Silent(s *msub, nowc int64) bool {
 	}
 	// cs228: silent while pending — nothing heard for darkcallAfter AND a
 	// write unanswered for darkcallAfter (a quiet idle link is not silent)
-	rd, wr, ps := mtr.marks()
+	rd, wr, ps := s.p32Marks(mtr)
 	return cs228SilentAt(rd, wr, ps, nowc)
 }
 

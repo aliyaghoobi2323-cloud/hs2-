@@ -302,6 +302,7 @@ func (x *directExit) turn(lb *engine.LB, logf func(string, ...any)) {
 		return
 	}
 	x.used = true // after the listener is turned off, the direct links go too
+	x.get().SetUDP(lb.CarrierPaths())
 	if hub := x.get(); hub.Scored() {
 		hub.Count(lb.LinkCounts())
 		x.saveDirs(hub.Directions(), time.Now())

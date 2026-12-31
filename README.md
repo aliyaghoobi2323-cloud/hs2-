@@ -866,7 +866,7 @@ systemctl daemon-reload
 
 ```bash
 cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p30 && chmod 755 /usr/local/bin/hs2-rel69r15p30
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p31 bb9bf52a
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p32 93b08c51
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,9 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p32** (no wire change, a mixed rc15p31/rc15p32 pair works; upgrade Kharej first, then Iran; go back Iran first):
+  users leave a cut path sooner. **on**, off with `=0`: `HS2_P31_LIVECAP`, `HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH`, `HS2_L627_FIRSTWAIT`,
+  `HS2_L627_ACKDST`, `HS2_P32_ACKPROOF`, `HS2_P32_JOINWATCH`, `HS2_R39_HOLDLONE`. The full gain needs both servers on rc15p32;
 - **before rel69r-rc15p31** (no wire change on the links, a mixed rc15p30/rc15p31 pair works; upgrade Kharej first, then Iran; go back Iran first):
   `auto` for direction and for carrier decides by measured loss on both sides; both servers need rc15p31 for it. **on**, off with `=0`:
   `HS2_DIR_SCORE`, `HS2_VIA_SCORE`, `HS2_VIA_DIAL2`. Addresses not on `auto` behave as before;
@@ -1535,6 +1538,12 @@ older behaviour.
 |-----|---------|------|------|
 | `HS2_MCONN_RESCUE_REC` | on (`=0` off) | both | records-mode rescue rides `HS2_MCONN_RESCUE` |
 | `HS2_MCONN_RESCUE_IDEM` (rs169, rel67b) | on (`=0` off) | both | idempotent rescue under `HS2_MCONN_RESCUE_RETRY`: a RESCUE repeated by the edge's retry is answered again (the answer kept 60 s) instead of refused with a reset; a late answer on a replaced join counts; no raw retry when no records ring covers the bytes; a peer that read past this side's raw count needs nothing resent. No wire change |
+| `HS2_P31_LIVECAP`, `HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH` (rc15p32) | on (`=0` off) | see text | a connection whose links all died gets a rescue link even when it already has more than 3 (Iran); a link that is written to but no longer acked is left without waiting for the TCP retransmit timeout; a message stuck on two dead links reaches the third, live one |
+| `HS2_L627_FIRSTWAIT`, `HS2_L627_ACKDST` (rc15p32) | on (`=0` off) | Iran | a new connection whose first link is silent is opened again on another link, chosen among links with fresh TCP acks |
+| `HS2_P32_ACKPROOF`, `HS2_P32_JOINWATCH` (rc15p32) | on (`=0` off) | both | kept bytes are dropped only when TCP acked them, not because the link was read; a link that joins next to one with bytes in flight is watched too |
+| `HS2_R39_HOLDLONE` (rc15p32) | on (`=0` off) | Iran | draining a worn link does not close the only live link of a connection |
+| `HS2_P33_SEEN` (rc15p32) | on (`=0` off) | both | log and status counters of slow opens; no change of behaviour |
+| `HS2_P32_TXDEAD`, `HS2_LB_MINPATH`, `HS2_DIR_UDP` (rc15p32) | **off** (`=1` on) | both | experiments that did not pass the lab with 6000 connections; leave them off |
 | `HS2_DIR_SCORE` (rc15p31) | on (`=0` off) | both | direction `auto`: a cut path tries the other direction with 2 links and changes only if its measured loss is clearly lower; `=0`: turns at every cut, at most every 5 min |
 | `HS2_VIA_SCORE` (rc15p31) | on (`=0` off) | both | carrier `auto`: TCP and UDP are compared by the loss of both sides, weighed by the bytes the users move each way; `=0`: by the worse side only |
 | `HS2_VIA_DIAL2` (rc15p31) | on (`=0` off) | both | carrier `auto`: it takes two failed dials in a row inside a live UDP carrier to go back to TCP; `=0`: one |

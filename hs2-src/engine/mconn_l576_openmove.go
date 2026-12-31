@@ -126,11 +126,17 @@ type l576Try struct {
 	ch        chan struct{}
 	st        stream // nil: failed
 	plainJoin bool
+	acked0    uint64 // تنها با ردپا (l627Try)
 }
 
 // l576Start: OpenStream and the header in a goroutine of their own.
 func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try {
 	t := &l576Try{l: l, rel: rel, t0: time.Now(), ch: make(chan struct{}), plainJoin: role == mconnRoleJoin}
+	if role == mconnRoleFirst && mtraceOn && mtracePorts[int(e.port)] {
+		st, _ := linkTCPStatsOf(l)
+		t.acked0 = st.bytesAcked
+		e.l627Cur.Store(t)
+	}
 	go func() {
 		st, err := l.OpenStream()
 		if err == nil {
@@ -219,7 +225,7 @@ func (e *mconnEdge) l576Late(p mPlane, st stream, l Link, rel func()) {
 // l576Pick: a link to move the open on dark to: heard lately, on another Iran
 // IP, off the links of the connection's heard subs and, with apart, off their
 // Iran IPs. held: there was one, but the rate bound refused.
-func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Link, rel func(), ok, held bool) {
+func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart, ack bool) (l Link, rel func(), ok, held bool) {
 	off := map[string]bool{l508HostOf(dark): true}
 	nowc := ctrlNow()
 	var own []any
@@ -239,6 +245,12 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 		}
 		m.mu.Unlock()
 	}
+	var ackRef int64
+	if ack {
+		ackRef = l627AckRef(linkMeterOf(dark), nowc)
+	}
+	// HS2_L627_ACKDST: لینکی که می‌شنود ولی تأیید تازه ندارد
+	skip := false
 	live, same := false, false // same: l590, no other IP is heard: a link of the dark one read just now
 	heard := func(ml *managedLink) bool { return ml.aliveCheap() && l576Heard(ml.mtr, nowc) }
 	e.lm.mu.RLock()
@@ -251,11 +263,18 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 	}
 	for _, ml := range e.lm.links {
 		if heard(ml) && !off[pathHost(mlPath(ml))] && !slices.Contains(own, avoidKey(ml.link)) {
+			if !l627AckOK(ml.mtr, ackRef) {
+				skip = true
+				continue
+			}
 			live = true
 			break
 		}
 	}
 	e.lm.mu.RUnlock()
+	if skip && !live {
+		l627Stat.ackSkip.Add(1)
+	}
 	if !live {
 		return nil, nil, false, false
 	}
@@ -273,7 +292,7 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 	av = append(append(av, avoidKey(dark)), own...)
 	e.lm.mu.RLock()
 	for _, ml := range e.lm.links {
-		if off[pathHost(mlPath(ml))] || same && !heard(ml) {
+		if off[pathHost(mlPath(ml))] || same && !heard(ml) || !l627AckOK(ml.mtr, ackRef) {
 			av = append(av, avoidKey(ml.link))
 		}
 	}
@@ -289,7 +308,7 @@ func (e *mconnEdge) l576Pick(p mPlane, avoid []any, dark Link, apart bool) (l Li
 	if !ok {
 		return nil, nil, false, false
 	}
-	if mtr := linkMeterOf(l); !l576Heard(mtr, ctrlNow()) || off[pathHost(mtr.path)] {
+	if mtr := linkMeterOf(l); !l576Heard(mtr, ctrlNow()) || off[pathHost(mtr.path)] || !l627AckOK(mtr, ackRef) {
 		rel()
 		return nil, nil, false, false
 	}
@@ -343,7 +362,8 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 				l576Stat.stuck.Add(1)
 			}
 			next = l576Again
-			nl, nrel, ok, held := e.l576Pick(p, avoid, t.l, time.Since(t.t0) < l576Spare)
+			nl, nrel, ok, held := e.l576Pick(p, avoid, t.l, time.Since(t.t0) < l576Spare,
+				roleOf(t.l) == mconnRoleFirst && l627First.Load() && l627AckDst.Load())
 			switch {
 			case held: // counted in l576Take
 			case !ok:
@@ -357,6 +377,9 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 					} else {
 						l655Stat.fSil.Add(1)
 					}
+				}
+				if roleOf(t.l) == mconnRoleFirst {
+					e.l627MoveLine(t, nl)
 				}
 				l576DbgLine(e, "moved", t.l, nl, time.Since(t.t0), "")
 				avoid = append(slices.Clone(avoid), avoidKey(t.l))

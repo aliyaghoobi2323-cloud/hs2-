@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"fmt"
+	"log"
 	"sync/atomic"
 	"time"
 )
@@ -21,11 +23,67 @@ import (
 var (
 	l627Look  atomic.Bool
 	l627First atomic.Bool
+
+	// HS2_L627_ACKDST (تنها همراه HS2_L627_FIRSTWAIT، =0 خاموش): مقصد جابه‌جایی گشایش نخست باید پس از خاموش شدن
+	// لینک مبدأ (و در l627AckIn اخیر) پیشرفت bytes_acked داشته باشد. در قطع تنها ایران->خارج همهٔ لینک‌ها هنوز
+	// بازفرستی خارج را می‌شنوند و «شنیده‌شده» نشان زنده بودن سوی ارسال نیست. نبودن چنین لینکی: گشایش می‌ماند.
+	l627AckDst atomic.Bool
 )
+
+const l627AckIn = 500 * time.Millisecond
 
 func init() {
 	l627Look.Store(envBoolDefault("HS2_L627_HCLOOK", false))
-	l627First.Store(envBoolDefault("HS2_L627_FIRSTWAIT", false))
+	l627First.Store(envBoolDefault("HS2_L627_FIRSTWAIT", true))
+	l627AckDst.Store(envBoolDefault("HS2_L627_ACKDST", true))
+}
+
+// l627AckRef: تأیید مقصد باید از این لحظه تازه‌تر باشد.
+func l627AckRef(dark *linkMeter, nowc int64) int64 {
+	ref := nowc - int64(l627AckIn)
+	if dark != nil && !l655Stuck(dark) {
+		ref = max(ref, dark.lastRd.Load())
+	}
+	return ref
+}
+
+func l627AckOK(mtr *linkMeter, ref int64) bool {
+	return ref == 0 || mtr != nil && mtr.l627Ack.Load() >= ref
+}
+
+// l627MoveLine و l627Try: تنها ردپا.
+func (e *mconnEdge) l627MoveLine(t *l576Try, to Link) {
+	if mtraceOn && mtracePorts[int(e.port)] {
+		log.Printf("l627 firstmove id=%x after %dms from %s to %s", e.id, time.Since(t.t0).Milliseconds(), l655Desc(t.l, t.acked0), l627DescTo(to, 0))
+	}
+}
+
+func l627DescTo(l Link, acked0 uint64) string {
+	age := int64(-1)
+	if mtr := linkMeterOf(l); mtr != nil && mtr.l627Ack.Load() != 0 {
+		age = (ctrlNow() - mtr.l627Ack.Load()) / 1e6
+	}
+	return fmt.Sprintf("%s ackage=%dms", l655Desc(l, acked0), age)
+}
+
+// l627Try: تلاش کنونی گشایش نخست، وضع سرآیند (syn: نوشته‌نشده، half: در نوشتن، full: تمام) و لینک مقصد.
+func (e *mconnEdge) l627Try() string {
+	t := e.l627Cur.Load()
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	h := "syn"
+	switch {
+	case t.done && t.st != nil:
+		h = "full"
+	case t.done:
+		h = "failed"
+	case t.hdr:
+		h = "half"
+	}
+	t.mu.Unlock()
+	return fmt.Sprintf(" | try hdr=%s for %dms on %s", h, time.Since(t.t0).Milliseconds(), l627DescTo(t.l, t.acked0))
 }
 
 // l627GapLocked: FIN رسیده ولی بایتی پیش از آن کم است.

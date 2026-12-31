@@ -71,6 +71,7 @@ func l676Dark(ss ...*msub) {
 // ردپای kK1305: زیراتصال تازه پیش از نشان می‌پیوندد، دو لینک کهنه همچنان می‌خوانند. با کلید پاسخ یک بار به زیراتصال زنده می‌رود و اصلی جابه‌جا
 // می‌شود؛ پاسخ بعدی تنها روی زنده؛ بی کلید هیچ‌گاه.
 func TestL676ReplyLeavesDeadSend(t *testing.T) {
+	p32TxKeys(t, false)
 	for _, on := range []bool{false, true} {
 		m, a, b := l676Conn(t, on)
 		if on {
@@ -228,6 +229,7 @@ func TestL676LongRTO(t *testing.T) {
 
 // اتصال تا روشن شدن حکم لینک ایستاده در فهرست می‌ماند؛ لینک سالم نه.
 func TestL676WatchWaitsForVerdict(t *testing.T) {
+	p32TxKeys(t, false) // l596Calm alone
 	m, a, _ := l676Conn(t, true)
 	l676Stat.susp.Store(1)
 	nw := l676Join(m)

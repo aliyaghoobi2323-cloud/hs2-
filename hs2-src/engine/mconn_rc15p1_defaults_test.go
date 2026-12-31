@@ -62,7 +62,7 @@ func init() {
 		"L608FRESHTO": l608FreshTo.Load(), "L608HCRESCUE": l608HcRescue.Load(), "L612CALLDARK": l612On.Load() && l612After == 350*time.Millisecond && l612Rate == 500,
 		"L613KEEPACK": l613KeepAck.Load(), "L613WRPEND": l613WrPend.Load(), "L613THIRD": l613Third.Load(), "L613HCWATCH": l613HcWatch.Load(), "L613DBG": l613Dbg, "L619UPHOLD": l619On.Load(), "L620KEEPANS": l620Keep.Load() && l620ConnMax == 64<<10, "L620SOFTHC": l620Soft.Load(), "L627KEEPREC": l627Rec.Load(), "L627ACKPROOF": l627Ack.Load(), "L627LATEFIN": l627Fin.Load(), "L627HCLOOK": l627Look.Load(), "L627FIRSTWAIT": l627First.Load(), "L663PICKPRIO": l663On.Load(), "L666EARLYLANE": l666On.Load(), "L668SIGN": l668On.Load(),
 		"L655TXSTUCK": l655On.Load(), "L662HEARDMARK": l662Heard.Load(), "L650REPLYLIVE": l650On.Load(), "L664REPLYACK": l664On.Load(), "L669EXITORPHAN": l669On.Load(), "L677BADREC": l677On.Load(), "L676TXDARK": l676On.Load(), "L669HOLD180": l669Hold == 180*time.Second, "L664TXSTALL": l664Tx.Load(), "L664TXMARK": l664Mark.Load(),
-		"L618RSTFLUSH": l618RstOn.Load(), "L623ONEMARK": l623MarkOn.Load(), "L623EXITFLUSH500": l623Flush == 500*time.Millisecond, "L618DRAINSOFT": l618SoftOn.Load(), "L618DRAINRST": l618DrainRstOn.Load(), "L618IDLE300": l618Window == 300*time.Second,
+		"P31LIVECAP": p31LiveCap.Load(), "P31ACKDEAD": p31AckDead.Load(), "L618RSTFLUSH": l618RstOn.Load(), "L623ONEMARK": l623MarkOn.Load(), "L623EXITFLUSH500": l623Flush == 500*time.Millisecond, "L618DRAINSOFT": l618SoftOn.Load(), "L618DRAINRST": l618DrainRstOn.Load(), "L618IDLE300": l618Window == 300*time.Second,
 	}
 }
 
@@ -115,7 +115,7 @@ func init() {
 // l613: HS2_L613_KEEPACK, HS2_L613_WRPEND and HS2_L613_THIRD are on (both sides), HS2_L613_HCWATCH stays off.
 // rc15p27 (l675): HS2_L663_PICKPRIO, HS2_L666_EARLYLANE, HS2_L668_SIGN, HS2_L655_TXSTUCK and
 // HS2_L662_HEARDMARK on (Iran), HS2_L650_REPLYLIVE, HS2_L664_REPLYACK and HS2_L669_EXITORPHAN on (exit);
-// HS2_L627_FIRSTWAIT stays off.
+// HS2_L627_FIRSTWAIT is on with HS2_L627_ACKDST (p31 stage 19).
 func TestRC15p1Defaults(t *testing.T) {
 	for _, k := range []string{"HS2_L480", "HS2_L480_STICK", "HS2_L480_LIVEPICK", "HS2_L480_NEWPICK",
 		"HS2_L478_FASTOPEN", "HS2_L477_TAILRES", "HS2_L480D_PAIRSK", "HS2_L480D_CALLPEND",
@@ -174,7 +174,7 @@ func TestRC15p1Defaults(t *testing.T) {
 		"L595UPKEEP": true, "L596IDLEDARK": true, "L599JOINWATCH": true, "L598SECONDSW": true,
 		"L597LINKDEAD": true, "L597LONEDARK": true, "L597SESSERR": true, "L597HCWAIT": true,
 		"L606LATESUB": true, "L606HEDGEFIN": true, "L608FRESHTO": false, "L608HCRESCUE": true, "L612CALLDARK": true,
-		"L613KEEPACK": true, "L613WRPEND": true, "L613THIRD": true, "L613HCWATCH": false, "L613DBG": false, "L619UPHOLD": true, "L620KEEPANS": false, "L620SOFTHC": false, "L627KEEPREC": true, "L627ACKPROOF": true, "L627LATEFIN": false, "L627HCLOOK": false, "L627FIRSTWAIT": false, "L663PICKPRIO": true, "L666EARLYLANE": true, "L668SIGN": true,
+		"L613KEEPACK": true, "L613WRPEND": true, "L613THIRD": true, "L613HCWATCH": false, "L613DBG": false, "L619UPHOLD": true, "L620KEEPANS": false, "L620SOFTHC": false, "L627KEEPREC": true, "L627ACKPROOF": true, "L627LATEFIN": false, "L627HCLOOK": false, "L627FIRSTWAIT": true, "L663PICKPRIO": true, "L666EARLYLANE": true, "L668SIGN": true,
 		"L655TXSTUCK": true, "L662HEARDMARK": true, "L650REPLYLIVE": true, "L664REPLYACK": true, "L669EXITORPHAN": true, "L677BADREC": true, "L669HOLD180": true, "L664TXSTALL": true, "L664TXMARK": true,
 		"L618RSTFLUSH": true, "L623ONEMARK": true, "L623EXITFLUSH500": true, "L618DRAINSOFT": false, "L618DRAINRST": true, "L618IDLE300": true,
 		"L607LEND": true, "L609SLOWWIN": true, "L609UPDKEEP": true, "L604DLKEEP": false, "L611RECKEEP": false, "L614LATEKEEP": true, "L614RSTWAIT": false}

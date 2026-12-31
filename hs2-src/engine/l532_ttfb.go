@@ -120,6 +120,7 @@ func (m *mConn) l532Rx(s *msub) {
 	l532Obs(l532Full, full)
 	if w := m.l532W.Load(); w != 0 {
 		l532Obs(l532Req, l532Us(now-w))
+		p33ObsVia(p33ReqTCP, m.p33Via.Load(), l532Us(now-w))
 		l532Obs(l532Idle, l532Us(w-m.l532A.Load())) // l559
 	}
 	if s == nil || s.idx > 0 {

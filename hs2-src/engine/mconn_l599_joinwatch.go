@@ -42,7 +42,7 @@ func (m *mConn) l599JoinLocked(nw *msub, nowc int64) {
 		return
 	}
 	for _, s := range m.subs {
-		if s == nw || s.dead || s.retired || s.bulk.Load() || !l599QuietLink(s, nowc) {
+		if s == nw || s.dead || s.retired || s.bulk.Load() || !l599QuietLink(s, nowc) && !p32JoinWatchLocked(s) {
 			continue
 		}
 		if m.l596LoneLocked(0); m.l596Reg {

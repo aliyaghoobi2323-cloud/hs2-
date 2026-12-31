@@ -424,6 +424,8 @@ type msub struct {
 	retired    bool    // closed on purpose (a light sub after the switch)
 	l677       l677Sub // HS2_L677_BADREC (mconn_l677_badrec.go)
 	rrAband    bool    // er97: abandoned by a records rescue (its bytes are resent; its death ends nothing)
+	r39Close   bool    // r39: لینک فرسوده آن را می‌بندد، همتا به شمار نمی‌آید
+	r39Held    bool    // r39: یک بار نگه داشته شد
 	closeAfter bool    // close once the queue (an RST) is written
 	lastHole   time.Time
 	lastPush   time.Time     // lite: when a chunk was last queued on it (idle rule)
@@ -629,6 +631,7 @@ type mConn struct {
 	// monoNano of the accept and of the first app Write
 	l532S        atomic.Int32
 	l532A, l532W atomic.Int64
+	p33Via       atomic.Int32 // p33_seen.go: the first sub's carrier, 0 not known / 1 TCP / 2 UDP
 	// b458: unix ns of the last call-like sample or call upgrade (callLikeAt,
 	// callUp), read by its edge's picks without mu (mconn_b458_capstat.go)
 	b458LatAt atomic.Int64
@@ -755,6 +758,7 @@ type mConn struct {
 	l493SlowW0  uint32
 	l493SlowT0  int64     // monoNano: the watch of l493SlowP began
 	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
+	p31State              // mconn_p31_rescue.go
 	l604State             // mconn_l604_dlkeep.go
 	l612State             // mconn_l612_calldark.go
 	l613At      time.Time // l613: واپسین تکهٔ جفتی (mconn_l613_third.go)
@@ -1078,6 +1082,9 @@ func (m *mConn) addSubLocked(rw mSub, key any, bulk bool) *msub {
 	m.nsubs++
 	m.subs = append(m.subs, s)
 	s.dcMtr, s.dcSet = dcSubMeter(s), true
+	if cs := r39StreamOf(s); cs != nil && m.iran {
+		cs.r39Sub.Store(s) // r39 (lm_r39_holdlone.go)
+	}
 	m.dcWrBump() // b296: a new sub ends the darkcall idle proof
 	if l496Call && m.l496Mk && !bulk {
 		setUpdCallOf(rw, true) // l496b: a sub joining a call (a switch, a rescue) gets the time UPD from its first read
@@ -1112,6 +1119,9 @@ func (m *mConn) removeSubLocked(s *msub) {
 		m.subs = slices.Delete(m.subs, i, i+1)
 	}
 	ul268IdxDel(s)
+	if cs := r39StreamOf(s); cs != nil {
+		cs.r39Sub.Store(nil)
+	}
 	m.setPrimaryLocked()
 	m.refreshLiteDualLocked()
 }
@@ -1266,6 +1276,7 @@ func (m *mConn) sendLocked(c *mchunk) error {
 			case stripeSent:
 				return nil
 			case stripeWait:
+				m.p31ArmLocked() // p31 HS2_P31_ACKDEAD (mconn_p31_rescue.go)
 				m.sendCond.Wait()
 				continue
 			}
@@ -2750,6 +2761,13 @@ func (m *mConn) tick(now time.Time) time.Duration {
 		for _, x := range stalled {
 			go x.close() // hs113 lab U1: a close on the dark path took 7.6 s
 			go m.subGone(x, errStripeAckStall)
+		}
+	}
+	if d, x, alt := m.p31TickLocked(now); d > 0 { // p31 HS2_P31_ACKDEAD (mconn_p31_rescue.go)
+		at(d)
+		if x != nil {
+			go m.subGone(x, errB449Stuck)
+			go m.b449CloseAfter(x, alt)
 		}
 	}
 	if d, x, alt := m.b449TickLocked(now); d > 0 { // b449 (mconn_b449_pstuck.go)

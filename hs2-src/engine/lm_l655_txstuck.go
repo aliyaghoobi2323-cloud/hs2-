@@ -87,9 +87,9 @@ var l655Stat struct {
 
 func l655LogPart() string {
 	s := &l655Stat
-	return fmt.Sprintf(" | l655 txstuck %v marked %d heard %d cleared %d now %d first %d firstno %d open %d early %d replaced %d back %d capped %d fmark %d fsil %d heardmark %v quiet %d rest %d", l655On.Load(),
+	return fmt.Sprintf(" | l655 txstuck %v marked %d heard %d cleared %d now %d first %d firstno %d open %d early %d replaced %d back %d capped %d fmark %d fsil %d heardmark %v quiet %d rest %d ackdst %d", l655On.Load(),
 		s.marked.Load(), s.heard.Load(), s.cleared.Load(), s.now.Load(), s.first.Load(), s.firstNo.Load(), s.open.Load(), s.early.Load(),
-		s.replaced.Load(), s.back.Load(), s.capped.Load(), s.fMark.Load(), s.fSil.Load(), l662Heard.Load(), s.quiet.Load(), s.rest.Load())
+		s.replaced.Load(), s.back.Load(), s.capped.Load(), s.fMark.Load(), s.fSil.Load(), l662Heard.Load(), s.quiet.Load(), s.rest.Load(), l627Stat.ackSkip.Load())
 }
 
 // l655Stuck: تنها با کلید روشن می‌تواند درست باشد (نشان را تنها حلقه می‌گذارد).
@@ -99,6 +99,7 @@ func l655Stuck(mtr *linkMeter) bool { return mtr != nil && (mtr.l655Tx.Load() ||
 // l655St وضع یک لینک در حلقه.
 type l655St struct {
 	seen   bool
+	at     int64 // نوبت پیشین (l627Ack)
 	acked  uint64
 	progAt int64 // واپسین پیشرفت تأیید، یا واپسین بار که چیزی بی‌تأیید نبود
 	good   int   // نوبت‌های پیاپی با پیشرفت
@@ -195,6 +196,10 @@ func (m *LinkManager) l655Pass(sts map[*managedLink]*l655St, now int64, read fun
 			s = &l655St{}
 			sts[ml] = s
 		}
+		if s.seen && st.bytesAcked != s.acked {
+			ml.mtr.l627Ack.Store(s.at) // کران پایین لحظهٔ تأیید
+		}
+		s.at = now
 		was := ml.mtr.l655Tx.Load()
 		rd := ml.mtr.lastRd.Load()
 		heard := rd != 0 && time.Duration(now-rd) < l655HeardIn
@@ -318,7 +323,7 @@ func (e *mconnEdge) l655Watch(l Link) func(Link, bool) {
 	}
 	t0 := time.Now()
 	st0, _ := linkTCPStatsOf(l)
-	tm := time.AfterFunc(time.Second, func() { log.Printf("l655 slowfirst id=%x at 1s %s", e.id, l655Desc(l, st0.bytesAcked)) })
+	tm := time.AfterFunc(time.Second, func() { log.Printf("l655 slowfirst id=%x at 1s %s", e.id, l655Desc(l, st0.bytesAcked)+e.l627Try()) })
 	return func(to Link, ok bool) {
 		if tm.Stop() {
 			return
@@ -327,7 +332,7 @@ func (e *mconnEdge) l655Watch(l Link) func(Link, bool) {
 		if to != nil && to != l {
 			moved = " moved to " + l655Name(to)
 		}
-		log.Printf("l655 slowfirst id=%x end ok=%v after %dms%s %s", e.id, ok, time.Since(t0).Milliseconds(), moved, l655Desc(l, st0.bytesAcked))
+		log.Printf("l655 slowfirst id=%x end ok=%v after %dms%s %s", e.id, ok, time.Since(t0).Milliseconds(), moved, l655Desc(l, st0.bytesAcked)+e.l627Try())
 	}
 }
 

@@ -73,6 +73,7 @@ func TestL599HealthyJoinNotWatched(t *testing.T) {
 	} {
 		m, a, _, dark := l596WatchConn(t, true)
 		l599Key(t, true)
+		p32TxKeys(t, false) // قاعدهٔ خود l599؛ بایت در راه: TestP32JoinInFlight
 		f(m, dark, a)
 		nw := &msub{m: m, idx: 2, dcMtr: &linkMeter{}}
 		m.mu.Lock()

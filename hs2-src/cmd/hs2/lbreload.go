@@ -570,12 +570,13 @@ type lbStatus struct {
 	Tou      []touPairStatus     `json:"lb_tou,omitempty"`      // the TCP-over-UDP carriers (lb_tou.go)
 	Dirs     map[string]string   `json:"lb_dirs,omitempty"`     // dir=auto: "local>remote" -> numbers and why (engine/lb_dirauto.go)
 	TouNote  string              `json:"lb_tou_note,omitempty"` // why a wished carrier is not there
+	Light    *engine.P33Light    `json:"light,omitempty"`       // the last minute's first-byte times (engine/p33_seen.go)
 }
 
 func lbStatusNow() lbStatus {
 	rt := curLB()
 	if rt == nil {
-		return lbStatus{}
+		return lbStatus{Light: engine.P33Last()}
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -597,6 +598,7 @@ func lbStatusNow() lbStatus {
 	}
 	s.Tou, s.TouNote = touStatusNow()
 	s.Dirs = dirStatusNow()
+	s.Light = engine.P33Last()
 	if st.PeerHas {
 		t := true
 		s.PeerAdvert = &t

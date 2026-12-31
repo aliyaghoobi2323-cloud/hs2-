@@ -277,7 +277,8 @@ func l559Loop(ctx context.Context, ready func() bool, serve func(io.ReadWriteClo
 
 // l559Once sends one probe and records its first-byte time.
 func l559Once(serve func(io.ReadWriteCloser) bool) {
-	a, b := net.Pipe()
+	a, pb := net.Pipe()
+	b := &p33User{Conn: pb} // p33_seen.go: the probe's carrier comes back in it
 	defer a.Close()
 	go func() {
 		if !serve(b) {
@@ -297,6 +298,7 @@ func l559Once(serve func(io.ReadWriteCloser) bool) {
 	}
 	us := l532Us(monoNano(time.Now()) - monoNano(t0))
 	l559Stat.h.observe(us)
+	p33ObsVia(p33TunTCP, b.via.Load(), us)
 	for {
 		o := l559Stat.max.Load()
 		if us <= o || l559Stat.max.CompareAndSwap(o, us) {
