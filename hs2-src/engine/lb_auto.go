@@ -105,11 +105,12 @@ func (b *LB) attach(link any, h lbHooks) {
 // minTwoLocked returns an eligible weighted path with fewer than two links when
 // the total (with this one) allows two per such path; else -1.
 func (b *LB) minTwoLocked(ok func(int) bool) int {
+	links := b.curLinksLocked()
 	live, n := 0, 1
 	for j, p := range b.paths {
 		if ok(j) && p.Weight > 0 {
 			live++
-			n += b.links[j]
+			n += links[j]
 		}
 	}
 	if live < 2 || n < 2*live {
@@ -117,7 +118,7 @@ func (b *LB) minTwoLocked(ok func(int) bool) int {
 	}
 	best := -1
 	for j, p := range b.paths {
-		if ok(j) && p.Weight > 0 && b.links[j] < 2 && (best < 0 || b.links[j] < b.links[best]) {
+		if ok(j) && p.Weight > 0 && links[j] < 2 && (best < 0 || links[j] < links[best]) {
 			best = j
 		}
 	}

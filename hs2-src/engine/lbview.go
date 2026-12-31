@@ -76,6 +76,9 @@ type LBPathView struct {
 	// NewPct: its share of the new user connections placed over the window
 	// (edge only; absent: none placed).
 	NewPct *float64 `json:"new_pct,omitempty"`
+	// NewUserPct (p49): NewPct without the subs that download stripes open;
+	// a path cut for its upload alone still takes those (lb_uploss.go).
+	NewUserPct *float64 `json:"new_user_pct,omitempty"`
 	// LossSrc: where LossDown comes from — "sender" (the dialing side's own
 	// TCP_INFO, reported) or "receiver" (this side's estimate from the
 	// peer's resends over what came in); LossDownRx keeps that estimate when
@@ -110,12 +113,13 @@ type pathLink struct {
 	suspect       bool
 	retiring      bool
 	picks         uint64 // edge: new user connections placed on it, all told
+	stripeDl      uint64 // of picks: download stripe subs
 	// peerPmtu / peerMss: the peer's path MTU and send MSS for this link, as
 	// its control messages carried them (0: none); mt135.
 	peerPmtu, peerMss uint32
 }
 
-type pathCounters struct{ rx, tx, rt, so, prt, si, np uint64 }
+type pathCounters struct{ rx, tx, rt, so, prt, si, np, ns uint64 }
 
 func (a *pathCounters) add(b pathCounters) {
 	a.rx += b.rx
@@ -125,6 +129,7 @@ func (a *pathCounters) add(b pathCounters) {
 	a.prt += b.prt
 	a.si += b.si
 	a.np += b.np
+	a.ns += b.ns
 }
 
 type pathSample struct {
@@ -159,7 +164,7 @@ func newPathView(exit bool) *pathView {
 }
 
 func linkCounters(l pathLink) pathCounters {
-	c := pathCounters{rx: l.rx, tx: l.tx, np: l.picks}
+	c := pathCounters{rx: l.rx, tx: l.tx, np: l.picks, ns: l.stripeDl}
 	if l.tsOK {
 		c.rt, c.so, c.si = l.ts.retrans, uint64(l.ts.segsOut), uint64(l.ts.segsIn)
 	}
@@ -178,7 +183,7 @@ func delta(cur, prev pathCounters) pathCounters {
 		}
 		return a
 	}
-	return pathCounters{d(cur.rx, prev.rx), d(cur.tx, prev.tx), d(cur.rt, prev.rt), d(cur.so, prev.so), d(cur.prt, prev.prt), d(cur.si, prev.si), d(cur.np, prev.np)}
+	return pathCounters{d(cur.rx, prev.rx), d(cur.tx, prev.tx), d(cur.rt, prev.rt), d(cur.so, prev.so), d(cur.prt, prev.prt), d(cur.si, prev.si), d(cur.np, prev.np), d(cur.ns, prev.ns)}
 }
 
 // push records a sample and returns the window's change and its length.
@@ -310,7 +315,7 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 			delete(v.acc, k)
 		}
 	}
-	var nps []uint64
+	var nps, nus []uint64
 	tot := &LBPathView{State: "ok"}
 	mtKeep := map[string]bool{}
 	for i := range rows {
@@ -327,7 +332,7 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 			v.acc[r.key] = a
 		}
 		d, dt := a.push(now)
-		nps = append(nps, d.np)
+		nps, nus = append(nps, d.np), append(nus, d.np-min(d.ns, d.np))
 		v.fill(r, a.cum, d, dt, ag[i].peer)
 		peerAny = peerAny || ag[i].peer
 		r.RTTp50, r.RTTp99 = pctl(ag[i].rtts, 50), pctl(ag[i].rtts, 99)
@@ -356,6 +361,12 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		for i := range rows {
 			f := round1pct(100 * float64(nps[i]) / float64(d.np))
 			rows[i].NewPct = &f
+		}
+	}
+	if nu := d.np - min(d.ns, d.np); nu > 0 {
+		for i := range rows {
+			f := round1pct(100 * float64(nus[i]) / float64(nu))
+			rows[i].NewUserPct = &f
 		}
 	}
 	tot.SharePct = round1pct(tot.SharePct)
@@ -613,7 +624,7 @@ func (m *LinkManager) viewLinks(keyOf func(ml *managedLink) string) []pathLink {
 		}
 		pl := pathLink{key: ml, users: int(ml.users.Load()), serving: ml.serving(), degraded: ml.degraded,
 			draining: ml.draining, suspect: ml.suspect, retiring: ml.retiring && !ml.degraded && !ml.draining,
-			picks: ml.steer.picksAll + uint64(ml.fpPicks.Load())}
+			picks: ml.steer.picksAll + uint64(ml.fpPicks.Load()), stripeDl: ml.steer.stripeDl}
 		if ml.mtr != nil {
 			pl.local, pl.remote = pathIPs(ml.mtr.path)
 			pl.path = ml.mtr.path

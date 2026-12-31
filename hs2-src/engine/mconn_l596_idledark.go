@@ -109,9 +109,11 @@ func (m *mConn) l596WatchLocked(off uint64) {
 	}
 	if l596N.Load() >= l603Cap.Load() {
 		l596Stat.full.Add(1)
+		m.r55.watch(2)
 		return
 	}
 	m.l596Reg, m.l596Off = true, off
+	m.r55.watch(1)
 	l596N.Add(1)
 	l596Stat.watch.Add(1)
 	l596Conns.Store(m, struct{}{})
@@ -136,6 +138,7 @@ func (m *mConn) l596Look(now time.Time, nowc int64) {
 	m.mu.Lock()
 	if !m.l596VisitLocked(now, nowc) {
 		m.l596Reg = false
+		m.r55.watch(3)
 		l596Conns.Delete(m)
 		l596N.Add(-1)
 	}
@@ -156,6 +159,7 @@ func (m *mConn) l596VisitLocked(now time.Time, nowc int64) bool {
 			continue
 		}
 		if !l596Silent(s, nowc) {
+			m.p55SlowLocked(s, now, nowc)    // HS2_P55_SLOWPAIR
 			calm = max(calm, p31PairCalm(s)) // HS2_P31_PAIRWATCH
 			continue
 		}
@@ -215,8 +219,14 @@ func (m *mConn) l596ResendLocked(s *msub, now time.Time, nowc int64) {
 		}
 	}
 	if b == nil {
+		m.r55.watch(4)
 		return
 	}
+	m.l596ResendToLocked(s, b, now, nil)
+}
+
+// l596ResendToLocked: ... به b؛ درست: چیزی رفت. take (اگر باشد) سقف کل است: نه، یعنی این نگاه چیزی نرود و نگاه بعد از نو.
+func (m *mConn) l596ResendToLocked(s, b *msub, now time.Time, take func(int) bool) bool {
 	cs := m.cs223SkipDelivered(fx212SkipHeld(b270SeqChunks(s, now), b), b)
 	k, nb := 0, 0
 	from := max(m.l596Off, s.l596End, s.l595End) // l599: an upload's bytes l595 gave to a live sub do not go twice
@@ -232,8 +242,13 @@ func (m *mConn) l596ResendLocked(s *msub, now time.Time, nowc int64) {
 		nb += c.n
 	}
 	if k == 0 {
-		return
+		m.r55.watch(5)
+		return false
 	}
+	if take != nil && !take(nb) {
+		return false
+	}
+	m.r55.watch(6)
 	cs = cs[:k]
 	s.l596End = cs[k-1].off + uint64(max(cs[k-1].n, 1)) // a FIN has no length: once too
 	pushFrontLocked(b, cs)
@@ -242,6 +257,7 @@ func (m *mConn) l596ResendLocked(s *msub, now time.Time, nowc int64) {
 	obs.mconnDupBytes.Add(uint64(nb))
 	m.tr.ev("l596: silent sub %d resent %d chunks (%d B) on sub %d", s.idx, k, nb, b.idx)
 	m.sendCond.Broadcast()
+	return true
 }
 
 func (m *mConn) l596DbgLocked(c *mchunk) {

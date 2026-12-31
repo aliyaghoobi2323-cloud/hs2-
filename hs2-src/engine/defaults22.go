@@ -142,7 +142,8 @@ func loadEnvKeys() {
 		retireKeepIdleFor = time.Duration(n) * time.Minute
 	}
 	lbCutNoNew = envOn("HS2_LB_CUT_NONEW")       // fl107 (lb_flap24.go, steerDrawLocked)
-	lbUpLoss = envOn("HS2_LB_UPLOSS")            // up148 (lb_uploss.go), edge, off
+	lbUpLoss = envOn("HS2_LB_UPLOSS")            // up148 (lb_uploss.go), edge, off (stage 56: downloads stall when a path loses both ways)
+	lbZDUGen = envOn("HS2_LB_ZDUGEN")            // p48 (lb_zdugen.go), the dialing side, off
 	lbStripeSteer = envOn("HS2_LB_STRIPE_STEER") // st149 (mconn_stripe_steer.go), both, default on since rel68b
 	stripeSteerLog = envOn("HS2_LB_STRIPE_STEER_LOG")
 	refillWait = msFromEnv(envDefault("HS2_REFILL_WAIT_MS"), 0)

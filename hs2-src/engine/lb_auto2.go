@@ -167,6 +167,8 @@ type q2Judge struct {
 	commonRuns int
 	// uncutAt: the last HS2_B337_UNCUT_DEBUG line (lb_fl337.go)
 	uncutAt time.Time
+	// rise: stepEdge's step up per path (nil: lb2RiseStep; lb_uploss.go)
+	rise func(k string) float64
 }
 
 func newQ2Judge(floor float64, localN, remN string, logf func(string, ...any)) *q2Judge {
@@ -453,11 +455,15 @@ func (j *q2Judge) targets() {
 // stepEdge moves the edge's applied weights toward the targets: down at once,
 // up by lb2RiseStep a reading.
 func (j *q2Judge) stepEdge() {
-	for _, q := range j.p {
+	for k, q := range j.p {
 		if q.target < q.factor {
 			q.factor = q.target
 		} else {
-			q.factor = math.Min(q.target, q.factor+lb2RiseStep)
+			step := lb2RiseStep
+			if j.rise != nil {
+				step = j.rise(k)
+			}
+			q.factor = math.Min(q.target, q.factor+step)
 		}
 		if q.factor < q.target && !q.cut && q.have && !j.allBad {
 			q.reason = "recovering"
@@ -684,14 +690,18 @@ func (b *LB) rebalance2() int {
 		b.mu.Unlock()
 		return 0
 	}
-	links := append([]int(nil), b.links...)
+	links := append([]int(nil), b.curLinksLocked()...)
+	cur, curTotal := b.curInstLocked(), 0 // HS2_LB_ZDUGEN: an older process's links are neither counted nor retired here
+	for _, n := range links {
+		curTotal += n
+	}
 	type cand struct {
 		path   int
 		retire func() bool
 	}
 	byPath := map[int][]func() bool{}
 	for k, i := range b.held {
-		if h, ok := b.hooks[k]; ok && h.retire != nil {
+		if h, ok := b.hooks[k]; ok && h.retire != nil && !zduOlder(h.mtr, cur) {
 			byPath[i] = append(byPath[i], h.retire)
 		}
 	}
@@ -713,7 +723,7 @@ func (b *LB) rebalance2() int {
 		for j := range b.paths {
 			share := 0.0
 			if b.eligibleLocked(j, now) {
-				share = float64(total) * float64(eff[j]) / float64(w)
+				share = float64(curTotal) * float64(eff[j]) / float64(w)
 			}
 			d := float64(links[j]) - share
 			if len(byPath[j]) > 0 && (over < 0 || d > overBy) {
@@ -855,6 +865,7 @@ type steerLink struct {
 	segsOut  uint32
 	off      bool // a cut path's link beyond the lb2Keep that take new connections
 	picksAll uint64
+	stripeDl uint64 // of picksAll: download stripe subs (pickStripe), for the view's NewUserPct
 	acked    uint64 // HS2_LB_SILENT: bytes acked at the last tick
 }
 
@@ -1056,8 +1067,9 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 	}
 	if st.up != nil { // HS2_LB_UPLOSS (lb_uploss.go)
 		st.up.tick(now, alive)
+		st.up.eff, st.up.only = nil, nil
 		if st.active {
-			st.up.fold(st.repShare, st.repFactor, st.repLoss, st.repCut)
+			st.up.fold(st.repSet, st.repShare, st.repFactor, st.repLoss, st.repCut)
 		}
 	}
 	m.steerRescueLocked(byPath) // HS2_LB_RESCUE (lb_rescue.go)

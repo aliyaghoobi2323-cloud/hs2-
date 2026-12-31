@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p30 && chmod 755 /usr/local/bin/hs2-rel69r15p30
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p32 93b08c51
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p33 && chmod 755 /usr/local/bin/hs2-rel69r15p33
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p33 31ed5608
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,9 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p33** (no wire change; a mixed rc15p32/rc15p33 pair works; upgrade Kharej first, then Iran; go
+  back Iran first): a small message or reply that waits behind the queue of a slow link goes once more on another path. **on**, off with
+  `HS2_P55_SLOWPAIR=0` on both servers. The full gain needs both servers on rc15p33;
 - **before rel69r-rc15p32** (no wire change, a mixed rc15p31/rc15p32 pair works; upgrade Kharej first, then Iran; go back Iran first):
   users leave a cut path sooner. **on**, off with `=0`: `HS2_P31_LIVECAP`, `HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH`, `HS2_L627_FIRSTWAIT`,
   `HS2_L627_ACKDST`, `HS2_P32_ACKPROOF`, `HS2_P32_JOINWATCH`, `HS2_R39_HOLDLONE`. The full gain needs both servers on rc15p32;
@@ -1522,7 +1525,8 @@ The table is `hs2-src/envdef/envdef.go` row for row (132 keys). Not in it on
 purpose: `HS2_MCONN_STRIPE_JUMP_MS` (no proven gain). `HS2_QUEUE_CTL_UP` was
 opt-in until rel69a (rel58v measured echo p99 +10 ms without _KEEP); rel69a
 turns it on together with `_FAST` and `_KEEP` (CHANGELOG rel69a). Opt-in keys, off unless set
-(see CHANGELOG): `HS2_LB_UPLOSS` (Iran; judge of upload-only loss). Off unless set
+(see CHANGELOG): `HS2_LB_UPLOSS` (Iran; judge of upload-only loss; leave it off:
+with a path that loses both ways some downloads stall), `HS2_LB_ZDUGEN` (Kharej, with `HS2_ZDU`). Off unless set
 since rel68: `HS2_MCONN_RESCUE_RST` (rr166) (`HS2_SMUX_SENDBATCH`, lk179, is on in code since rc15p11),
 `HS2_MCONN_STRIPE_DL_SHARE` / `_HEADROOM` (dl18x); since rel68b:
 `HS2_MCONN_STRIPE_UPGATE_HYST` (ul197), `HS2_MCONN_DARKCALL_TRACE` (cs194). The lab
@@ -1538,6 +1542,9 @@ older behaviour.
 |-----|---------|------|------|
 | `HS2_MCONN_RESCUE_REC` | on (`=0` off) | both | records-mode rescue rides `HS2_MCONN_RESCUE` |
 | `HS2_MCONN_RESCUE_IDEM` (rs169, rel67b) | on (`=0` off) | both | idempotent rescue under `HS2_MCONN_RESCUE_RETRY`: a RESCUE repeated by the edge's retry is answered again (the answer kept 60 s) instead of refused with a reset; a late answer on a replaced join counts; no raw retry when no records ring covers the bytes; a peer that read past this side's raw count needs nothing resent. No wire change |
+| `HS2_P55_SLOWPAIR` (rc15p33) | on (`=0` off) | both; no wire change | bytes that a light connection left for 0.4 to 1 s behind a slow, not silent, link go once more on its live sub on another path; Iran opens a second sub for a lone one whose link's ping takes 1 s or more. The whole process sends at most 512 KB/s of such copies, or 64 B/s per open connection when that is more. Counter `p55 slowpair` |
+| `HS2_LB_UPLOSS` (reworked in rc15p33) | **off** (`=1` on) | Iran | a path that loses packets only from Iran to Kharej loses its share of new connections. Leave it off: in the lab, with 20 % loss both ways on one path, 17 downloads broke in 9 of 23 runs with it on and none in 20 runs with it off or on rc15p32; the cause is open |
+| `HS2_LB_ZDUGEN` (rc15p33) | **off** (`=1` on) | Kharej, with `HS2_ZDU` | the balancer leaves the links of a draining Iran process out of its per-path counts. Its gain is not proven |
 | `HS2_P31_LIVECAP`, `HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH` (rc15p32) | on (`=0` off) | see text | a connection whose links all died gets a rescue link even when it already has more than 3 (Iran); a link that is written to but no longer acked is left without waiting for the TCP retransmit timeout; a message stuck on two dead links reaches the third, live one |
 | `HS2_L627_FIRSTWAIT`, `HS2_L627_ACKDST` (rc15p32) | on (`=0` off) | Iran | a new connection whose first link is silent is opened again on another link, chosen among links with fresh TCP acks |
 | `HS2_P32_ACKPROOF`, `HS2_P32_JOINWATCH` (rc15p32) | on (`=0` off) | both | kept bytes are dropped only when TCP acked them, not because the link was read; a link that joins next to one with bytes in flight is watched too |

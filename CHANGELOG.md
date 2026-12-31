@@ -22,6 +22,23 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p33 — GitHub release 2027-01-01: rel69r-rc15p32 + small messages no longer wait behind a slow link
+
+Source = branch p58-rc15p33r9 (code `a6b478a5`), since rel69r-rc15p32 `15cf4cf7`. No wire change on the links.
+
+- `HS2_P55_SLOWPAIR` (both sides, on, `=0` off): the small message or reply of a quiet connection waited 3 s and more behind the queue of a
+  slow but not silent link, although a second sub on another path was live. Such bytes go once more on the other path after 0.4 to 1 s;
+  Iran opens the second sub for a lone one whose link's ping takes 1 s or more. The copies have a process-wide cap. Counter `p55 slowpair`.
+- Lab, 72 pairs on two hosts, 6000 connections, 20 % loss both ways on the IPv6 path from second 130, rc15p32 : rc15p33: connections with a
+  stall over 3 s 6672 : 154, runs with such a stall 52 : 34 of 72, failed or broken 574 : 3 (482 of the 574 in two runs), new connections
+  slower than 120 ms x0.90 (one-sided 95 % upper bound 1.00), light p99 x1.048 (upper bound 1.090), download x1.001. Extra copies 0.58 % of
+  the download bytes, 0.09 % before.
+- Full engine test: 2041 tests, 2038 passed, 2 skipped, 1 failed (`TestServeReverseLinkReportsWhyItEnded`); it is intermittent, not new:
+  repeated on this build and on rc15p32 it failed in 5 of 40 and 5 of 39 runs.
+- In the tree but off: `HS2_LB_UPLOSS` (reworked; with loss both ways on a path some downloads stall, cause open), `HS2_LB_ZDUGEN` (gain not
+  proven), `HS2_R55_TRACE` (lab trace).
+- Path status: new field `new_user_pct`, the share of new user connections without the subs that download stripes open.
+
 ## rel69r-rc15p32 — GitHub release 2026-12-31: rel69r-rc15p31 + users leave a cut path sooner
 
 Source = branch p46-rc15p32r4 (code `15cf4cf7`), since rel69r-rc15p31 `62969ec4`. No wire change on the links.

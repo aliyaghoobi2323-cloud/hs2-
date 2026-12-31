@@ -40,7 +40,7 @@ func l517LogPart() string {
 		return ""
 	}
 	return fmt.Sprintf(" · l517 div marks %d both %d iran %d fall %d none %d",
-		l517Stat.marks.Load(), l517Stat.both.Load(), l517Stat.iran.Load(), l517Stat.fall.Load(), l517Stat.none.Load()) + l579LogPart()
+		l517Stat.marks.Load(), l517Stat.both.Load(), l517Stat.iran.Load(), l517Stat.fall.Load(), l517Stat.none.Load()) + upDivLogPart() + l579LogPart()
 }
 
 // l517DivMark in an avoid list: the avoid keys of the conn's live subs.
@@ -127,6 +127,11 @@ func (m *LinkManager) l517WidenNLocked(avoid []any, mk *l517DivMark, both bool) 
 
 // l517Pick (pickPlaneCallSkip): the diverse picks first, then pick(avoid).
 func (m *LinkManager) l517Pick(avoid []any, mk *l517DivMark, pick func([]any) (Link, func(), bool)) (Link, func(), bool) {
+	if lbUpLoss { // HS2_LB_UPLOSS (lb_uploss.go): not onto an upload-lossy path for the sake of its IP
+		if l, rel, ok := m.upDivPick(avoid, mk, pick); ok {
+			return l, rel, true
+		}
+	}
 	rd := l663On.Load() && l668Cut() // l663: فهرست‌ها تنها خوانده می‌شوند
 	var wb, wi []any
 	var nb, ni int

@@ -142,7 +142,20 @@ func (m *LinkManager) stripeCutLocked(ml *managedLink) bool {
 	if st == nil || !st.active {
 		return false
 	}
+	if st.up != nil && st.up.only[mlPath(ml)] {
+		return false // cut for its upload alone (lb_uploss.go): downloads may use it, stripeSendCutLocked keeps uploads off
+	}
 	return st.repCut[mlPath(ml)] || ml.steer.off
+}
+
+// stripeSendCutLocked is stripeCutLocked for what this side (Iran) sends: a
+// path cut for its upload alone counts too. Caller holds m.mu.
+func (m *LinkManager) stripeSendCutLocked(ml *managedLink) bool {
+	if m.stripeCutLocked(ml) {
+		return true
+	}
+	st := m.steer
+	return lbStripeSteer && ml != nil && st != nil && st.active && st.up != nil && st.up.only[mlPath(ml)]
 }
 
 // stripeSteerLog (HS2_LB_STRIPE_STEER_LOG=1, or the key itself): every 10 s
@@ -221,7 +234,7 @@ func stripeSteerLogLocked(p *stripeSteerPickLog) {
 func (m *LinkManager) stripeSteerMarkLocked() {
 	for _, ml := range m.links {
 		if ml.mtr != nil {
-			ml.mtr.steerCut.Store(m.stripeCutLocked(ml))
+			ml.mtr.steerCut.Store(m.stripeSendCutLocked(ml))
 		}
 	}
 }

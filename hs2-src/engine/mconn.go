@@ -861,6 +861,8 @@ type mConn struct {
 	trRx  *mtraceRx // per-sub trace (mconn_trace_subs.go; under r.mu)
 	nsubs int
 
+	r55 r55Ref // HS2_R55_TRACE (r55_trace.go)
+
 	rawState  // lite with capMConnRaw: the first sub carries raw bytes until an upgrade
 	callState // HS2_MCONN_CALL (mconn_call.go)
 
@@ -2300,6 +2302,14 @@ func (m *mConn) recvFin(off uint64) {
 
 // Read returns the peer's bytes in order; io.EOF after its FIN.
 func (m *mConn) Read(p []byte) (int, error) {
+	n, err := m.read0(p)
+	if r55On {
+		m.r55Read(n)
+	}
+	return n, err
+}
+
+func (m *mConn) read0(p []byte) (int, error) {
 	if m.rawR.Load() {
 		if n, err, done := m.readRaw(p); done {
 			return n, err

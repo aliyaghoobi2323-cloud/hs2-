@@ -320,7 +320,7 @@ func (b *LB) acquireLocked() (i int, probe bool) {
 		i = b.minTwoLocked(ok)
 	}
 	if i < 0 {
-		i = pickLargestRemainder(b.effWeightsLocked(), b.links, ok, prim)
+		i = pickLargestRemainder(b.effWeightsLocked(), b.curLinksLocked(), ok, prim) // HS2_LB_ZDUGEN (lb_zdugen.go)
 	}
 	b.links[i]++
 	b.dials[i]++

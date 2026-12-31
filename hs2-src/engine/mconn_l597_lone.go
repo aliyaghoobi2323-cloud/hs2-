@@ -477,6 +477,7 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	if m.ended || m.closing || m.handshaking || m.peerFin || m.wclosed && !(raw && l608HcOK()) || len(m.subs) != 1 || m.mode != planeLight || m.stN > 0 ||
 		age > l597Until && !(hcw && age <= l613HcUntil) {
 		m.l613TraceLookLocked("end", at, nowc)
+		m.r55.lone(1)
 		m.mu.Unlock()
 		return
 	}
@@ -485,9 +486,11 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	m.mu.Unlock()          // نگاه به لینک قفل LinkManager را می‌گیرد
 	l597Stat.looks.Add(1)
 	soft := hcw && l620Soft.Load() // HS2_L620_SOFTHC: این نگاه چیزی را نمی‌شکند، پس زودتر
-	if soft && !l620Dark(s, key, nowc) || !soft && !l597Dark(s, key, nowc) {
+	if soft && !l620Dark(s, key, nowc) || !soft && !l597Dark(s, key, nowc) && (raw || !p55LoneSlow(s, at, nowc)) {
 		m.l613TraceLook("notdark", at, nowc)
-		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at || hcw {
+		m.r55.lone(2)
+		if mtr := dcMeterOf(s); mtr == nil || mtr.lastRd.Load() <= at || hcw || !raw && p55LoneOpen(s, at, nowc) {
+			m.r55.lone(3)
 			if hcw {
 				l613HcStat.looks.Add(1)
 			}
@@ -497,6 +500,7 @@ func (m *mConn) l597Look(at int64, off uint64) {
 	}
 	if !l597AltHeard(s, rw, nowc) {
 		l597Stat.noAlt.Add(1)
+		m.r55.lone(4)
 		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
@@ -506,11 +510,13 @@ func (m *mConn) l597Look(at int64, off uint64) {
 		!s.dead && !s.retired && !now.Before(m.lightRetryAt) && m.rawW.Load() == raw && (!raw || m.rescueEligibleLocked(now) || m.wclosed && hc && m.l608EligibleLocked(now)) && l573Take(now)
 	if !ok {
 		m.l613TraceLookLocked("notok", at, nowc)
+		m.r55.lone(5)
 		m.mu.Unlock()
 		time.AfterFunc(poll, func() { m.l597Look(at, off) })
 		return
 	}
 	m.lightOpening = true
+	m.r55.lone(6)
 	m.tr.ev("l597: lone sub %d silent %v after a send: another link now (raw %v)", s.idx, time.Duration(nowc-at).Round(time.Millisecond), raw)
 	if raw {
 		m.mu.Unlock()

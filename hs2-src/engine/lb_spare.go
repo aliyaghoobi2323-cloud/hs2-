@@ -40,13 +40,14 @@ func (b *LB) setSpare(f func(n int) int) {
 // (dials in flight count). None before the first link is up (startup is the
 // pool's own fill) or with one live path. Caller holds b.mu.
 func (b *LB) minDeficitLocked(now time.Time) int {
+	links := b.curLinksLocked()
 	live, total, need := 0, 0, 0
 	for j, p := range b.paths {
-		total += b.links[j]
+		total += links[j]
 		if p.Weight > 0 && b.eligibleLocked(j, now) {
 			live++
-			if b.links[j] < lb2Keep {
-				need += lb2Keep - b.links[j]
+			if links[j] < lb2Keep {
+				need += lb2Keep - links[j]
 			}
 		}
 	}
@@ -118,9 +119,10 @@ func (b *LB) spareForGap(now time.Time) bool {
 		return false
 	}
 	eff := b.effWeightsLocked()
+	links := b.curLinksLocked()
 	total, w := 0, 0
 	for j := range b.paths {
-		total += b.links[j]
+		total += links[j]
 		if b.eligibleLocked(j, now) {
 			w += eff[j]
 		}
@@ -136,7 +138,7 @@ func (b *LB) spareForGap(now time.Time) bool {
 		if b.eligibleLocked(j, now) {
 			share = float64(total) * float64(eff[j]) / float64(w)
 		}
-		d := float64(b.links[j]) - share
+		d := float64(links[j]) - share
 		if d > overBy {
 			over, overBy = j, d
 		}

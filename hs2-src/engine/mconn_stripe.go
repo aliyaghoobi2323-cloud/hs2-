@@ -1047,6 +1047,9 @@ func (m *LinkManager) pickStripeWhyCore(avoid []any) (Link, func(), bool, bool) 
 		m.stripeAskLocked(m.now(), stripeWantOf(avoid)) // the free link it took, again
 	}
 	m.placeLocked(chosen)
+	if !(hinted && hint.up) {
+		chosen.steer.stripeDl++ // lbview.go: not a new user connection
+	}
 	m.stripeSteerNoteLocked(chosen) // HS2_LB_STRIPE_STEER(_LOG) (mconn_stripe_steer.go)
 	if bestRes {
 		chosen.stripeRes = time.Time{}       // its hold passes to the sub
