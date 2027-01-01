@@ -40,6 +40,7 @@ type PathConfig struct {
 	Name       string   `json:"name"`                // status file name
 	Tun        string   `json:"tun"`                 // interface, "tou..." (an old one of that name is replaced)
 	Initiate   bool     `json:"initiate"`            // exactly one side: Kharej in a reverse path, Iran in a direct one
+	Proto      string   `json:"proto,omitempty"`     // "" is UDP; "gre": IPv4 protocol 47, the ports are ignored (gre_linux.go)
 	Local      string   `json:"local"`               // outer ip:port to bind
 	Remote     string   `json:"remote"`              // outer ip:port of the other side (its port is learned when it differs)
 	InnerLocal string   `json:"inner_local"`         // inner IPv4 of this side
@@ -144,9 +145,19 @@ func (p *PathConfig) check() (err error) {
 	}
 	p.local = netip.AddrPortFrom(p.local.Addr().Unmap(), p.local.Port())
 	p.remote = netip.AddrPortFrom(p.remote.Addr().Unmap(), p.remote.Port())
+	switch p.Proto {
+	case "":
+	case protoGRE:
+		if !p.local.Addr().Is4() || !p.remote.Addr().Is4() || p.local.Addr().IsUnspecified() || p.remote.Addr().IsUnspecified() {
+			return errors.New("proto gre: local and remote must be IPv4 addresses")
+		}
+		p.local, p.remote = netip.AddrPortFrom(p.local.Addr(), 0), netip.AddrPortFrom(p.remote.Addr(), 0)
+	default:
+		return fmt.Errorf("proto %q: must be gre or left out", p.Proto)
+	}
 	// the initiating side may take any port of its own (0), the other side then
 	// learns it (its remote port may be 0)
-	if p.local.Port() == 0 && !p.Initiate || p.remote.Port() == 0 && p.Initiate || p.remote.Addr().IsUnspecified() {
+	if p.Proto == "" && (p.local.Port() == 0 && !p.Initiate || p.remote.Port() == 0 && p.Initiate || p.remote.Addr().IsUnspecified()) {
 		return errors.New("local and remote need a port, remote an address")
 	}
 	if p.local.Addr().Is4() != p.remote.Addr().Is4() {
@@ -175,6 +186,9 @@ func (p *PathConfig) check() (err error) {
 	p.outerIPUDPSize = 28
 	if p.remote.Addr().Is6() {
 		p.outerIPUDPSize = 48
+	}
+	if p.Proto == protoGRE {
+		p.outerIPUDPSize = 20 + greLen
 	}
 	p.innerMTU = p.OuterMTU - p.outerIPUDPSize - overhead
 	if p.innerMTU < minInnerMTU || p.OuterMTU > 1500 {

@@ -4745,15 +4745,16 @@ def dir_txt(d, n, links):
     if not d: return live if links else "-"
     if 0 < n < links: return "%s %d/%d" % ("direct" if d == "direct" else d + ARW + "direct", n, links)
     return d if not links or d == live else d + ARW + live
-# What a path's links run in: TCP, or TCP inside UDP (hs2 lb via). An hs2 without
-# "via" runs TCP only. "udp>TCP": set udp, nothing runs in UDP now.
+# What a path's links run in: TCP, or TCP inside UDP or GRE (hs2 lb via). An hs2
+# without "via" runs TCP only. "udp>TCP": set udp, nothing runs in UDP now.
 def via_txt(v, n, links):
-    if not links: return {"udp": "UDP", "auto": "auto"}.get(v, "TCP")
-    live = "UDP" if n == links else "UDP %d/%d" % (n, links) if n else "TCP"
-    if v == "auto" or v == "udp" and not n: return v + ARW + live
+    if not links: return {"udp": "UDP", "gre": "GRE", "auto": "auto"}.get(v, "TCP")
+    w = "GRE" if v == "gre" else "UDP"
+    live = w if n == links else "%s %d/%d" % (w, n, links) if n else "TCP"
+    if v == "auto" or v in ("udp", "gre") and not n: return v + ARW + live
     return live
 def via_col(v, n, links):
-    return Y if v == "udp" and links and not n else ""
+    return Y if v in ("udp", "gre") and links and not n else ""
 def dir_col(d, n, links):
     if d == "direct" and links and not n: return Y   # set direct, running reverse
     return ""
@@ -4822,6 +4823,9 @@ def agg(keyf, skip=()):
         r["via"] = via_txt(r["vset"], r.get("ul", 0), r["links"])
         if len(vs) > 1 and 0 < r.get("ul", 0) < r["links"]:   # its paths differ: some run in UDP, the rest in TCP
             r["via"] = "TCP+UDP %d/%d" % (r["ul"], r["links"])
+        if len(vs) > 1 and "gre" in vs and r.get("ul", 0):
+            w = (["TCP"] if r["ul"] < r["links"] else []) + (["UDP"] if vs & {"udp", "auto"} else []) + ["GRE"]
+            r["via"] = "+".join(w) + ("" if r["ul"] == r["links"] else " %d/%d" % (r["ul"], r["links"]))
         r["loss"] = ls / lw if lw else None
         r["uloss"] = uls / ulw if ulw else None
         r["est"] = est
@@ -5228,7 +5232,7 @@ def paths_view():
     print("  " + D + " · ".join(l2) + Z)
     print("  " + D + " · ".join(l3) + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
-    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP / GRE: the same encrypted TCP inside UDP or GRE (n/m = links in it, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
     if side == "listen":
         print("  " + D + "Rows are the addresses this server is reached on; " +
               ("targets and shares as the Kharej server reports them." if rep else "targets split the live links by its shares.") + Z)
@@ -5293,7 +5297,7 @@ def legend():
     print("  " + D + "STREAMS = user streams on its links (a connection rides 2+) · LINKS = live/target · CUTS = auto cuts in the last 24 h" + Z)
     print("  " + D + "MTU = path MTU median, the lower direction (min = its lowest link) · red under 1280, yellow a link under 1280 or a drop in 10 min" + Z)
     if HASDIR: print("  " + D + "DIR = who opens the connection: reverse = Kharej, direct = Iran, auto = chosen by itself (set%snow; n/m = links turned so far)" % ARW + Z)
-    if HASDIR: print("  " + D + "PROTO = TCP, or UDP: the same encrypted TCP inside UDP (n/m = links in UDP, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
+    if HASDIR: print("  " + D + "PROTO = TCP, or UDP / GRE: the same encrypted TCP inside UDP or GRE (n/m = links in it, the rest are TCP spares; auto%snow = chosen by itself; TCP+UDP = a Kharej IP whose Iran IPs differ, MTU low-high then)" % ARW + Z)
     more = []
     src = {"advert": "the other server's announcement", "local": "this config",
            "announces": "this config (announced to the other server)"}.get(st.get("lb_source", ""), "")
@@ -5320,7 +5324,7 @@ else:
 keys = [("p", "paths", "paths"), ("m", "matrix", "matrix"), ("k", "kharej", "Kharej IPs"), ("h", "help", "help")]
 foot = "  ".join(("%s[%s] %s%s" % (B, k, n, Z + D)) if v == view else "[%s] %s" % (k, n) for k, v, n in keys)
 print()
-print("  " + D + foot + "  " + Z + B + "[e] change direction / TCP-UDP" + Z + D + "  [Enter] back · every 3 s" + Z)
+print("  " + D + foot + "  " + Z + B + "[e] change direction / TCP-UDP-GRE" + Z + D + "  [Enter] back · every 3 s" + Z)
 PY
 }
 
@@ -5341,7 +5345,7 @@ for x in (c.get("lb") or {}).get("iran") or []:
     d = sum(p.get("direct_links", 0) for p in ps); u = sum(p.get("udp_links", 0) for p in ps)
     part = lambda k, a, b: "-" if not n else b if not k else a if k == n else "%s %d/%d" % (a, k, n)
     print("|".join([ip, x.get("dir") or "reverse", part(d, "direct", "reverse"),
-                    x.get("via") or "tcp", part(u, "UDP", "TCP"), str(n)]))
+                    x.get("via") or "tcp", part(u, "GRE" if x.get("via") == "gre" else "UDP", "TCP"), str(n)]))
 PY
 }
 # lb_set_run UNIT ARGS…: one `hs2 lb` change, then the trial's confirmation.
@@ -5372,6 +5376,7 @@ lb_set(){ # unit cfg
     echo >&2; hr; say " ${C_B}$(nm_t "Direction and protocol" "جهت و پروتکل") — $u${C_0}"; hr
     say "  $(nm_t "They are set on the Iran server, on this same screen (key e)." "این‌ها روی سرور ایران و در همین صفحه (کلید e) تنظیم می‌شوند.")"
     say "  $(nm_t "This server only opens the UDP port:" "این سرور فقط پورت UDP را باز می‌کند:") $(python3 -c 'import json,sys; print(((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("port") or "off")' "$cfg" 2>/dev/null || echo "?")"
+    nm_has_gre && say "  $(nm_t "GRE for the addresses Iran sets to gre (key o of the tunnel menu):" "GRE برای آی‌پی‌هایی که ایران روی gre گذاشته (کلید o منوی تانل):") $(python3 -c 'import json,sys; print("on" if ((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("gre") else "off")' "$cfg" 2>/dev/null || echo "?")"
     pause; return 0
   fi
   while :; do
@@ -5392,14 +5397,16 @@ lb_set(){ # unit cfg
     IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
     say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
     say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets and UDP does not)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
+    nm_has_gre && say "  $(printf '%-9s' "")    7) GRE   $(nm_t "(IPv4 only; for a route that drops both TCP and UDP. TCP while GRE is dead)" "(فقط IPv4؛ برای مسیری که هم TCP و هم UDP را می‌اندازد. تا وقتی GRE قطع است TCP)")"
     say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (measures both; changes only when the other is clearly better)" "خودکار (هر دو را می‌سنجد؛ فقط اگر دیگری به‌روشنی بهتر بود عوض می‌کند)")"
     read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
     ex=()
     case "$k" in
-      1|2|3)
+      1|2|3|7)
+        [ "$k" != 7 ] || nm_has_gre || continue
         nm_has_via || { warn "$(nm_t "This hs2 has no UDP." "این نسخه UDP ندارد.")"; pause; continue; }
-        nm_run_via "$u" || continue
-        case "$k" in 1) k=tcp ;; 2) k=udp ;; *) k=auto ;; esac
+        if [ "$k" = 7 ]; then nm_run_via "$u" lbgre || continue; else nm_run_via "$u" || continue; fi
+        case "$k" in 1) k=tcp ;; 2) k=udp ;; 7) k=gre ;; *) k=auto ;; esac
         ex=(via --ip "$ip" "$k") ;;
       4|5|6)
         nm_has_dir || { warn "$(nm_t "This hs2 has no direction setting." "این نسخه تنظیم جهت ندارد.")"; pause; continue; }
@@ -6630,13 +6637,15 @@ nm_tunnel_actions(){ # unit
 # binary without `hs2 lb` falls back to the classic LB screen.
 nm_has_dir(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbdir( |$)"; }   # l689
 nm_has_via(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbvia( |$)"; }   # TCP over UDP
+nm_has_gre(){ "$BIN" version --features 2>/dev/null | grep -qE "^features:.* lbgre( |$)"; }   # ... and over GRE
 # The tunnel itself may still run an older hs2 than this command: it would not
 # know the setting.
-nm_run_via(){ # unit
+nm_run_via(){ # unit [feature]
   local pid
   pid=$(systemctl show -p MainPID --value "$1" 2>/dev/null) || pid=""
   case "$pid" in ''|0) return 0 ;; esac
-  "/proc/$pid/exe" version --features 2>/dev/null | grep -qE "^features:.* lbvia( |$)" && return 0
+  "/proc/$pid/exe" version --features 2>/dev/null | grep -qE "^features:.* ${2:-lbvia}( |$)" && return 0
+  if [ "${2:-}" = lbgre ]; then warn "$(nm_t "This tunnel still runs an older hs2 without GRE: upgrade the tunnel first." "این تانل هنوز نسخهٔ قدیمی‌تری اجرا می‌کند که GRE ندارد؛ اول خود تانل را ارتقا دهید.")"; nm_pause; return 1; fi
   warn "$(nm_t "This tunnel still runs an older hs2 without UDP: upgrade the tunnel first." "این تانل هنوز نسخهٔ قدیمی‌تری اجرا می‌کند که UDP ندارد؛ اول خود تانل را ارتقا دهید.")"
   nm_pause; return 1
 }
@@ -6664,11 +6673,11 @@ nm_lb(){
     say "   6) $(nm_t "Split weights equally" "تقسیم مساوی وزن‌ها")"
     say "   7) $(nm_t "Park an IP for N hours (weight 0, restored by itself)" "پارک یک IP برای N ساعت (وزن ۰، خودکار برمی‌گردد)")   8) $(nm_t "Unpark" "خروج از پارک")"
     if nm_has_dir; then
-      say "   ${C_B}e) $(nm_t "Direction and protocol of each IP: reverse / direct / auto · TCP / UDP / auto" "جهت و پروتکل هر IP: ریورس / دایرکت / خودکار · TCP / UDP / خودکار")${C_0}"
+      say "   ${C_B}e) $(nm_t "Direction and protocol of each IP: reverse / direct / auto · TCP / UDP / GRE / auto" "جهت و پروتکل هر IP: ریورس / دایرکت / خودکار · TCP / UDP / GRE / خودکار")${C_0}"
       say "   a) $(nm_t "Accept direct paths: domain certificate (Kharej server)" "پذیرش مسیر دایرکت: گواهی دامنه (سرور خارج)")"
     fi
     if nm_has_via; then
-      say "   o) $(nm_t "Open the UDP port for these carriers (Kharej server)" "باز کردن پورت UDP برای این حامل‌ها (سرور خارج)")   s) $(nm_t "Carrier status" "وضعیت حامل‌ها")"
+      say "   o) $(nm_t "Open the UDP port (and GRE) for these carriers (Kharej server)" "باز کردن پورت UDP (و GRE) برای این حامل‌ها (سرور خارج)")   s) $(nm_t "Carrier status" "وضعیت حامل‌ها")"
     fi
     if [ "$NM_MODE" = advanced ]; then
       say "   9) $(nm_t "Weights editor (ip=w,…; sum 100)" "ویرایش وزن‌ها (ip=w,…؛ جمع ۱۰۰)")   m) $(nm_t "Mode fixed / auto" "حالت ثابت / خودکار")"
@@ -6717,10 +6726,10 @@ nm_lb(){
          nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
          nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;
       u|U) nm_has_via || continue; nm_run_via "$NM_U" || continue
-         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; UDP while TCP loses packets, then back." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP افت بالا دارد UDP، بعد برگشت به TCP.")"
+         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; UDP while TCP loses packets, then back. gre = as udp, inside GRE (IPv4 only), for a route that drops TCP and UDP." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP افت بالا دارد UDP، بعد برگشت به TCP. gre = مانند udp ولی داخل GRE (فقط IPv4)، برای مسیری که TCP و UDP را می‌اندازد.")"
          nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
-         nm_ask w "$(nm_t "Carrier (tcp/udp/auto): " "حامل (tcp/udp/auto): ")"
-         case "$w" in tcp|udp|auto) ;; *) continue ;; esac
+         nm_ask w "$(nm_t "Carrier (tcp/udp/auto/gre): " "حامل (tcp/udp/auto/gre): ")"
+         case "$w" in tcp|udp|auto) ;; gre) nm_run_via "$NM_U" lbgre || continue ;; *) continue ;; esac
          nm_lock && { nm_lbx via -u "$NM_U" --ip "$ip" "$w"; nm_unlock; nm_pause; } ;;
       o|O) nm_has_via || continue; nm_run_via "$NM_U" || continue
          nm_ask w "$(nm_t "UDP port (or off): " "پورت UDP (یا off برای خاموش): ")"; [ -n "$w" ] || continue
@@ -6728,6 +6737,10 @@ nm_lb(){
          case "$w" in *[!0-9]*) warn "$(nm_t "Not a port number." "شمارهٔ پورت نیست.")"; continue ;; esac
          nm_ask h "$(nm_t "A separate IPv4 of this server for UDP (Enter = each path's own IP): " "یک IPv4 جدا از همین سرور برای UDP (Enter = همان IP هر مسیر): ")"
          ex=(); [ -n "$h" ] && ex+=(--ip "$h")
+         if nm_has_gre; then
+           nm_ask h "$(nm_t "Take GRE (IP protocol 47) too, for the addresses Iran sets to gre? (y/n, Enter = as it is): " "GRE (پروتکل ۴۷) هم برای آی‌پی‌هایی که ایران روی gre گذاشته پذیرفته شود؟ (y/n، Enter = بی‌تغییر): ")"
+           case "$h" in y|Y) nm_run_via "$NM_U" lbgre || continue; ex+=(--gre) ;; n|N) ex+=(--gre=false) ;; esac
+         fi
          nm_lock && { nm_lbx udp-listen -u "$NM_U" --port "$w" ${ex[@]+"${ex[@]}"}; nm_unlock; nm_pause; } ;;
       s|S) nm_has_via || continue; nm_lbx status -u "$NM_U"; nm_pause ;;
       9) [ "$NM_MODE" = advanced ] || continue

@@ -1157,7 +1157,9 @@ func (realCreator) remove(unit, cfgPath string) {
 	// forever against a tunnel that is gone
 	exec.Command("systemctl", "disable", "--now", "hs2-alert-"+unit+".timer").Run()
 	// its TCP-over-UDP carrier (lb_tou.go), before the files it reads go
-	exec.Command("systemctl", "disable", "--now", "hs2-tou@"+strings.TrimSuffix(filepath.Base(cfgPath), ".json")+".service").Run()
+	for _, k := range touKinds {
+		exec.Command("systemctl", "disable", "--now", k.unit(cfgPath)).Run()
+	}
 	removeUnitFiles(unit, cfgPath)
 	exec.Command("systemctl", "daemon-reload").Run()
 	exec.Command("systemctl", "reset-failed", unit).Run()
@@ -1175,6 +1177,7 @@ func removeUnitFiles(unit, cfgPath string) {
 	os.Remove(peerIPsPath(cfgPath))  // b411 save file of authenticated peer IPs (rel69r-rc6)
 	conf, state := touFiles(cfgPath) // lb_tou.go: conf holds the tunnel's key
 	os.Remove(conf)
+	os.Remove(touGREConf(conf))
 	os.Remove(state)
 	os.Remove(filepath.Join(certDir, unit+".crt"))
 	os.Remove(filepath.Join(certDir, unit+".key"))

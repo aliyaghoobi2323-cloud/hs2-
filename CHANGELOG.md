@@ -22,22 +22,37 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
-## rel69r-rc15p33 — GitHub release 2027-01-01: rel69r-rc15p32 + small messages no longer wait behind a slow link
+## rel69r-rc15p33 — GitHub release 2027-01-01: rel69r-rc15p32 + small messages no longer wait behind a slow link + carrier over GRE
 
-Source = branch p58-rc15p33r9 (code `a6b478a5`), since rel69r-rc15p32 `15cf4cf7`. No wire change on the links.
+Source = branch p60-gre (code `003b4da3`, on p58-rc15p33r9 `a6b478a5`), since rel69r-rc15p32 `15cf4cf7`. Build stamp `rel69r-rc15p33gre`.
+No wire change on the links; GRE is new and off until set.
 
 - `HS2_P55_SLOWPAIR` (both sides, on, `=0` off): the small message or reply of a quiet connection waited 3 s and more behind the queue of a
   slow but not silent link, although a second sub on another path was live. Such bytes go once more on the other path after 0.4 to 1 s;
   Iran opens the second sub for a lone one whose link's ping takes 1 s or more. The copies have a process-wide cap. Counter `p55 slowpair`.
-- Lab, 72 pairs on two hosts, 6000 connections, 20 % loss both ways on the IPv6 path from second 130, rc15p32 : rc15p33: connections with a
+- Lab, `a6b478a5` (this release without GRE), 72 pairs on two hosts, 6000 connections, 20 % loss both ways on the IPv6 path from second 130, rc15p32 : rc15p33: connections with a
   stall over 3 s 6672 : 154, runs with such a stall 52 : 34 of 72, failed or broken 574 : 3 (482 of the 574 in two runs), new connections
   slower than 120 ms x0.90 (one-sided 95 % upper bound 1.00), light p99 x1.048 (upper bound 1.090), download x1.001. Extra copies 0.58 % of
   the download bytes, 0.09 % before.
-- Full engine test: 2041 tests, 2038 passed, 2 skipped, 1 failed (`TestServeReverseLinkReportsWhyItEnded`); it is intermittent, not new:
+- Full engine test on `a6b478a5`: 2041 tests, 2038 passed, 2 skipped, 1 failed (`TestServeReverseLinkReportsWhyItEnded`); it is intermittent, not new:
   repeated on this build and on rc15p32 it failed in 5 of 40 and 5 of 39 runs.
 - In the tree but off: `HS2_LB_UPLOSS` (reworked; with loss both ways on a path some downloads stall, cause open), `HS2_LB_ZDUGEN` (gain not
   proven), `HS2_R55_TRACE` (lab trace).
 - Path status: new field `new_user_pct`, the share of new user connections without the subs that download stripes open.
+- `hs2 lb via … gre` beside tcp / udp / auto (`auto` is unchanged and never chooses it): the carrier's encrypted frames in IPv4 protocol 47
+  behind a 4-byte GRE header of type 0x6558, for routes that drop TCP and UDP. Plain TCP while GRE is dead, as `udp` does. IPv4 only. Kharej
+  takes it with `hs2 lb udp-listen --gre`. Own file (`tou/NAME.gre.json`) and service (`hs2-tougre@NAME`, with CAP_NET_RAW), so a running UDP
+  carrier is not touched. Both servers need this release.
+- GRE keys: hellos carry X25519 keys; a session's data key comes from the shared key and that secret and changes about every hour without
+  loss. Who learns the shared key later cannot open recorded GRE packets. The UDP carrier keeps its old keys.
+- GRE in the lab: with every TCP and UDP flow dropped after its first few packets on three addresses, all three worked over GRE (72 of 72
+  downloads, twice; on a build before the last change, which only rewords a note); 1 % and 10 % loss and a 30 s GRE cut on 2 of 7 paths
+  broke nothing in three rounds (157, 186 and 185 downloads). With 3 of 7 paths dying at once 2 of 98 downloads broke; the UDP carrier
+  breaks the same (2 of 99). One path without loss: about 1.55 Gbit/s over GRE, 2.87 over UDP; CPU per bit 1.7 to 2 times UDP.
+- GRE in production: worked with near-zero loss on several paths that were dropping TCP and UDP.
+- Menu: gre on the direction/protocol screen (key `e`, then `7`; Kharej key `o`), GRE in the live view and status lines. Known gaps: the
+  menu's uninstall does not remove `hs2-tougre@NAME` and its file, and its tunnel list shows the template `hs2-tougre@` as a tunnel.
+- Before going back to an older hs2: every `gre` address to `tcp`, then `udp-listen --gre=false`; an older hs2 refuses `via: gre`.
 
 ## rel69r-rc15p32 — GitHub release 2026-12-31: rel69r-rc15p31 + users leave a cut path sooner
 

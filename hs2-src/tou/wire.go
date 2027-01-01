@@ -47,8 +47,12 @@ func deriveKeys(shared []byte, p *PathConfig) (keys, error) {
 	if !p.Initiate {
 		ini, res = res, ini
 	}
+	salt := keySalt
+	if p.Proto == protoGRE {
+		salt = greSalt // these keys open its hellos only (gre_key.go)
+	}
 	mk := func(dir string) (cipher.AEAD, error) {
-		k, err := hkdf.Key(sha256.New, shared, []byte(keySalt), fmt.Sprintf("%s %s>%s", dir, ini, res), chacha20poly1305.KeySize)
+		k, err := hkdf.Key(sha256.New, shared, []byte(salt), fmt.Sprintf("%s %s>%s", dir, ini, res), chacha20poly1305.KeySize)
 		if err != nil {
 			return nil, err
 		}

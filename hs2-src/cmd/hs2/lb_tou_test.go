@@ -36,10 +36,12 @@ func TestViaValidate(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	for _, v := range []string{"", "tcp", "udp", "auto"} {
+	for _, v := range []string{"", "tcp", "udp", "auto", "gre"} {
 		try(ir, func(l *lbConfig) { l.Iran[1].Via = v }, true, "via "+v)
 	}
 	try(ir, func(l *lbConfig) { l.Iran[1].Via = "quic" }, false, "unknown via")
+	try(ir, func(l *lbConfig) { l.Iran[1] = lbIP{IP: "2001:db8::2", Weight: 50, Via: "gre"} }, false, "gre on IPv6")
+	try(kh, func(l *lbConfig) { l.UDPListen = &lbUDPListen{Port: 7000, GRE: true} }, true, "gre listen")
 	try(ir, func(l *lbConfig) { l.UDPAuto = &tou.AutoConf{LossPct: 99} }, false, "limit")
 	try(ir, func(l *lbConfig) { l.UDPListen = &lbUDPListen{Port: 1} }, false, "listen on Iran")
 	try(kh, func(l *lbConfig) { l.UDPListen = &lbUDPListen{Port: 7000, IP: "192.0.2.5"} }, true, "listen")
@@ -151,7 +153,7 @@ func TestViaText(t *testing.T) {
 		p    engine.LBPathView
 		want string
 	}{{engine.LBPathView{Links: 4}, "-"}, {engine.LBPathView{Via: "tcp", Links: 4}, "TCP"}, {engine.LBPathView{Via: "udp", Links: 4, UDP: 4}, "UDP"},
-		{engine.LBPathView{Via: "udp", Links: 4}, "UDP (TCP)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 1}, "auto (UDP 1/4)"}, {engine.LBPathView{Via: "auto", Links: 4}, "auto (TCP)"}} {
+		{engine.LBPathView{Via: "udp", Links: 4}, "UDP (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 4}, "GRE"}, {engine.LBPathView{Via: "gre", Links: 4}, "GRE (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 3}, "GRE (GRE 3/4)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 1}, "auto (UDP 1/4)"}, {engine.LBPathView{Via: "auto", Links: 4}, "auto (TCP)"}} {
 		if got := lbViaText(c.p); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.p, got, c.want)
 		}
@@ -173,7 +175,7 @@ func TestTouWanted(t *testing.T) {
 		c.edit(&lb)
 		c.fc.LB = &lb
 		b, _ := json.Marshal(c.fc)
-		if got := touWanted(b); got != c.want {
+		if got := touKinds[0].wanted(b); got != c.want {
 			t.Errorf("%s: %v", b, got)
 		}
 	}
@@ -274,5 +276,72 @@ func TestTouNoteSentFirstCounts(t *testing.T) {
 	step(60, [2]uint64{}, 12)
 	if _, u := r.sw.Sides(now, c); u[0] < 11 || u[0] > 13 {
 		t.Fatalf("an older service: %v", u)
+	}
+}
+
+// GRE pairs live in a file and a service of their own: what an older carrier
+// process reads stays as it was.
+func TestGREBesideUDP(t *testing.T) {
+	d := t.TempDir()
+	defer func(o string) { configPath = o }(configPath)
+	configPath = filepath.Join(d, "hs2-x.json")
+	m := &touMgr{edge: true, logf: t.Logf}
+	m.conf, m.state = touFiles(configPath)
+	u := engine.TouPair{K: "192.0.2.1", I: "192.0.2.2", UDP: "192.0.2.1:7000", KIn: "198.18.0.2", IIn: "198.18.0.3", MTU: 1400}
+	g := engine.TouPair{K: "192.0.2.1", I: "192.0.2.3", UDP: "192.0.2.1:7000", KIn: "198.18.0.4", IIn: "198.18.0.5", MTU: 1400, Proto: "gre"}
+	if checkTouPair(g) != nil {
+		t.Fatal(checkTouPair(g))
+	}
+	bad := g
+	if bad.Proto = "ipip"; checkTouPair(bad) == nil {
+		t.Fatal("an unknown carrier")
+	}
+	if err := os.WriteFile(configPath, []byte(`{"shared_key":"`+touTestKey+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save := func(p ...engine.TouPair) (udp, gre string) {
+		t.Helper()
+		if err := m.saveFiles(touState{Pairs: p}, touTestIran()); err != nil {
+			t.Fatal(err)
+		}
+		a, _ := os.ReadFile(m.conf)
+		b, _ := os.ReadFile(touGREConf(m.conf))
+		return string(a), string(b)
+	}
+	alone, none := save(u)
+	both, gre := save(u, g)
+	if alone != both || none != "" || strings.Contains(both, "proto") || !strings.Contains(gre, `"proto": "gre"`) {
+		t.Fatalf("%s\n%s", both, gre)
+	}
+	c, _, err := tou.LoadConfig(touGREConf(m.conf))
+	if err != nil || len(c.Paths) != 1 {
+		t.Fatal(err)
+	}
+	if a, b := save(u); a != alone || b != "" {
+		t.Fatal("the GRE file stays")
+	}
+	x := touKinds[1].text("/x/hs2")
+	if !strings.Contains(x, "/%i.gre.json") || !strings.Contains(x, "CAP_NET_RAW") || strings.Contains(touKinds[0].text("/x/hs2"), "CAP_NET_RAW") {
+		t.Fatal(x)
+	}
+	ir, kh := touTestIran(), touTestIran()
+	ir.LB.Iran[0].Via, kh.Mode, kh.LB.UDPListen = "gre", "listen", &lbUDPListen{Port: 7000, GRE: true}
+	for _, y := range []struct {
+		fc       fileConfig
+		udp, gre bool
+	}{{ir, false, true}, {kh, true, true}, {touTestIran(), false, false}} {
+		b, _ := json.Marshal(y.fc)
+		if touKinds[0].wanted(b) != y.udp || touKinds[1].wanted(b) != y.gre {
+			t.Errorf("wanted %+v", y)
+		}
+	}
+	for _, y := range []struct {
+		s    touPairStatus
+		want string
+	}{{touPairStatus{Path: "a > b", UDP: "k", Proto: "gre", State: "up", On: true, Why: "set to gre", At: 1}, "GRE a > b (Kharej k): open"},
+		{touPairStatus{Path: "a > b", UDP: "k", Proto: "gre", State: "down", Why: "GRE does not get through", At: 1}, "new links: TCP"}} {
+		if l := touLines(lbStatus{Tou: []touPairStatus{y.s}})[0]; !strings.Contains(l, y.want) || strings.Contains(l, "UDP") {
+			t.Error(l)
+		}
 	}
 }

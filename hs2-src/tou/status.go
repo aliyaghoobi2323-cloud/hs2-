@@ -86,6 +86,7 @@ func (l *link) status(now time.Time) Status {
 		"tx_err": c.TxErr.Load(), "tun_err": c.TunErr.Load(), "sessions": c.Sessions.Load(), "pings": h.pings, "pongs": h.pongs,
 		"tx_calls": c.TxCalls.Load(), "tx_merged": c.TxMerged.Load(), "rx_calls": c.RxCalls.Load(),
 		"renewed": c.Renewed.Load(), "moved": c.Moved.Load(), "clock_refused": c.Skew.Load(),
+		"rekeys": c.Rekeys.Load(),
 	}
 	return s
 }

@@ -257,7 +257,7 @@ func (s *Switch) UDPLoss(now time.Time, c AutoConf) float64 {
 	return p
 }
 
-// Tick decides. via: tcp, udp or auto; usable: the carrier's health now;
+// Tick decides. via: tcp, udp, gre (as udp) or auto; usable: the carrier's health now;
 // udpLoss its worse direction's loss in percent. It reports a change.
 func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLoss float64) bool {
 	s.win, s.via = time.Duration(c.WindowS)*time.Second, via
@@ -288,6 +288,9 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	}
 	if s.On && !usable {
 		s.died = true
+		if via == protoGRE {
+			return set(false, "GRE does not get through")
+		}
 		return set(false, "UDP does not get through")
 	}
 	up := time.Duration(-1)
@@ -295,13 +298,13 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 		up = now.Sub(s.upSince)
 	}
 	switch via {
-	case "udp":
+	case "udp", protoGRE:
 		need := udpSettle
 		if s.died {
 			need = udpResettle
 		}
 		if !s.On && up >= need {
-			return set(true, "set to udp")
+			return set(true, "set to %s", via)
 		}
 		return false
 	case "auto":

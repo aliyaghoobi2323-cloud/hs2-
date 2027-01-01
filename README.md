@@ -866,7 +866,7 @@ systemctl daemon-reload
 
 ```bash
 cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p33 && chmod 755 /usr/local/bin/hs2-rel69r15p33
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p33 31ed5608
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p33 108a9d60
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1020,7 +1020,9 @@ Restore the old behaviour:
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
 - **before rel69r-rc15p33** (no wire change; a mixed rc15p32/rc15p33 pair works; upgrade Kharej first, then Iran; go
   back Iran first): a small message or reply that waits behind the queue of a slow link goes once more on another path. **on**, off with
-  `HS2_P55_SLOWPAIR=0` on both servers. The full gain needs both servers on rc15p33;
+  `HS2_P55_SLOWPAIR=0` on both servers. The full gain needs both servers on rc15p33.
+  New, off until set: `hs2 lb via … gre`. Before going back set every `gre` address to `tcp` on Iran, then `udp-listen --gre=false` on
+  Kharej: an older hs2 refuses a config with `via: gre`;
 - **before rel69r-rc15p32** (no wire change, a mixed rc15p31/rc15p32 pair works; upgrade Kharej first, then Iran; go back Iran first):
   users leave a cut path sooner. **on**, off with `=0`: `HS2_P31_LIVECAP`, `HS2_P31_ACKDEAD`, `HS2_P31_PAIRWATCH`, `HS2_L627_FIRSTWAIT`,
   `HS2_L627_ACKDST`, `HS2_P32_ACKPROOF`, `HS2_P32_JOINWATCH`, `HS2_R39_HOLDLONE`. The full gain needs both servers on rc15p32;
@@ -2354,8 +2356,8 @@ hs2 lb suggest -u U [--peer IP]          # ping the peer from every local public
 hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tls]
 hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT][,DOMAIN…]]   # Iran server: who dials this path
 hs2 lb direct-listen -u U --cert F --key F [--port N] | off             # Kharej server: accept direct paths
-hs2 lb via     -u U --ip X|auto6 tcp|udp|auto [--loss 5 --window 60 --better 0.5 --back-loss 2 --back-after 600 --hold 300]   # Iran server: what carries this path
-hs2 lb udp-listen -u U [--port N] [--ip UDP_IP] [--mtu N] | off         # Kharej server: the UDP port of those carriers
+hs2 lb via     -u U --ip X|auto6 tcp|udp|auto|gre [--loss 5 --window 60 --better 0.5 --back-loss 2 --back-after 600 --hold 300]   # Iran server: what carries this path
+hs2 lb udp-listen -u U [--port N] [--ip UDP_IP] [--mtu N] [--gre] | off # Kharej server: the UDP port of those carriers; --gre: GRE too (IPv4 only)
 hs2 lb status  -u U                                                     # paths with direction and carrier (same as show)
 hs2 lb remove-ip -u U --ip X
 hs2 lb weights -u U ip=w,ip=w,… | --equal   # every IP of this side, sum 100
@@ -2391,6 +2393,40 @@ Common flags (before or after the positional value): `--confirm-within 5m`,
   only where the loss hits TCP and not UDP: when the route itself drops
   packets both lose the same. Long, heavy UDP flows stand out more than TLS
   over TCP; keep healthy addresses on TCP.
+- **Carrier over GRE** (rc15p33): `gre` is a fourth choice beside `tcp`, `udp`
+  and `auto`. The same TLS or Reality TCP links travel in encrypted packets
+  behind a 4-byte GRE header (IP protocol 47, no port). It is for a route that
+  drops both TCP and UDP but lets GRE through; on a healthy route stay on TCP.
+  While GRE is dead the address uses plain TCP, and returns when GRE is back.
+  Both servers (tunnel and CLI) need rc15p33, and both firewalls must let IP
+  protocol 47 in from the other server. Kharej first, then each Iran address:
+
+  ```bash
+  hs2 lb udp-listen -u U --gre              # Kharej
+  hs2 apply --confirm -u U
+  hs2 lb via -u U --ip IP gre               # Iran, for each address
+  hs2 apply --confirm -u U                  # without it the change is undone after 5 minutes
+  hs2 lb show -u U                          # carrier: GRE, or "GRE (TCP)" while GRE does not get through
+  hs2 lb via -u U --ip IP tcp               # back: Iran first ...
+  hs2 lb udp-listen -u U --gre=false        # ... then Kharej
+  ```
+
+  In the menu: Iran key `e`, then `7`; Kharej key `o`. Limits:
+  - IPv4 only; an IPv6 address is refused with an error.
+  - `auto` never chooses GRE; set it by hand.
+  - CPU per bit is about twice that of the UDP carrier (1.7 to 2 times in the lab).
+  - The content is encrypted, but GRE is not hidden: anyone on the route sees
+    IP protocol 47, its fixed header and the size and timing of the packets.
+  - A kernel with the `ip_gre` module loaded answers these packets with ICMP
+    unreachable. The carrier ignores that, but it is visible on the route:
+    unload the module on a server that does not use it (`lsmod | grep gre`,
+    `modprobe -r ip_gre`). Leave it if the server has GRE tunnels of its own.
+  - The service is `hs2-tougre@NAME`, its file `/etc/hs2/tou/NAME.gre.json`
+    (it holds the tunnel's key; NAME is the config file's name). The
+    menu's uninstall does not remove these two yet: set the addresses back as
+    above before it, or run `systemctl disable --now hs2-tougre@NAME` and
+    delete the file. The menu also lists the service's template as a tunnel
+    named `hs2-tougre@`; it is none: do not upgrade, edit or delete it there.
 - **Direction per address** (l689, reverse tunnels): each Iran address —
   IPv4, IPv6 or `auto6` — is `reverse` (default: Kharej dials it), `direct`
   (Iran dials the Kharej domain from it) or `auto` (reverse first; since

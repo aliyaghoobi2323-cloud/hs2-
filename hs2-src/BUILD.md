@@ -8,10 +8,11 @@ kept in the tree and wired in with `replace` in `go.mod`:
 
 Release build (run in `hs2-src/` on the lab build host, Linux amd64 with gcc
 and glibc; this is the exact command the production binaries from
-rel69r-rc15p6 on were built with, e.g. rc15p33 `31ed5608`):
+rel69r-rc15p6 on were built with, e.g. rc15p33 `108a9d60`):
 ```bash
 export GOPROXY=off GOFLAGS=-mod=mod      # offline, see below
-CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69r-rc15p33" ./cmd/hs2
+CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.buildTag=rel69r-rc15p33gre" ./cmd/hs2
+# the published rc15p33 carries the stamp rel69r-rc15p33gre: rc15p33 with the GRE carrier
 # writes ./hs2 (go1.27.3); -o hs2-linux-amd64 for the published name
 ```
 Comments in the published source have IP addresses replaced, which changes the

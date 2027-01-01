@@ -195,7 +195,9 @@ func TestRefuse(t *testing.T) {
 	// wrong key
 	w := mustLink(t, testConf(t, false, true, nil), bytes.Repeat([]byte{8}, 32))
 	silentRefuse(t, r, w.hello(0, now), i.p.local, now, "hello with a wrong key")
-	w.cur.Store(i.cur.Load())
+	we := *i.cur.Load() // the session with w's own key
+	we.tx = w.k.tx
+	w.cur.Store(&we)
 	silentRefuse(t, r, dataMsg(w, tcpPkt("10.77.0.1", "10.77.0.2", 50000, 443, 100), now), i.p.local, now, "data with a wrong key")
 	// same key, another path
 	x := mustLink(t, testConf(t, false, true, func(p *PathConfig) { p.InnerLocal = "10.77.0.5" }), testKey)

@@ -44,7 +44,7 @@ var touBlockLost atomic.Uint64
 // every link of a reverse tunnel, so it decides) what is.
 type TouBlock struct {
 	// Iran
-	Want map[string]string  `json:"want,omitempty"` // its address -> udp | auto
+	Want map[string]string  `json:"want,omitempty"` // its address -> udp | auto | gre
 	Auto *tou.AutoConf      `json:"auto,omitempty"`
 	Loss map[string]float64 `json:"loss,omitempty"` // path -> UDP loss of what Iran sends, %
 	// Up: what Iran's plain links sent and resent (lb_dirauto.go), "iranIP>exitIP"
@@ -62,16 +62,18 @@ type TouBlock struct {
 
 // TouPair is one path's carrier.
 type TouPair struct {
-	K    string `json:"k"`             // Kharej address of the path
-	I    string `json:"i"`             // Iran address of the path
-	UDP  string `json:"udp"`           // Kharej's outer ip:port
-	KIn  string `json:"k_in"`          // inner addresses
-	IIn  string `json:"i_in"`          //
-	MTU  int    `json:"mtu,omitempty"` // outer
-	On   bool   `json:"on,omitempty"`  // new links go through it now
-	Why  string `json:"why,omitempty"` // of the last change
-	At   int64  `json:"at,omitempty"`  // its time, unix s
-	Loss string `json:"loss,omitempty"`
+	K   string `json:"k"`   // Kharej address of the path
+	I   string `json:"i"`   // Iran address of the path
+	UDP string `json:"udp"` // Kharej's outer ip:port
+	// Proto "gre": IP protocol 47 between UDP's address and I, the port unused
+	Proto string `json:"proto,omitempty"`
+	KIn   string `json:"k_in"`          // inner addresses
+	IIn   string `json:"i_in"`          //
+	MTU   int    `json:"mtu,omitempty"` // outer
+	On    bool   `json:"on,omitempty"`  // new links go through it now
+	Why   string `json:"why,omitempty"` // of the last change
+	At    int64  `json:"at,omitempty"`  // its time, unix s
+	Loss  string `json:"loss,omitempty"`
 	// Kharej's carrier refuses Iran's hellos: Iran's clock is this many seconds behind
 	Clock int64 `json:"clock,omitempty"`
 }

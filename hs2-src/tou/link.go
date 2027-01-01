@@ -1,6 +1,7 @@
 package tou
 
 import (
+	"crypto/cipher"
 	crand "crypto/rand"
 	"encoding/binary"
 	mrand "math/rand/v2"
@@ -34,6 +35,7 @@ type counters struct {
 	RxCalls     atomic.Uint64 // batches received (counted on the socket's first path)
 	Renewed     atomic.Uint64 // sessions given up because every packet looked too old
 	Moved       atomic.Uint64 // the peer's new port, taken once it answered there
+	Rekeys      atomic.Uint64 // key changes inside a session (GRE)
 	Skew        atomic.Uint64 // hellos refused for a far-off clock (in Stale too)
 }
 
@@ -42,6 +44,9 @@ type epoch struct {
 	own, peer    uint64
 	txAAD, rxAAD []byte
 	at           time.Time
+	tx, rx       cipher.AEAD
+	gen          uint32 // GRE: of the keys
+	pub          []byte // GRE: ours, in the hellos of this session
 }
 
 // taken is what is remembered of a peer session's hellos.
@@ -72,6 +77,7 @@ type move struct {
 type link struct {
 	p     *PathConfig
 	k     keys
+	g     *greState // nil: UDP
 	sess  atomic.Uint64
 	start time.Time
 	ctr   atomic.Uint64
@@ -97,10 +103,11 @@ type link struct {
 }
 
 const (
-	helloBody = 24
-	helloPad  = 200
-	helloMax  = overhead + helloBody + helloPad
-	helloKeep = 64
+	helloBody   = 24
+	helloPad    = 200
+	greHelloPad = helloPad - pubLen // a GRE hello is no longer than helloMax
+	helloMax    = overhead + helloBody + helloPad
+	helloKeep   = 64
 
 	renewAfter = 3 * time.Second
 	renewRest  = 10 * time.Second // between two
@@ -127,6 +134,11 @@ func newLink(p *PathConfig, shared []byte) (*link, error) {
 	}
 	l := &link{p: p, k: k, start: time.Now(), hellos: map[uint64]taken{}}
 	l.sess.Store(newSess())
+	if p.Proto == protoGRE {
+		if l.g, err = newGREState(shared, p); err != nil {
+			return nil, err
+		}
+	}
 	if p.Initiate {
 		r := p.remote
 		l.dst.Store(&r)
@@ -134,23 +146,46 @@ func newLink(p *PathConfig, shared []byte) (*link, error) {
 	return l, nil
 }
 
+func (l *link) helloLen() int {
+	if l.g != nil {
+		return helloBody + pubLen
+	}
+	return helloBody
+}
+
 func (l *link) ms(now time.Time) uint32 { return uint32(now.Sub(l.start) / time.Millisecond) }
 
 // control builds a hello, ping or pong datagram.
-func (l *link) control(typ byte, body []byte, pad int, aad []byte, now time.Time) []byte {
+func (l *link) control(k cipher.AEAD, typ byte, body []byte, pad int, aad []byte, now time.Time) []byte {
 	b := make([]byte, overhead+len(body)+pad)
 	crand.Read(b[:nonceLen])
 	copy(b[nonceLen+hdrLen:], body)
-	return seal(l.k.tx, b, typ, len(body), pad, l.ctr.Add(1), l.ms(now), aad)
+	return seal(k, b, typ, len(body), pad, l.ctr.Add(1), l.ms(now), aad)
 }
 
 // hello echoes the peer session echo (0: none known).
 func (l *link) hello(echo uint64, now time.Time) []byte {
+	if l.g != nil {
+		o := l.g.offer.Load()
+		return l.helloAs(o.sess, o.pub, echo, now)
+	}
+	return l.helloAs(l.sess.Load(), nil, echo, now)
+}
+
+// helloIn repeats the hello of the running session: the peer may lack it.
+func (l *link) helloIn(e *epoch, now time.Time) []byte {
+	if l.g != nil {
+		return l.helloAs(e.own, e.pub, e.peer, now)
+	}
+	return l.hello(e.peer, now)
+}
+
+func (l *link) helloAs(own uint64, pub []byte, echo uint64, now time.Time) []byte {
 	var b [helloBody]byte
-	binary.BigEndian.PutUint64(b[:], l.sess.Load())
+	binary.BigEndian.PutUint64(b[:], own)
 	binary.BigEndian.PutUint64(b[8:], echo)
 	binary.BigEndian.PutUint64(b[16:], uint64(now.UnixMilli()))
-	return l.control(tHello, b[:], padFor(0, helloPad), []byte(helloLabel), now)
+	return l.control(l.k.tx, tHello, append(b[:], pub...), padFor(0, helloPad-len(pub)), []byte(helloLabel), now)
 }
 
 // ping: full makes the outer packet exactly outer_mtu long, so its answer
@@ -180,13 +215,13 @@ func (l *link) pingSized(full bool, pad int, now time.Time) []byte {
 	}
 	binary.BigEndian.PutUint64(b[:], id)
 	l.h.sent(now)
-	return l.control(tPing, b[:], pad, e.txAAD, now)
+	return l.control(e.tx, tPing, b[:], pad, e.txAAD, now)
 }
 
 // sealData frames the inner packet of p; nonce is 24 fresh random bytes.
 func (l *link) sealData(p *pkt, e *epoch, nonce []byte, ms uint32) []byte {
 	copy(p.buf[:nonceLen], nonce)
-	return seal(l.k.tx, p.buf[:], tData, p.n, padFor(p.n, l.p.innerMTU-p.n), l.ctr.Add(1), ms, e.txAAD)
+	return seal(e.tx, p.buf[:], tData, p.n, padFor(p.n, l.p.innerMTU-p.n), l.ctr.Add(1), ms, e.txAAD)
 }
 
 // handle takes one datagram (b is decrypted in place). It returns the inner
@@ -205,13 +240,13 @@ func (l *link) handle(b []byte, from netip.AddrPort, now time.Time) (inner, repl
 	}
 	e := l.cur.Load()
 	if e != nil {
-		if f, err := open(l.k.rx, b, e.rxAAD); err == nil {
+		if f, e, err := l.openData(b, e, now); err == nil {
 			l.valid++
 			return l.session(f, from, now, e, size)
 		}
 	}
 	if cp != nil {
-		if f, err := open(l.k.rx, cp, []byte(helloLabel)); err == nil && f.typ == tHello && len(f.body) == helloBody {
+		if f, err := open(l.k.rx, cp, []byte(helloLabel)); err == nil && f.typ == tHello && len(f.body) == l.helloLen() {
 			l.valid++
 			return nil, l.onHello(f, from, now)
 		}
@@ -252,7 +287,11 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 		copy(b[:], f.body)
 		binary.BigEndian.PutUint64(b[8:], l.win.top)
 		binary.BigEndian.PutUint64(b[16:], l.h.rxCount.Load())
-		return nil, l.control(tPong, b[:], padFor(0, helloPad), e.txAAD, now)
+		return nil, l.control(e.tx, tPong, b[:], padFor(0, helloPad), e.txAAD, now)
+	case tRekey:
+		return nil, l.onRekey(f.body, e, now)
+	case tRekeyed:
+		return nil, l.onRekeyed(f.body, e, now)
 	case tPong:
 		if len(f.body) == 24 {
 			id := binary.BigEndian.Uint64(f.body)
@@ -320,7 +359,7 @@ func (l *link) probeMove(now time.Time) ([]byte, *netip.AddrPort) {
 	m.next = now.Add(between(2*fastMin, 4*fastMax))
 	var b [8]byte
 	binary.BigEndian.PutUint64(b[:], m.id)
-	return l.control(tPing, b[:], padFor(0, helloPad), e.txAAD, now), &m.to
+	return l.control(e.tx, tPing, b[:], padFor(0, helloPad), e.txAAD, now), &m.to
 }
 
 func (l *link) setDst(a netip.AddrPort) {
@@ -341,6 +380,9 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 		return nil
 	}
 	own, e := l.sess.Load(), l.cur.Load()
+	if l.g != nil {
+		own = l.g.offer.Load().sess
+	}
 	old, known := l.hellos[peer]
 	if f.ctr <= old.ctr || old.retired && (echo != own || e == nil || !l.h.quiet(now, e.at, reviveIn)) {
 		l.c.Replay.Add(1)
@@ -354,6 +396,13 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 		l.order = append(l.order, peer)
 	}
 	l.hellos[peer] = taken{ctr: f.ctr}
+	if l.g != nil && e != nil && e.peer == peer && e.own == echo { // the running session: its own id is no longer on offer
+		l.good++
+		if f.ctr > l.win.top {
+			l.cameFrom(from, now)
+		}
+		return nil
+	}
 	if echo != own {
 		// not proven fresh: answer (to the peer's configured address only,
 		// checked above) and change nothing
@@ -365,6 +414,13 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 			l.cameFrom(from, now)
 		}
 		return nil
+	}
+	n := &epoch{own: own, peer: peer, txAAD: aadFor(own, peer), rxAAD: aadFor(peer, own), at: now, tx: l.k.tx, rx: l.k.rx}
+	if l.g != nil {
+		if err := l.took(now, n, f.body[helloBody:]); err != nil {
+			l.c.Bad.Add(1)
+			return nil
+		}
 	}
 	if e != nil && e.peer != peer {
 		if t, ok := l.hellos[e.peer]; ok {
@@ -378,10 +434,10 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 	l.setDst(from)
 	l.cand.Store(nil)
 	l.skew.Store(nil)
-	l.cur.Store(&epoch{own: own, peer: peer, txAAD: aadFor(own, peer), rxAAD: aadFor(peer, own), at: now})
+	l.cur.Store(n)
 	l.renew.Store(false)
 	l.c.Sessions.Add(1)
-	return l.hello(peer, now)
+	return l.helloIn(n, now)
 }
 
 // health is what the pings say.
