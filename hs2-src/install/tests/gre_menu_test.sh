@@ -42,4 +42,8 @@ out=$(run '3\n7\n\n\n')
 check "IPv6: refused with hs2s words" 'echo "$out" | grep -q "IPv4 only" && ! grep -q "^apply --confirm" "$T/calls"'
 out=$(G= run '2\n7\n\n\n')
 check "an hs2 without lbgre: not offered, not run" '! echo "$out" | grep -q "7) GRE" && ! grep -q "^lb via" "$T/calls"'
+# the GRE carrier's template is no tunnel: listed, it was walked by upgrade and uninstall
+mkdir -p "$T/u"; for u in hs2 hs2-x hs2-tou@ hs2-tougre@; do echo "ExecStart=/x/hs2 run -c /etc/hs2/x.json" > "$T/u/$u.service"; done
+out=$(UNIT_DIR="$T/u" bash -c 'eval "$(sed -n "/^tm_units()/,/^}/p" "$1")"; tm_units | sort | tr "\n" " "' _ "$INST")
+check "the carriers' templates are not listed as tunnels" '[ "$out" = "hs2 hs2-x " ]'
 exit "$fail"

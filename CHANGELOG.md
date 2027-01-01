@@ -50,8 +50,8 @@ No wire change on the links; GRE is new and off until set.
   broke nothing in three rounds (157, 186 and 185 downloads). With 3 of 7 paths dying at once 2 of 98 downloads broke; the UDP carrier
   breaks the same (2 of 99). One path without loss: about 1.55 Gbit/s over GRE, 2.87 over UDP; CPU per bit 1.7 to 2 times UDP.
 - GRE in production: worked with near-zero loss on several paths that were dropping TCP and UDP.
-- Menu: gre on the direction/protocol screen (key `e`, then `7`; Kharej key `o`), GRE in the live view and status lines. Known gaps: the
-  menu's uninstall does not remove `hs2-tougre@NAME` and its file, and its tunnel list shows the template `hs2-tougre@` as a tunnel.
+- Menu: gre on the direction/protocol screen (key `e`, then `7`; Kharej key `o`), GRE in the live view and status lines. The
+  menu's uninstall removes `hs2-tougre@NAME` and its file too.
 - Before going back to an older hs2: every `gre` address to `tcp`, then `udp-listen --gre=false`; an older hs2 refuses `via: gre`.
 
 ## rel69r-rc15p32 — GitHub release 2026-12-31: rel69r-rc15p31 + users leave a cut path sooner

@@ -519,7 +519,7 @@ norm_unit(){ # name
   n=${n#hs2-}
   # stats, lb-park, coreguard, alert-*: hs2's own helper units (hs2-stats.service
   # etc.) — a tunnel with that name was overwritten when the helper was enabled.
-  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|alert-*) return 1 ;; esac
+  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|tougre|alert-*) return 1 ;; esac
   [ ${#n} -le 20 ] || return 1
   echo "hs2-$n"
 }
@@ -2625,14 +2625,16 @@ remove_tunnel(){ # unit
     fi
     rm -rf "${UNIT_DIR:?}/$u.service.d"
   fi
-  # Its TCP-over-UDP carrier (hs2 lb via / udp-listen): the service, and its
-  # files, which hold the tunnel's key.
+  # Its TCP-over-UDP and TCP-over-GRE carriers (hs2 lb via / udp-listen): the
+  # services, and their files, which hold the tunnel's key.
   if [ -n "$cfg" ]; then
-    local tn="${cfg##*/}"; tn=${tn%.json}
-    if [ -n "$tn" ] && [ -e "$UNIT_DIR/hs2-tou@.service" ]; then
-      systemctl disable --now "hs2-tou@$tn.service" >/dev/null 2>&1 || true
-    fi
-    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.state.json"
+    local tn="${cfg##*/}" tk; tn=${tn%.json}
+    for tk in hs2-tou hs2-tougre; do
+      if [ -n "$tn" ] && [ -e "$UNIT_DIR/$tk@.service" ]; then
+        systemctl disable --now "$tk@$tn.service" >/dev/null 2>&1 || true
+      fi
+    done
+    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.gre.json" "$CFG_DIR/tou/$tn.state.json"
     rmdir "$CFG_DIR/tou" 2>/dev/null || true
   fi
   # Its alert timer (hs2-alert-UNIT.timer): left behind, it went on firing every
@@ -2688,7 +2690,7 @@ uninstall(){
       rm -f "$UNIT_DIR/$h.timer" "$UNIT_DIR/$h.service"
     fi
   done
-  rm -f "$UNIT_DIR/hs2-tou@.service"
+  rm -f "$UNIT_DIR/hs2-tou@.service" "$UNIT_DIR/hs2-tougre@.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -f /etc/sysctl.d/99-hs2.conf /etc/modules-load.d/hs2.conf
   # What the daemons left in /run/hs2: warm-start records and status files of
@@ -2820,7 +2822,7 @@ tm_units(){
     # that really runs a tunnel (a tunnel made before the names were reserved)
     # is still listed.
     case "${f##*/}" in
-      hs2-tou@*.service) continue ;;   # the TCP-over-UDP carrier's template
+      hs2-tou@*.service|hs2-tougre@*.service) continue ;;   # the carriers' templates (over UDP, over GRE)
       hs2-stats.service|hs2-lb-park.service|hs2-coreguard.service|hs2-alert-*.service)
         grep -q ' run -c ' "$f" 2>/dev/null || continue ;;
     esac

@@ -2423,10 +2423,7 @@ Common flags (before or after the positional value): `--confirm-within 5m`,
     `modprobe -r ip_gre`). Leave it if the server has GRE tunnels of its own.
   - The service is `hs2-tougre@NAME`, its file `/etc/hs2/tou/NAME.gre.json`
     (it holds the tunnel's key; NAME is the config file's name). The
-    menu's uninstall does not remove these two yet: set the addresses back as
-    above before it, or run `systemctl disable --now hs2-tougre@NAME` and
-    delete the file. The menu also lists the service's template as a tunnel
-    named `hs2-tougre@`; it is none: do not upgrade, edit or delete it there.
+    menu's uninstall removes both.
 - **Direction per address** (l689, reverse tunnels): each Iran address —
   IPv4, IPv6 or `auto6` — is `reverse` (default: Kharej dials it), `direct`
   (Iran dials the Kharej domain from it) or `auto` (reverse first; since
