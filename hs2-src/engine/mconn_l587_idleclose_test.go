@@ -31,6 +31,11 @@ func l587Rig(t *testing.T, n int, peer uint32) (*LinkManager, *managedLink, *sta
 	}
 	p.startStats(t, ctx, nil)
 	waitStatsState(t, p.edge.m, statsOK, 5*time.Second)
+	v2Wait(t, 5*time.Second, "the exit's stats stream", func() bool { // Iran's end may be ready first
+		p.exitMtr.l587.mu.Lock()
+		defer p.exitMtr.l587.mu.Unlock()
+		return p.exitMtr.l587.send != nil || !l587On.Load()
+	})
 	return m, ml, p
 }
 

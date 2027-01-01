@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func setFastPick(t *testing.T, on bool) {
@@ -324,6 +325,8 @@ func TestLMFastPickConcurrentChurn(t *testing.T) {
 			}
 		}(g)
 	}
+	// On a loaded machine the churn below could end before a picker ran.
+	mWaitFor(t, "a fast pick", 10*time.Second, func() bool { return fastPickStat.held.Load()+fastPickStat.plane.Load() > 0 })
 	// churn: the pool's own goroutine
 	var dropped []*managedLink
 	for i := 0; i < 400; i++ {

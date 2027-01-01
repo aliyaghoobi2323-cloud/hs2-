@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -88,7 +89,7 @@ func (b *LB) shortPathsLocked(now time.Time) map[string]int {
 
 // fillMinPath asks for the links short paths lack; done false: the rule before.
 func (b *LB) fillMinPath() (n int, done bool) {
-	if !lbMinPath {
+	if !lbMinPath && !l83TurnFill {
 		return 0, false
 	}
 	b.mu.Lock()
@@ -99,15 +100,18 @@ func (b *LB) fillMinPath() (n int, done bool) {
 	}
 	now := b.now()
 	short := b.shortPathsLocked(now)
+	if !lbMinPath {
+		short = b.turnFillLocked(short, now)
+	}
 	for k := range b.minAsk {
 		if short[k] == 0 {
 			delete(b.minAsk, k)
 		}
 	}
 	if len(short) == 0 {
-		b.minPins = nil
+		b.minPins = slices.DeleteFunc(b.minPins, func(q sparePin) bool { return !q.turn })
 		b.mu.Unlock()
-		return 0, false
+		return 0, false // the rule before, for the other paths
 	}
 	pend := map[string]int{}
 	kept := b.minPins[:0]
@@ -170,12 +174,13 @@ func (b *LB) fillMinPath() (n int, done bool) {
 // minPinLocked takes a pin for acquireLocked (-1: none). Caller holds b.mu.
 func (b *LB) minPinLocked(now time.Time) int {
 	for len(b.minPins) > 0 {
-		q := b.minPins[0]
-		b.minPins = b.minPins[1:]
+		i := max(0, slices.IndexFunc(b.minPins, func(q sparePin) bool { return !q.turn })) // a path short of two first
+		q := b.minPins[i]
+		b.minPins = slices.Delete(b.minPins, i, i+1)
 		if now.After(q.until) {
 			continue
 		}
-		if j := b.indexLocked(q.path); j >= 0 && b.eligibleLocked(j, now) && b.ownLinksLocked(j) < lb2Keep {
+		if j := b.indexLocked(q.path); j >= 0 && b.eligibleLocked(j, now) && (b.ownLinksLocked(j) < lb2Keep || q.turn) {
 			return j
 		}
 	}
@@ -212,7 +217,7 @@ func (p *exitPool) addSpareMin(n int) int {
 
 // leftCarrier (Iran): ml runs over the carrier its path has left.
 func leftCarrier(ml *managedLink) bool {
-	return lbMinPath && ml.mtr != nil && wrongCarrier(ml.mtr)
+	return (lbMinPath || l83TurnFill) && ml.mtr != nil && wrongCarrier(ml.mtr)
 }
 
 // CarrierPaths: what carries each path's new links (true: UDP).

@@ -149,6 +149,13 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		}
 		return
 	}
+	for _, x := range []*Switch{u, g} {
+		if u.On || g.On {
+			x.heal.byDial, x.heal.proved = false, false // the path has another carrier now
+		} else if x.dialBack(ok(x)) {
+			return x.set(now, true, "hs2 answers inside "+x.word()+" again")
+		}
+	}
 	tcp := "TCP does not get through"
 	if !dead {
 		tcp = fmt.Sprintf("TCP loses %.1f%%", loss)
@@ -183,8 +190,12 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		return true
 	}
 	if !ok(cur) {
-		cur.died, cur.deaths, cur.diedAt = true, cur.deaths+1, now
 		why := cur.word() + " does not get through"
+		if cur.offByDial(now) {
+			why = "hs2 does not answer inside " + cur.word()
+		} else {
+			cur.died, cur.deaths, cur.diedAt = true, cur.deaths+1, now
+		}
 		if loss >= 0 && loss < c.LossPct && u.tcpFresh(now, win) {
 			return move(why, nil)
 		}

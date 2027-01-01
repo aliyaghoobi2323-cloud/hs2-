@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"net"
 	"net/netip"
 	"reflect"
@@ -153,4 +154,33 @@ func TestTouBlockSize(t *testing.T) {
 			t.Fatalf("why %d: %v", why, err)
 		}
 	}
+}
+
+// A block too long as it is goes deflated, to a peer that said it reads that.
+func TestTouBlockZip(t *testing.T) {
+	big := &TouBlock{MaxPairs: 128}
+	for i := range 256 {
+		big.Pairs = append(big.Pairs, TouPair{K: fmt.Sprintf("2001:db8:1:2:3:4:5:%x", i), I: "2001:db8:1:2:3:4:6:1", UDP: "[2001:db8:1:2:3:4:5:1]:2083", KIn: fmt.Sprintf("198.18.%d.2", i), IIn: fmt.Sprintf("198.18.%d.3", i), Why: "GRE loses 1.2%"})
+	}
+	a := &LBAdvert{}
+	a.SetTou(func() *TouBlock { return big }, func(*TouBlock) {})
+	if a.touOut() != nil {
+		t.Fatal("sent to a peer that may not read it")
+	}
+	a.gotTou(bufio.NewReader(bytes.NewReader(mustTou(t, &TouBlock{MaxPairs: 128}))), lbAdvertVerTou)
+	got, err := readTouBlock(bytes.NewReader(a.touOut()))
+	if err != nil || len(got.Pairs) != 256 || got.Pairs[255] != big.Pairs[255] {
+		t.Fatal(err)
+	}
+	bomb := deflate(make([]byte, touBlockRaw+100))
+	b := append([]byte{touBlockMagic, touBlockZip, byte(len(bomb) >> 8), byte(len(bomb))}, bomb...)
+	if _, err := readTouBlock(bytes.NewReader(b)); err == nil {
+		t.Fatal("no limit")
+	}
+}
+
+func mustTou(t *testing.T, b *TouBlock) []byte {
+	a := &LBAdvert{}
+	a.SetTou(func() *TouBlock { return b }, nil)
+	return a.touOut()
 }

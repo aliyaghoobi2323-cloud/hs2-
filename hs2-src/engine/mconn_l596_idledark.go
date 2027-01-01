@@ -175,7 +175,7 @@ func (m *mConn) l596VisitLocked(now time.Time, nowc int64) bool {
 // l596SilentHook: tests replace the link's silence check.
 // l596Th: سکوتی که لینک s پس از آن خاموش شمرده می‌شود.
 func l596Th(s *msub, mtr *linkMeter) time.Duration {
-	return max(l596ResMin, 3*s.subSrtt, 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
+	return max(l596ResMin, 3*time.Duration(atomic.LoadInt64((*int64)(&s.subSrtt))), 3*time.Duration(mtr.rttMicros.Load())*time.Microsecond)
 }
 
 var l596SilentHook atomic.Pointer[func(*msub) bool]

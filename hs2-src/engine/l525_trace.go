@@ -43,6 +43,8 @@ type l525T struct {
 	reqR, dial               atomic.Int64
 	via                      atomic.Value // string
 	logged                   atomic.Bool
+	l80                      *l80Rec  // the l559 probe's record: no l525 line (l80_slowprobe.go)
+	l80x                     *l80Conn // ... on the exit
 }
 
 func l525Now() int64 { return time.Now().UnixNano() }
@@ -101,6 +103,14 @@ func (m *mConn) l525Wire(t0 int64, rw any) {
 		return
 	}
 	t.x0.Store(t0)
+	if t.l80 != nil {
+		t.l80.sent()
+		return
+	}
+	if t.l80x != nil {
+		t.l80x.sent(t, rw)
+		return
+	}
 	if a, ok := rw.(interface{ RemoteAddr() net.Addr }); ok && a.RemoteAddr() != nil {
 		t.via.Store(a.RemoteAddr().String())
 	}
@@ -125,6 +135,9 @@ func (m *mConn) l525Rx() {
 }
 
 func (t *l525T) emit() {
+	if t.l80 != nil || t.l80x != nil {
+		return
+	}
 	if !t.logged.CompareAndSwap(false, true) {
 		return
 	}

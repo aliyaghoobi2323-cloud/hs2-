@@ -6006,7 +6006,8 @@ lbc_steps(){
     *:auto) t="Measuring started" ;;
   esac
   if [ "$kind" = via ] && [ "$val" != tcp ] && [ -z "$up" ]; then
-    lbc_step 7 "$t" warn "no: the path runs on TCP until $(w=${carriers^^}; echo "${w// / or }") opens (it is tried again by itself)"
+    a=${P[now]:-}; case "$a" in UDP*|GRE*) a=${a%% *} ;; *) a=TCP ;; esac     # the former carrier goes on meanwhile
+    w=${carriers^^}; w=${w# }; lbc_step 7 "$t" warn "no: the path runs on $a until ${w// / or } opens (it is tried again by itself)"
   elif [ "$kind:$val" = via:auto ]; then
     lbc_step 7 "$t" ok "TCP ${P[tcploss]}$(for a in $carriers; do printf ', %s %s' "${a^^}" "${P[${a}_cell]}"; done) (– = no figure yet); links now on ${P[now]:-none}; it changes only for a clearly better way"
   else
@@ -6016,7 +6017,7 @@ lbc_steps(){
       case "$kind:$val" in
         via:gre) n=${P[gre]:-0} ;; via:udp) n=${P[udp]:-0} ;; via:tcp) n=${P[tcp]:-0} ;;
         dir:direct) n=${P[direct]:-0} ;; dir:reverse) n=$((${P[links]:-0} - ${P[direct]:-0})) ;;
-        dir:auto) [ -z "${P[dirtext]:-}" ] || x=1 ;;
+        dir:auto) case "${P[dirtext]:-}" in ''|*"first reading"*|*"takes no connection from here yet"*) ;; *) x=1 ;; esac ;;
       esac
       last="$n/${P[links]:-0} links"
       if [ "$kind:$val" != dir:auto ] && [ "$n" -gt 0 ] && [ "$n" -ge "${P[links]:-0}" ]; then x=1; fi
@@ -6024,11 +6025,11 @@ lbc_steps(){
       [ "$n" = "$was" ] || { was=$n; chg=$SECONDS; }
       [ "$n" = 0 ] || [ $((SECONDS - chg)) -lt "$LBC_T_STEADY" ] || break    # the live links keep their way until they end
       [ $((SECONDS - t0)) -lt "$LBC_T_LINKS" ] || break
-      if [ "$kind:$val" = dir:auto ]; then lbc_step 7 "$t" run "waiting for the first reading ($((SECONDS - t0)) s)"; else lbc_step 7 "$t" run "$last ($((SECONDS - t0)) s)"; fi
+      if [ "$kind:$val" = dir:auto ]; then lbc_step 7 "$t" run "waiting for the first reading, at most $((LBC_T_LINKS - SECONDS + t0)) s left"; else lbc_step 7 "$t" run "$last ($((SECONDS - t0)) s)"; fi
       sleep "$LBC_TICK"
     done
     if [ "$kind:$val" = dir:auto ]; then
-      if [ -n "$x" ]; then lbc_step 7 "$t" ok "${P[dirtext]}"; else wrn=1; lbc_step 7 "$t" warn "no reading yet after $((SECONDS - t0)) s; links stay ${P[direct]:-0} direct of ${P[links]:-0}"; fi
+      if [ -n "$x" ]; then lbc_step 7 "$t" ok "${P[dirtext]}"; else wrn=1; lbc_step 7 "$t" warn "${P[dirtext]:+${P[dirtext]}; }no reading yet after $((SECONDS - t0)) s; links stay ${P[direct]:-0} direct of ${P[links]:-0}"; fi
     elif [ -n "$x" ]; then lbc_step 7 "$t" ok "$last"
     elif [ "$n" -gt 0 ]; then lbc_step 7 "$t" ok "$last after $((SECONDS - t0)) s; the rest follow as links are renewed"
     else

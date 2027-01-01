@@ -5,6 +5,7 @@ package handoff
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -561,5 +562,49 @@ func TestListeningFollowsSentHello(t *testing.T) {
 		tk.Close()
 		r.Close()
 		w.Close()
+	}
+}
+
+// More fds than one message takes: all of them to a peer that reads MOREFDS,
+// the first MaxFDs to an older one.
+func TestManyFDs(t *testing.T) {
+	for _, feat := range []uint32{0, FeatMoreFDs} {
+		a, b, err := Pair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fds []FD
+		for i := range 3*MaxFDs + 5 {
+			f, err := os.Open("/dev/null")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			fds = append(fds, FD{Name: fmt.Sprint("tcp:", i), File: f})
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.Give(Hello{Proto: Proto, Features: FeatMoreFDs}, fds, time.Second, 5*time.Second)
+			done <- err
+		}()
+		tk, err := b.Take(Hello{Proto: Proto, Features: feat}, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := MaxFDs
+		if feat != 0 {
+			want = len(fds)
+		}
+		if len(tk.FDs) != want || tk.FDs[want-1].Name != fmt.Sprint("tcp:", want-1) {
+			t.Fatal(len(tk.FDs))
+		}
+		if err := tk.Ready(time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		tk.Close()
+		a.Close()
 	}
 }

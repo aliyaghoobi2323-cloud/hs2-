@@ -72,7 +72,9 @@ func (m *mConn) hedgeStartLocked(firstKey any) {
 	}
 	now := time.Now()
 	hedgeLog(now)
-	if liteBud.capped(now.Unix()) {
+	if len(m.subs) > 0 && l82SubGranted(m.subs[0].rw) {
+		m.l82.Store(true) // HS2_L82_OPENSHARE (l82_openshare.go)
+	} else if liteBud.capped(now.Unix()) {
 		hedgeStat.capped.Add(1)
 		return
 	}
@@ -163,15 +165,22 @@ func (m *mConn) earlyReplayLocked(s *msub, now time.Time) bool {
 		m.earlyReleaseLocked()
 		return false
 	}
+	share := false // HS2_L82_OPENSHARE (l82_openshare.go)
 	if liteBud.capped(now.Unix()) {
-		hedgeStat.replayCap.Add(1)
-		return false
+		if share = m.l82ReplayOK(now, e.bytes); !share {
+			hedgeStat.replayCap.Add(1)
+			return false
+		}
 	}
 	for _, c := range e.chunks {
 		s.push(c)
 	}
 	s.lastPush = now
-	m.budAddLocked(now, 0, e.bytes)
+	if share && !m.iran {
+		l82Stat.replay.Add(uint64(e.bytes))
+	} else {
+		m.budAddLocked(now, 0, e.bytes)
+	}
 	obs.mconnDupBytes.Add(uint64(e.bytes))
 	hedgeStat.replays.Add(1)
 	hedgeStat.replayB.Add(uint64(e.bytes))
@@ -189,6 +198,9 @@ func (m *mConn) openHedge(avoid []any) {
 	m.lightOpening = false
 	if err != nil {
 		hedgeStat.openFail.Add(1)
+		if m.l82.Swap(false) {
+			l82Stat.failed.Add(1)
+		}
 		m.mu.Unlock()
 		m.kickMgr()
 		return

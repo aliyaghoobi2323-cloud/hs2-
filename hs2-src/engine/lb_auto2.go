@@ -847,6 +847,8 @@ type lbSteerState struct {
 	fl              *fastLowerDet         // HS2_B335_FASTLOWER (lb_fastlower335.go)
 	flRTO           []flStallEv           // b336: this tick's links in RTO backoff (lb_flstall336.go)
 	p61             *p61Edge              // HS2_P61_PROVE (lb_p61_prove.go)
+	carrier         map[string]string     // lb_l83_turn.go: what carries the path's new links
+	turned          map[string]time.Time  // ... and when that changed
 	p61Out          map[string]bool       // ... the unproven paths left out of new connections now
 	hfBases         map[string][]float64  // l508f HS2_L508_HEDGEFAST: this tick's min_rtt per path
 }
@@ -950,6 +952,7 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 	m.steerGen.Add(1)           // lk165: the draw cache (lm_steercache.go) is rebuilt after a tick
 	m.hfTickLocked()            // HS2_L508_HEDGEFAST
 	st := m.steer
+	m.turnTickLocked(now) // lb_l83_turn.go
 	rs := map[string]q2Reading{}
 	frac := func(rt, segs uint64) (float64, bool) {
 		if segs < lb2MinSegs {
@@ -1018,6 +1021,9 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			}
 			k := p.Remote + ">" + p.Local
 			delete(rs, k)
+			if st.turnStale(k, r) {
+				continue
+			}
 			if p.Cut {
 				st.judge.path(k).remCut = true
 			}
@@ -1072,6 +1078,10 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			st.repShare[k], st.repFactor[k], st.repCut[k], st.repLoss[k] = p.EffPct, p.Factor, p.Cut, p.LossPct/100
 			if p.Cut && p.OK {
 				st.repOK[k] = true
+			}
+			if st.turnStale(k, r) && st.turnProven(k) { // about the carrier it left
+				st.repCut[k], st.repOK[k], st.repFactor[k], st.repLoss[k] = false, false, 1, 0
+				st.repShare[k] = max(st.repShare[k], st.repSet[k])
 			}
 		}
 		st.active = len(st.repShare) >= 2

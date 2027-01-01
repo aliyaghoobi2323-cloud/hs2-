@@ -470,6 +470,18 @@ func (k *DirectKeeper) accepted(t DirectTarget) {
 	k.works[t.Local+">"+ap.Addr().String()] = time.Now()
 }
 
+// Taken: an exit keeps connections parked from this address of ours now.
+func (k *DirectKeeper) Taken(local string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for x, at := range k.works {
+		if lo, _ := pathIPs(x); lo == local && time.Since(at) < directGrace {
+			return true
+		}
+	}
+	return false
+}
+
 func (k *DirectKeeper) run(ctx context.Context, serve func(car *tlscarrier.Carrier, from string)) {
 	stops := map[string]context.CancelFunc{}
 	defer func() {

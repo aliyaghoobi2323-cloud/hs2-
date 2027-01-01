@@ -116,7 +116,10 @@ func l559Serve(c net.Conn) {
 	if _, err := c.Read(b); err != nil {
 		return
 	}
-	if _, err := c.Write(l559Answer); err != nil {
+	ans, look := l80Answer(c.RemoteAddr()) // HS2_L80_SLOWPROBE
+	stop := look()
+	defer stop()
+	if _, err := c.Write(ans); err != nil {
 		return
 	}
 	io.Copy(io.Discard, c)
@@ -261,6 +264,9 @@ func l559Loop(ctx context.Context, ready func() bool, serve func(io.ReadWriteClo
 			if s := l559Line(&last, &lastC); s != "" {
 				log.Print(s)
 			}
+			if s := l80Line(); s != "" {
+				log.Print(s)
+			}
 		case <-tk.C:
 			if !ready() || l559Stat.inFl.Load() >= 8 {
 				l559Stat.skip.Add(1)
@@ -279,6 +285,9 @@ func l559Loop(ctx context.Context, ready func() bool, serve func(io.ReadWriteClo
 func l559Once(serve func(io.ReadWriteCloser) bool) {
 	a, pb := net.Pipe()
 	b := &p33User{Conn: pb} // p33_seen.go: the probe's carrier comes back in it
+	if l80On {
+		b.l80 = &l80Rec{}
+	}
 	defer a.Close()
 	go func() {
 		if !serve(b) {
@@ -287,13 +296,20 @@ func l559Once(serve func(io.ReadWriteCloser) bool) {
 	}()
 	a.SetDeadline(time.Now().Add(l559Timeout))
 	t0 := time.Now()
-	if _, err := a.Write(l559ReqBytes); err != nil {
+	failed := func() {
 		l559Stat.fail.Add(1)
+		l80Done(b.l80, l532Us(monoNano(time.Now())-monoNano(t0)), nil)
+	}
+	if b.l80 != nil {
+		b.l80.arm()
+	}
+	if _, err := a.Write(l559ReqBytes); err != nil {
+		failed()
 		return
 	}
-	var one [1]byte
-	if _, err := io.ReadFull(a, one[:]); err != nil {
-		l559Stat.fail.Add(1)
+	ans := make([]byte, len(l559Answer))
+	if _, err := io.ReadFull(a, ans[:1]); err != nil {
+		failed()
 		return
 	}
 	us := l532Us(monoNano(time.Now()) - monoNano(t0))
@@ -306,7 +322,8 @@ func l559Once(serve func(io.ReadWriteCloser) bool) {
 		}
 	}
 	l559Stat.ok.Add(1)
-	io.CopyN(io.Discard, a, int64(len(l559Answer)-1)) // the rest, then close
+	io.ReadFull(a, ans[1:]) // the rest, then close
+	l80Done(b.l80, us, ans)
 }
 
 func l559Line(last *l532Snap, lastC *[3]uint64) string {

@@ -96,6 +96,7 @@ func (m *mConn) p33FirstUDP() bool {
 type p33User struct {
 	net.Conn
 	via atomic.Int32
+	l80 *l80Rec // HS2_L80_SLOWPROBE (l80_slowprobe.go); nil: off
 }
 
 // p33Edge notes the first sub's carrier, right after the open.

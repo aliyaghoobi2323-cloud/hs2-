@@ -387,6 +387,7 @@ type sparePathState struct {
 type sparePin struct {
 	path  string
 	until time.Time
+	turn  bool // turnKeep (lb_l83_turn.go)
 }
 
 // setEdgeCounts stores the edge's counts (exit; from the advert).

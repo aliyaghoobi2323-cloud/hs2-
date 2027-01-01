@@ -185,7 +185,7 @@ func (m *mConn) l595VisitLocked(now time.Time, nowc int64) bool {
 		}
 		return false
 	}
-	if m.handshaking || !m.l595UpLocked() && !((m.iran || l604On.Load()) && m.stN > 0) {
+	if m.handshaking || !m.l595UpLocked() && !((m.iran || dlKeepOn()) && m.stN > 0) {
 		return true
 	}
 	live := 0

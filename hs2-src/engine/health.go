@@ -128,7 +128,8 @@ type linkMeter struct {
 	direct bool
 	// udp: the link runs inside a TCP-over-UDP carrier (lb_tou.go, set with path).
 	udp bool
-	gre bool // ... and that carrier is GRE
+	gre bool   // ... and that carrier is GRE
+	in  string // ... and this is its inner address on this side
 	// touDead: that carrier is down now (Iran, lb_touwarm.go).
 	touDead atomic.Bool
 	// touLast: take this link after every other one (lb_toulast.go).
@@ -183,6 +184,8 @@ type linkMeter struct {
 	users atomic.Int32
 	// usersZeroAt: ctrlNow when users last fell to 0 (l508g, lb_l508g_retiresafe.go).
 	usersZeroAt atomic.Int64
+	// l78Born: ctrlNow when the exit's link came up (zdu_l78_halfborn.go).
+	l78Born atomic.Int64
 	// l3s: L3 (TUN) streams on this link. Not users: the TUN rides every
 	// link (l3mtcp), and a retired link only moves its flows to another
 	// (l3Set), so they do not hold a link against the rebalance.
@@ -360,6 +363,7 @@ type tcpStat struct {
 	// unacked: segments in flight not yet acknowledged (b278 l3_b278.go,
 	// ul268 mconn_ul268.go).
 	unacked uint32
+	cwnd    uint32 // segments (l79)
 	rtoUs   uint32
 	// lastAck: how long ago the kernel last took an ack (any packet of a live
 	// peer carries one); lastAckOK: it was read (l589).

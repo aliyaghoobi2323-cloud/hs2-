@@ -145,6 +145,8 @@ type Switch struct {
 	flapAt time.Time // the last of them ended
 	shut   time.Time // the carrier does not get through since; a short opening does not end it
 	opened time.Time // it gets through since
+
+	heal heal // heal83.go
 }
 
 // viaFlap: HS2_VIA_FLAP=0: a carrier that opens for seconds again and again
@@ -252,17 +254,17 @@ func (s *Switch) TCP(now time.Time, dir int, segs, resent uint64) {
 func (s *Switch) DialFailed(now time.Time, silent bool) { s.DialFailedFrom(now, now, silent) }
 
 // DialOK: a link came up inside the carrier.
-func (s *Switch) DialOK() { s.firstBad = time.Time{} }
+func (s *Switch) DialOK() { s.firstBad, s.heal.refAt, s.heal.refN = time.Time{}, time.Time{}, 0 }
 
 // DialFailedFrom is DialFailed of a dial begun at start.
 func (s *Switch) DialFailedFrom(start, now time.Time, silent bool) {
 	if silent {
 		if s.badTill.Before(now) { // off at the next tick, no more
-			s.badTill, s.badAt = now.Add(rxFresh), now
+			s.badTill, s.badAt, s.heal.silent = now.Add(rxFresh), now, true
 		}
 		return
 	}
-	if s.Twice && s.via == "auto" && s.On {
+	if s.On && (s.Twice && s.via == "auto" || !s.heal.answered.IsZero() && now.Sub(s.heal.answered) < refusedNew) {
 		if s.firstBad.IsZero() || start.Before(s.firstBad) {
 			if s.firstBad.IsZero() {
 				s.firstBad = now
@@ -272,7 +274,7 @@ func (s *Switch) DialFailedFrom(start, now time.Time, silent bool) {
 		}
 		s.firstBad = time.Time{}
 	}
-	s.badTill, s.badAt = now.Add(dialBad), now
+	s.badTill, s.badAt, s.heal.silent = now.Add(dialBad), now, false
 }
 
 // Silent: the carrier has heard nothing for longer than its pings' interval
@@ -318,11 +320,17 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	usable, loss, full := s.health(now, via, c, usable, udpLoss)
 	set := func(on bool, f string, a ...any) bool { return s.set(now, on, fmt.Sprintf(f, a...)) }
 	if s.On && !usable {
+		if s.offByDial(now) {
+			return set(false, "hs2 does not answer inside %s", s.wordOf(via))
+		}
 		s.died = true
 		if via == protoGRE || s.GRE {
 			return set(false, "GRE does not get through")
 		}
 		return set(false, "UDP does not get through")
+	}
+	if (via == "udp" || via == protoGRE || via == "auto") && s.dialBack(usable) {
+		return set(true, "hs2 answers inside %s again", s.wordOf(via))
 	}
 	up := time.Duration(-1)
 	if usable {
@@ -360,6 +368,13 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	return false
 }
 
+func (s *Switch) wordOf(via string) string {
+	if via == protoGRE {
+		return "GRE"
+	}
+	return s.word()
+}
+
 func (s *Switch) word() string {
 	if s.GRE {
 		return "GRE"
@@ -370,6 +385,9 @@ func (s *Switch) word() string {
 func (s *Switch) set(now time.Time, on bool, why string) bool {
 	s.On, s.Since, s.Why = on, now, why
 	s.good, s.firstBad = time.Time{}, time.Time{}
+	if on {
+		s.heal.byDial, s.heal.proved, s.heal.refAt, s.heal.refN = false, false, time.Time{}, 0
+	}
 	return true
 }
 
@@ -379,6 +397,9 @@ func (s *Switch) health(now time.Time, via string, c AutoConf, usable bool, udpL
 	s.win, s.via = time.Duration(c.WindowS)*time.Second, via
 	if !usable && now.Sub(s.badAt) < dialDeadIn {
 		s.badTill = time.Time{}
+	}
+	if s.heal.raw = usable; !usable && s.heal.byDial { // it died after all: as any death
+		s.heal.byDial, s.heal.proved, s.died = false, false, true
 	}
 	switch { // the carrier by itself, whatever the dials inside it say
 	case usable && s.opened.IsZero():
@@ -392,6 +413,9 @@ func (s *Switch) health(now time.Time, via string, c AutoConf, usable bool, udpL
 		if s.opened = (time.Time{}); s.shut.IsZero() {
 			s.shut = now
 		}
+	}
+	if s.heal.byDial && !s.heal.proved && !now.Before(s.badTill) {
+		s.died = true // no proof within the minute: the waits of before
 	}
 	usable = usable && !now.Before(s.badTill)
 	if s.flaps > 0 && now.Sub(s.flapAt) > deathsFor {

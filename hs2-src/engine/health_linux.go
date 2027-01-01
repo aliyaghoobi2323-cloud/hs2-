@@ -45,6 +45,7 @@ func tcpStats(tc *net.TCPConn) (tcpStat, bool) {
 			bytesRcvd:    info.Bytes_received,
 			backoff:      info.Backoff,
 			unacked:      info.Unacked,
+			cwnd:         info.Snd_cwnd,
 			caState:      info.Ca_state,
 			rtoUs:        info.Rto,
 			lastAck:      time.Duration(info.Last_ack_recv) * time.Millisecond,

@@ -179,6 +179,7 @@ func (p *linkPeers) add(m *linkMeter) {
 	}
 	p.m[m] = struct{}{}
 	p.mu.Unlock()
+	m.l78Born.CompareAndSwap(0, ctrlNow())
 }
 
 func (p *linkPeers) remove(m *linkMeter) {

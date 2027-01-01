@@ -26,7 +26,7 @@ func (m *LinkManager) turnLocked(serving []*managedLink, now time.Time, T int) (
 		if ml.mtr == nil {
 			return false
 		}
-		if !ml.warm && wrongCarrier(ml.mtr) { // lb_tou.go
+		if pathGone(ml.mtr) || !ml.warm && wrongCarrier(ml.mtr) { // lb_tou.go
 			return true
 		}
 		return m.wantTurn != nil && !ml.mtr.udp && m.wantTurn(ml.mtr.path, ml.mtr.direct)

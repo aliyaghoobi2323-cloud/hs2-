@@ -307,3 +307,38 @@ func TestDirAutoUDP(t *testing.T) {
 	}
 	m.want(true, 1, m.run(4*time.Minute))
 }
+
+// A path with little traffic says how far its count is and how long a try
+// still runs; a number once known is not forgotten (production, IPv6 path).
+func TestL81DirAutoQuiet(t *testing.T) {
+	m := newDirSim(t)
+	m.upID, m.segs = 0, 0
+	m.run(4 * time.Second)
+	if s := m.h.Info("k", "i"); !strings.Contains(s, "measuring: waiting for the Iran side's first counts, ") || !strings.Contains(s, " s left") {
+		t.Fatal(s)
+	}
+	m.upID = 7
+	m.run(40 * time.Second)
+	m.c[0].Segs += 30
+	m.run(2 * time.Second)
+	if s := m.h.Info("k", "i"); !strings.Contains(s, "reverse measuring, 0 of 200 packets so far") || !strings.Contains(s, "direct not measured") || strings.Contains(s, "not known") {
+		t.Fatal(s)
+	}
+	m.segs = 60
+	m.run(time.Minute)
+	if s := m.h.Info("k", "i"); !strings.Contains(s, "reverse loses 0.0%") {
+		t.Fatal(s)
+	}
+	m.segs = 0
+	m.cut = func(bool) bool { return true }
+	m.run(30 * time.Second)
+	if s := m.h.Info("k", "i"); !strings.Contains(s, "a try runs, at most ") || !strings.Contains(s, "direct measuring, 0 of 200 packets so far") {
+		t.Fatal(s)
+	}
+	m.want(false, 0, m.run(7*time.Minute))
+	s := m.h.Info("k", "i")
+	t.Log(s)
+	if !strings.Contains(s, "too little traffic to tell (reverse ") || !strings.Contains(s, "last known 0.0%") || strings.Contains(s, "not known") {
+		t.Fatal(s)
+	}
+}

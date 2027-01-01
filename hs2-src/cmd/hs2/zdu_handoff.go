@@ -35,7 +35,7 @@ func zduTakeHello() handoff.Hello { return zduHello(0, [32]byte{}) }
 
 func zduHello(gen uint32, cfgHash [32]byte) handoff.Hello {
 	s, r := engine.ZDUInstance()
-	f := handoff.FeatListening | handoff.FeatUnused
+	f := handoff.FeatListening | handoff.FeatUnused | handoff.FeatMoreFDs
 	if engine.ZDULBSeedOn() {
 		f |= handoff.FeatLBState // b438: the LB judge state rides the hand-off
 	}

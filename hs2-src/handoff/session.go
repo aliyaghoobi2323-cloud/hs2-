@@ -249,7 +249,8 @@ func (c *Conn) GiveListeningUnused(self Hello, fds []FD, step, ready time.Durati
 	if err := c.Send(&Msg{Type: TypeHello, Hello: self}, step); err != nil {
 		return peer, err
 	}
-	if err := c.Send(&Msg{Type: TypeFDs, FDs: fds}, step); err != nil {
+	more := self.Features&peer.Features&FeatMoreFDs != 0
+	if err := c.sendFDs(fds, more, step); err != nil {
 		c.abort(err.Error())
 		return peer, err
 	}
@@ -288,7 +289,13 @@ func (c *Conn) GiveListeningUnused(self Hello, fds []FD, step, ready time.Durati
 			return peer, err
 		}
 		if unused != nil {
-			unused(m.Names)
+			names := m.Names
+			if !more && len(fds) > MaxFDs { // not sent: closed here too, or nobody accepts there
+				for _, f := range fds[MaxFDs:] {
+					names = append(names, f.Name)
+				}
+			}
+			unused(names)
 		}
 	}
 	if _, err := c.expect(TypeReady, left()); err != nil {
@@ -304,6 +311,46 @@ func (c *Conn) GiveListeningUnused(self Hello, fds []FD, step, ready time.Durati
 		}
 	}
 	return peer, c.Send(&Msg{Type: TypeGo}, step)
+}
+
+// sendFDs sends fds, the last ones of more than MaxFDs in the FDS message.
+// more: the peer reads MOREFDS; one that does not gets the first MaxFDs, and
+// opens the others itself once this process has closed them.
+func (c *Conn) sendFDs(fds []FD, more bool, step time.Duration) error {
+	if len(fds) > maxAllFDs || !more && len(fds) > MaxFDs {
+		n := MaxFDs
+		if more {
+			n = maxAllFDs
+		}
+		fds = fds[:n]
+	}
+	for len(fds) > MaxFDs {
+		if err := c.Send(&Msg{Type: TypeMoreFDs, FDs: fds[:MaxFDs]}, step); err != nil {
+			return err
+		}
+		fds = fds[MaxFDs:]
+	}
+	return c.Send(&Msg{Type: TypeFDs, FDs: fds}, step)
+}
+
+// recvFDs reads what sendFDs sent.
+func (c *Conn) recvFDs(more bool, step time.Duration) (fds []FD, err error) {
+	for {
+		m, err := c.Recv(step)
+		if err == nil && (m.Type == TypeFDs || more && m.Type == TypeMoreFDs && len(fds) < maxAllFDs) {
+			if fds = append(fds, m.FDs...); m.Type == TypeFDs {
+				return fds, nil
+			}
+			continue
+		}
+		if err == nil {
+			fds, err = append(fds, m.FDs...), fmt.Errorf("%w: got type %d, want %d", ErrUnexpect, m.Type, TypeFDs)
+		}
+		for _, f := range fds {
+			f.File.Close()
+		}
+		return nil, err
+	}
 }
 
 // sendLBState sends LBSTATE (b438): the payload of c.LBState, empty without one.
@@ -393,14 +440,14 @@ func (c *Conn) Take(self Hello, step time.Duration) (*Taken, error) {
 		c.abort(err.Error())
 		return nil, err
 	}
-	f, err := c.expect(TypeFDs, step)
+	fds, err := c.recvFDs(self.Features&m.Hello.Features&FeatMoreFDs != 0, step)
 	if err != nil {
 		if !errors.Is(err, ErrAborted) {
 			c.abort(err.Error())
 		}
 		return nil, err
 	}
-	t := &Taken{Conn: c, Self: self, Peer: m.Hello, FDs: f.FDs}
+	t := &Taken{Conn: c, Self: self, Peer: m.Hello, FDs: fds}
 	if self.Features&m.Hello.Features&FeatLBState != 0 {
 		l, err := c.expect(TypeLBState, step)
 		if err != nil {

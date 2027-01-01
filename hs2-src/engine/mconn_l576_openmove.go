@@ -73,7 +73,7 @@ var l576Sec, l576N atomic.Int64
 func l576LogPart() string {
 	s := &l576Stat
 	return fmt.Sprintf(" | l576 openmove %v stuck %d moved %d won %d nolink %d held %d late %d", l576On.Load(),
-		s.stuck.Load(), s.moved.Load(), s.won.Load(), s.noLink.Load(), s.held.Load(), s.late.Load())
+		s.stuck.Load(), s.moved.Load(), s.won.Load(), s.noLink.Load(), s.held.Load(), s.late.Load()) + l76LogPart()
 }
 
 func l576Take(sec int64) bool {
@@ -127,11 +127,14 @@ type l576Try struct {
 	st        stream // nil: failed
 	plainJoin bool
 	acked0    uint64 // تنها با ردپا (l627Try)
+	role      byte   // the role its header carried (valid once ch is closed)
+	h6        bool   // l76Role
 }
 
 // l576Start: OpenStream and the header in a goroutine of their own.
-func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try {
-	t := &l576Try{l: l, rel: rel, t0: time.Now(), ch: make(chan struct{}), plainJoin: role == mconnRoleJoin}
+// hdr (nil: role) gives the role to write, once the stream is there (l76Role).
+func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte, hdr l76Role) *l576Try {
+	t := &l576Try{l: l, rel: rel, t0: time.Now(), ch: make(chan struct{}), plainJoin: role == mconnRoleJoin, role: role}
 	if role == mconnRoleFirst && mtraceOn && mtracePorts[int(e.port)] {
 		st, _ := linkTCPStatsOf(l)
 		t.acked0 = st.bytesAcked
@@ -152,7 +155,10 @@ func (e *mconnEdge) l576Start(p mPlane, l Link, rel func(), role byte) *l576Try 
 				rel()
 				return
 			}
-			if _, err = st.Write(mconnHeader(e.port, e.id, role)); err == nil {
+			if hdr != nil {
+				t.role, t.h6 = hdr(l, st)
+			}
+			if _, err = st.Write(mconnHeader(e.port, e.id, t.role)); err == nil {
 				if cs, ok := st.(*countedStream); ok && p == planeLight && role != mconnRoleFirst {
 					cs.markCopy()
 				}
@@ -328,7 +334,16 @@ func l508HostOf(l Link) string {
 // l576Open (openNoLock, key on): the open on l, moved when l goes silent.
 // The sub is not installed yet. st nil: failed, every rel has run or will.
 func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf func(Link) byte) (stream, Link, func()) {
-	t := e.l576Start(p, l, rel, roleOf(l))
+	t := e.l576OpenTry(p, avoid, l, rel, roleOf, nil)
+	if t == nil {
+		return nil, nil, nil
+	}
+	return t.st, t.l, t.rel
+}
+
+// l576OpenTry is l576Open returning the try that opened (nil: failed).
+func (e *mconnEdge) l576OpenTry(p mPlane, avoid []any, l Link, rel func(), roleOf func(Link) byte, hdr l76Role) *l576Try {
+	t := e.l576Start(p, l, rel, roleOf(l), hdr)
 	moves, seen, next := 0, false, l576First
 	tm := time.NewTimer(next)
 	defer tm.Stop()
@@ -337,22 +352,22 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 		case <-t.ch:
 			if t.st == nil {
 				t.rel()
-				return nil, nil, nil
+				return nil
 			}
 			if moves > 0 {
 				l576Stat.won.Add(1)
 			}
-			return t.st, t.l, t.rel
+			return t
 		case <-tm.C:
 		case <-e.ctx.Done():
 			if t.giveUp() {
-				return nil, nil, nil
+				return nil
 			}
 			<-t.ch
 			continue
 		}
 		if e.endedA.Load() && t.giveUp() {
-			return nil, nil, nil
+			return nil
 		}
 		next = l576Look
 		if mtr := linkMeterOf(t.l); moves < l576Moves && l576Stuck(mtr, ctrlNow(), time.Since(t.t0)) &&
@@ -383,7 +398,7 @@ func (e *mconnEdge) l576Open(p mPlane, avoid []any, l Link, rel func(), roleOf f
 				}
 				l576DbgLine(e, "moved", t.l, nl, time.Since(t.t0), "")
 				avoid = append(slices.Clone(avoid), avoidKey(t.l))
-				t = e.l576Start(p, nl, nrel, roleOf(nl))
+				t = e.l576Start(p, nl, nrel, roleOf(nl), hdr)
 				moves++
 				seen = false
 				l576Stat.moved.Add(1)

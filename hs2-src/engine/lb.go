@@ -196,6 +196,9 @@ type LB struct {
 	minPins    []sparePin
 	minAsk     map[string]*minAsk
 	minStarted uint64
+	turnAt     map[string]time.Time // lb_l83_turn.go: the path is new, or on another carrier, since
+	turnUp     map[any]time.Time    // ... and its link seen first
+	turnN      map[string]int       // ... and the slots given to it (turnKeep)
 	// b331 HS2_B331_SPAREPATH (lb_sparepath331.go): the edge's per-path
 	// serving counts, the per-path spares and the pool's past-the-cap dial.
 	sp331      *sparePathState

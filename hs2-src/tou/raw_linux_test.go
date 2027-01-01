@@ -86,13 +86,26 @@ func TestRawHold(t *testing.T) {
 	o.one(flSYN, nil, time.Now())
 	e.c.SetReadDeadline(time.Now().Add(time.Second))
 	b := make([]byte, 200)
-	if n, _, _, _, err := e.c.ReadMsgIP(b, nil); err != nil {
-		t.Fatal(err)
-	} else if s, ok := parseRaw(b[20:n]); !ok || s.flags != flSYN || s.sport != 23457 {
-		t.Fatal(s)
+	for { // a raw socket hears the loopback TCP of whatever else runs here too
+		n, _, _, _, err := e.c.ReadMsgIP(b, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, ok := parseRaw(b[20:n]); ok && s.sport == 23457 && s.dport == 23456 {
+			if s.flags != flSYN {
+				t.Fatal(s)
+			}
+			break
+		}
 	}
 	o.c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if n, _, _, _, err := o.c.ReadMsgIP(b, nil); err == nil {
-		t.Fatalf("the kernel answered: %x", b[:n])
+	for {
+		n, _, _, _, err := o.c.ReadMsgIP(b, nil)
+		if err != nil {
+			break
+		}
+		if s, ok := parseRaw(b[20:n]); ok && s.sport == 23456 && s.dport == 23457 {
+			t.Fatalf("the kernel answered: %x", b[:n])
+		}
 	}
 }

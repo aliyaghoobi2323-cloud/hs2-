@@ -222,13 +222,15 @@ func newDirectKeeper(fc fileConfig, key []byte, logf func(string, ...any)) *engi
 	r := &directResolver{m: map[string]*directAnswer{}, logf: logf, look: func(ctx context.Context, h string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	}}
-	return &engine.DirectKeeper{
+	k := &engine.DirectKeeper{
 		Log:     logf,
 		Targets: func() []engine.DirectTarget { return directTargets(lbCur(fc), r) },
 		Dial: func(ctx context.Context, t engine.DirectTarget) (*tlscarrier.Carrier, error) {
 			return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: t.Addr, SNI: t.Host, BindIP: t.Local, Key: key})
 		},
 	}
+	curKeeper.Store(k)
+	return k
 }
 
 // ---- Kharej: the listener and the choice per dial ------------------------------
@@ -533,7 +535,7 @@ func setDirIP(fc fileConfig, l []lbIP, ip, dir, host string) ([]lbIP, error) {
 
 // dirStatusNow is what decides the dir=auto paths, "local>remote" -> text; on
 // Iran as Kharej told it.
-func dirStatusNow() map[string]string {
+func dirStatusNow(fc fileConfig) map[string]string {
 	if x := curDirect.Load(); x != nil {
 		out := map[string]string{}
 		for k, v := range x.get().Infos() {
@@ -546,7 +548,5 @@ func dirStatusNow() map[string]string {
 	if m == nil {
 		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.dirs
+	return m.dirsNow(fc) // lb_menuopen.go
 }

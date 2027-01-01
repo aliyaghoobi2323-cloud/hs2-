@@ -268,6 +268,9 @@ func newSession(conn net.Conn, server bool, sampler *obfs.LengthSampler, meter *
 		meter.path = connPathKey(conn) // before the link is shared: no race
 		meter.direct = isDirectConn(conn, !server)
 		meter.udp, meter.gre = insideTou(conn), touaddr.InGRE(conn)
+		if meter.udp {
+			meter.in = conn.LocalAddr().(*net.TCPAddr).IP.String()
+		}
 		c = &meteredConn{Conn: c, m: meter}
 	}
 	w := &watchConn{Conn: c}

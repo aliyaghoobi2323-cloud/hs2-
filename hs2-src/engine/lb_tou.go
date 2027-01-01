@@ -2,6 +2,8 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -36,6 +38,8 @@ const (
 	touBlockMagic  = 0xF7
 	touBlockVer    = 1
 	touBlockMax    = 32 << 10 // 32 pairs need about 9 KB
+	touBlockZip    = 2        // version: the JSON deflated, for a peer that said MaxPairs and only when longer
+	touBlockRaw    = 1 << 20  // ... its most before that
 )
 
 var touBlockLost atomic.Uint64
@@ -43,6 +47,14 @@ var touBlockLost atomic.Uint64
 // TouBlock is one side's part. Iran says what it wants, Kharej (which dials
 // every link of a reverse tunnel, so it decides) what is.
 type TouBlock struct {
+	// either: as many carriers of a kind it takes, and it knows spare ones
+	// (cmd/hs2/lb_swap.go); 0: an older hs2, 32 and none
+	MaxPairs int       `json:"max_pairs,omitempty"`
+	Spare    []TouPair `json:"spare,omitempty"` // Kharej
+	// Gone (Kharej): paths ("iranIP>exitIP") a reload removed whose links still
+	// run: Iran gives them no new connection, and they end with their users
+	Gone []string `json:"gone,omitempty"`
+
 	// Iran
 	Want map[string]string `json:"want,omitempty"` // its address -> udp | auto | gre
 	Auto *tou.AutoConf     `json:"auto,omitempty"`
@@ -85,6 +97,10 @@ var LBUpRelay atomic.Pointer[func(*tlscarrier.Carrier)]
 
 // TouPair is one path's carrier.
 type TouPair struct {
+	// Spare "new", "old": not the path's carrier but the one on the outer address
+	// to come, or on the former one
+	Spare string `json:"spare,omitempty"`
+
 	K   string `json:"k"`   // Kharej address of the path
 	I   string `json:"i"`   // Iran address of the path
 	UDP string `json:"udp"` // Kharej's outer ip:port
@@ -137,6 +153,13 @@ func (a *LBAdvert) touOut() []byte {
 		return nil
 	}
 	js, err := json.Marshal(t)
+	if err == nil && len(js) > touBlockMax && a.touZip.Load() {
+		if z := deflate(js); len(js) <= touBlockRaw && len(z) <= touBlockMax {
+			b := []byte{touBlockMagic, touBlockZip, 0, 0}
+			binary.BigEndian.PutUint16(b[2:], uint16(len(z)))
+			return append(b, z...)
+		}
+	}
 	if err == nil && len(js) > touBlockMax { // first without what is only shown
 		c := *t
 		c.Loss, c.Dirs, c.Pairs = nil, nil, slices.Clone(t.Pairs)
@@ -164,10 +187,12 @@ func (a *LBAdvert) gotTou(br *bufio.Reader, ver byte) {
 		return
 	}
 	if ver < lbAdvertVerTou {
+		a.touZip.Store(false)
 		f(nil)
 		return
 	}
 	if t, err := readTouBlock(br); err == nil {
+		a.touZip.Store(t.MaxPairs > 0)
 		f(t)
 	}
 }
@@ -187,11 +212,25 @@ func readTouBlock(r io.Reader) (*TouBlock, error) {
 	if _, err := io.ReadFull(r, b); err != nil {
 		return nil, err
 	}
+	if h[1] == touBlockZip {
+		var err error
+		if b, err = io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(b)), touBlockRaw+1)); err != nil || len(b) > touBlockRaw {
+			return nil, errTouBlock
+		}
+	}
 	var t TouBlock
 	if json.Unmarshal(b, &t) != nil {
 		return nil, errTouBlock
 	}
 	return &t, nil
+}
+
+func deflate(b []byte) []byte {
+	var z bytes.Buffer
+	w, _ := flate.NewWriter(&z, flate.BestSpeed)
+	w.Write(b)
+	w.Close()
+	return z.Bytes()
 }
 
 // readReplyTail is readFrontTail that leaves a carrier block unread: with
@@ -237,7 +276,32 @@ var LBUDPDead func(path string) bool
 // UDP) down now; do the path's new links go over the other one.
 var LBCarrierDead, LBCarrierLeft func(path string, gre bool) bool
 
+// LBSpare (either side, set as LBUDPDead): the link with this side's inner
+// address in runs in a carrier on a former outer address (cmd/hs2/lb_swap.go):
+// is that one down; do the path's new links go over its successor.
+var LBSpare func(in string) (dead, left, ok bool)
+
+func spareOf(m *linkMeter) (dead, left, ok bool) {
+	if LBSpare == nil || m == nil || !m.udp {
+		return
+	}
+	return LBSpare(m.in)
+}
+
+// outOfCarrier (Iran): the path's new links go over another carrier than m's.
+func outOfCarrier(m *linkMeter) bool {
+	if _, left, ok := spareOf(m); ok {
+		return left
+	}
+	return LBCarrierLeft != nil && LBCarrierLeft(m.path, m.gre)
+}
+
 func deadCarrier(m *linkMeter) bool {
+	if LBUDPDead != nil {
+		if dead, _, ok := spareOf(m); ok {
+			return dead
+		}
+	}
 	if LBCarrierDead != nil && LBUDPDead != nil && m != nil && m.udp {
 		return LBCarrierDead(m.path, m.gre)
 	}
@@ -256,12 +320,20 @@ func (b *LB) SpareLinks(n int) int {
 	return f(n)
 }
 
+// LBPathGone (Iran, set as LBUDPDead): the path is in TouBlock.Gone.
+var LBPathGone func(path string) bool
+
+func pathGone(m *linkMeter) bool { return m != nil && LBPathGone != nil && LBPathGone(m.path) }
+
 func wrongCarrier(m *linkMeter) bool {
+	if pathGone(m) {
+		return true
+	}
 	if LBUDPWant == nil {
 		return false
 	}
 	udp, known := LBUDPWant(m.path)
-	return known && (udp != m.udp || udp && LBCarrierLeft != nil && LBCarrierLeft(m.path, m.gre))
+	return known && (udp != m.udp || udp && outOfCarrier(m))
 }
 
 // SetCarrier tells the balancer what carries a path's new links. On a change
@@ -286,6 +358,7 @@ func (b *LB) SetCarrier(name string, udp bool, gre ...bool) {
 	}
 	delete(b.acc2, name)
 	delete(b.judgeCool, name)
+	b.turnedLocked(name, b.now())
 	if b.judge != nil {
 		delete(b.judge.p, name)
 	}
@@ -303,11 +376,19 @@ func (b *LB) onCarrierLocked(name string, m *linkMeter) bool {
 	return m.udp == b.carrier[name] && (!m.udp || m.gre == b.carrierGRE[name])
 }
 
+// TurnGone closes one idle link of a path a reload removed.
+func (b *LB) TurnGone() string {
+	return b.turnIdle(func(p LBPath) (bool, bool) { return true, p.Gone }, func(*linkMeter) (bool, bool) { return false, true })
+}
+
 // TurnCarrier closes one idle link that runs over the other carrier than its
 // path uses now (see TurnLinks). warm: the path keeps its plain links.
 // left (may be nil): a link in a carrier runs in the path's other one.
 func (b *LB) TurnCarrier(udp func(p LBPath) bool, warm func(path string) bool, left func(path string, gre bool) bool) string {
 	return b.turnIdle(func(p LBPath) (bool, bool) { return udp(p), true }, func(m *linkMeter) (bool, bool) {
+		if _, l, ok := spareOf(m); ok && l {
+			return false, true
+		}
 		return m.udp && (left == nil || !left(m.path, m.gre)), m.udp || !warm(m.path)
 	})
 }
@@ -317,12 +398,14 @@ type LinkCount struct {
 	Link         any
 	Path         string
 	UDP          bool
-	GRE          bool // of UDP: inside GRE
+	GRE          bool   // of UDP: inside GRE
+	In           string // ... this side's inner address
 	Segs, Resent uint64
 
 	Key      string // "exitIP>iranIP" of its socket
 	Direct   bool   // Iran dialed it
 	Down, Up uint64 // payload bytes sent and received
+	Users    int    // open user streams on it
 }
 
 // LinkCounts reads the dialing side's live links.
@@ -335,7 +418,7 @@ func (b *LB) LinkCounts() []LinkCount {
 	var ls []one
 	for k, h := range b.hooks {
 		if i, ok := b.held[k]; ok && h.mtr != nil && h.stats != nil {
-			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp, GRE: h.mtr.gre, Key: h.mtr.path, Direct: h.mtr.direct, Down: h.mtr.wrBytes.Load(), Up: h.mtr.rdBytes.Load()}, h.stats})
+			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp, GRE: h.mtr.gre, In: h.mtr.in, Key: h.mtr.path, Direct: h.mtr.direct, Down: h.mtr.wrBytes.Load(), Up: h.mtr.rdBytes.Load(), Users: int(h.mtr.users.Load())}, h.stats})
 		}
 	}
 	b.mu.Unlock()

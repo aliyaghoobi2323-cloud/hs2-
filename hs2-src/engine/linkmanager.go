@@ -1004,10 +1004,10 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 		retiring = r
 	}
 	serving, turned := m.turnLocked(serving, now, T) // l689 (lb_turn.go)
-	if m.wantTurn != nil {
+	if m.wantTurn != nil || LBUDPWant != nil {
 		r := retiring[:0]
 		for _, ml := range retiring {
-			if !ml.turn {
+			if !ml.turn && (ml.mtr == nil || !pathGone(ml.mtr)) { // else it came back a tick later
 				r = append(r, ml)
 			}
 		}

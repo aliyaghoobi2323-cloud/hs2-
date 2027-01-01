@@ -124,7 +124,7 @@ func (m *mConn) l627LookLocked(live []*msub, now time.Time) time.Duration {
 // l627FirstOK (mconnEdge.open): زیراتصال نخست records روی l زیر پوشش l576Open است.
 func l627FirstOK(p mPlane, l Link, raw bool) bool {
 	if !l627First.Load() && !l662FirstMark() || !l590Join.Load() || p != planeLight || !mconnLite.Load() ||
-		raw && (!hedgeWantRecords() || !hedgeLinkOK(l) || h6PeerOK(l)) {
+		raw && !l76On.Load() && (!hedgeWantRecords() || !hedgeLinkOK(l) || h6PeerOK(l)) { // raw: HS2_L76_OPENSTALL (mconn_l76_openstall.go)
 		return false
 	}
 	l627Stat.first.Add(1)

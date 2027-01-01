@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,6 +27,7 @@ import (
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/handoff"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/sdnotify"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tou"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tun"
 )
 
@@ -294,6 +296,8 @@ type zduOld struct {
 	startCheck func() string
 	// cutCheck (l603, nil = none): why a cut alone refuses the hand-off; asked when the peer check failed.
 	cutCheck func() string
+	// halfBorn (l78, nil = none): every drain tick, close the exit's half-born links; how many.
+	halfBorn func() int
 	// Review issue 4 (zdu_gate.go), nil = none: stop/resume accept on the
 	// link listeners only (handover start / failure), and the boot boost of
 	// the Iran pools' poolctl target (returns boost, idle links closed).
@@ -717,6 +721,11 @@ func (o *zduOld) drain(c *handoff.Conn, child zduChild, deadline time.Time) {
 	l3Held := false
 	chanOK := true
 	for {
+		if o.halfBorn != nil {
+			if n := o.halfBorn(); n > 0 {
+				o.logf("zdu: drain: closed %d half-born links (no kindInfo, no user, on a cut or silent path)", n)
+			}
+		}
 		l, u := o.stats()
 		if chanOK {
 			if err := c.SendDrainStat(handoff.DrainStat{Links: uint32(l), Users: uint32(u)}); err != nil {
@@ -1159,6 +1168,13 @@ func zduHandFDs() ([]handoff.FD, error) {
 		}
 		out = append(out, handoff.FD{Name: "tun:" + d.Name(), File: f})
 	}
+	// the inner addresses of the carriers last: an older hs2 takes 32 fds, and
+	// the new process opens what it did not get by itself (touMgr.listenInner)
+	inner := func(f handoff.FD) int {
+		a, err := netip.ParseAddrPort(strings.TrimPrefix(f.Name, "tcp:"))
+		return b2n(err == nil && tou.AutoInner.Contains(a.Addr().Unmap()))
+	}
+	slices.SortStableFunc(out, func(a, b handoff.FD) int { return inner(a) - inner(b) })
 	return out, nil
 }
 
@@ -1216,6 +1232,7 @@ func zduStart(ctx context.Context, logf func(string, ...any), exit func()) {
 		},
 		startCheck:     engine.ZDUStartCheck,
 		cutCheck:       engine.ZDUCutCheck,
+		halfBorn:       engine.ZDUCloseHalfBorn,
 		parentDraining: zduParentDraining,
 		hups:           zduHups.Load,
 		acceptQ:        engine.ZDUAcceptQueue,

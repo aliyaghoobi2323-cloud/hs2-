@@ -67,6 +67,7 @@ func jitterDur(d time.Duration) time.Duration {
 
 // exitPool keeps a dynamic set of reverse dial slots.
 type exitPool struct {
+	turnKeep func(want int) bool // set before start (lb_l83_turn.go)
 	dial func() (dialedLink, error)
 	// scoutDial, if set, is dial with a short connect timeout, for the outage
 	// scout (see KharejConfig.RevDialScout).
@@ -489,6 +490,12 @@ func (p *exitPool) runSlot(ctx context.Context, s *exitSlot) {
 		// either way it is not redialed. (A clean close is reported as exactly
 		// that: crypto/tls cannot tell the edge's close_notify from a bare FIN,
 		// e.g. a crashed edge process, so the words do not claim more.)
+		if p.turnKeep != nil && !zduDraining.Load() && p.overWant() && p.turnKeep(p.target()) { // lb_l83_turn.go: this slot goes to a path that changed its carrier
+			p.mu.Lock()
+			s.spare = true // else it retires before it dials: the pool is over its target
+			p.mu.Unlock()
+			continue
+		}
 		if p.retireIfOver(s) {
 			switch {
 			case edgeClosed(why):

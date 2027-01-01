@@ -65,7 +65,7 @@ func l604LogPart() string {
 
 // l604DownLocked (خارج): m دانلودی است که نگه داشته می‌شود.
 func (m *mConn) l604DownLocked() bool {
-	return !m.iran && l604On.Load() && l595On.Load() && m.lite && m.stN == 0 && m.mode == planeLight && m.sendOff > subResendScope && m.callLikeAt.IsZero()
+	return !m.iran && (l604On.Load() || m.l79InLocked()) && l595On.Load() && m.lite && m.stN == 0 && m.mode == planeLight && m.sendOff > subResendScope && m.callLikeAt.IsZero()
 }
 
 // l604ActiveLocked (ایران؛ got: بایت‌های گرفته تا کنون): در l604Recent گذشته دست‌کم

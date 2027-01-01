@@ -9,6 +9,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
@@ -193,6 +194,7 @@ type LBAdvert struct {
 	onServing func([]edgePathCount)
 	tou       func() *TouBlock // lb_tou.go: this side's carrier block (nil: none)
 	onTou     func(*TouBlock)
+	touZip    atomic.Bool    // the other side reads a deflated block
 	lastAt    time.Time      // the last exchange (either side)
 	zduCur    func() zduInst // b436 edge: the pool's current peer instance (zdu_report436.go), nil: none
 	log       func(string, ...any)

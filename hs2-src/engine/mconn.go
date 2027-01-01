@@ -760,6 +760,7 @@ type mConn struct {
 	l478N       int       // l478: dark opens in the current silence (b449DarkOpenLocked)
 	p31State              // mconn_p31_rescue.go
 	l604State             // mconn_l604_dlkeep.go
+	l79State              // mconn_l79_keepcopy.go
 	l612State             // mconn_l612_calldark.go
 	l613At      time.Time // l613: واپسین تکهٔ جفتی (mconn_l613_third.go)
 	l619At      time.Time // l619: نخستین عقب افتادن ارتقا (mconn_l619_uphold.go)
@@ -823,16 +824,19 @@ type mConn struct {
 	b468Wr    atomic.Int64
 	b468Done  atomic.Bool
 
-	c15Last      time.Time // rc15c HS2_RC15C_BURST: this side's last send on a hedged light conn (mconn_rc15c_burst.go)
-	c15Start     uint64    // rc15c: sendOff at the current burst's start
-	c15dN        uint32    // rc15d HS2_RC15D_HEDGE_BURSTS: bursts this side started (mconn_rc15d_first.go)
-	c15dOne      bool      // rc15d: the current burst goes one copy
-	h3, h3Heavy  bool      // b459 HS2_LITE_HEDGE3: hedged; moved > hedge3Bytes (mconn_b459_hedge3.go)
-	h4Want       bool      // b460 HS2_LITE_HEDGE4 (Kharej): the next sub is Iran's first sub (mconn_b460_hedge4.go)
-	h4Made       bool      // b460 (Kharej): the hedge sub created this conn
-	h4First      *msub     // b460 (Kharej): Iran's first sub of a hedge-created conn
-	h7Born       time.Time // b465 HS2_LITE_HEDGE7 (Iran): a hedged conn's start (mconn_b465_hedge7.go)
-	h8Made       time.Time // b466 (Kharej, HS2_B466_DBG): when the hedge sub created this conn (mconn_b466_hedge8.go)
+	c15Last      time.Time    // rc15c HS2_RC15C_BURST: this side's last send on a hedged light conn (mconn_rc15c_burst.go)
+	c15Start     uint64       // rc15c: sendOff at the current burst's start
+	c15dN        uint32       // rc15d HS2_RC15D_HEDGE_BURSTS: bursts this side started (mconn_rc15d_first.go)
+	c15dOne      bool         // rc15d: the current burst goes one copy
+	l82          atomic.Bool  // HS2_L82_OPENSHARE: hedged from the share (l82_openshare.go)
+	l82Kick      atomic.Bool  // ... its manager was woken at the bound
+	l82Used      atomic.Int64 // ... its copied bytes
+	h3, h3Heavy  bool         // b459 HS2_LITE_HEDGE3: hedged; moved > hedge3Bytes (mconn_b459_hedge3.go)
+	h4Want       bool         // b460 HS2_LITE_HEDGE4 (Kharej): the next sub is Iran's first sub (mconn_b460_hedge4.go)
+	h4Made       bool         // b460 (Kharej): the hedge sub created this conn
+	h4First      *msub        // b460 (Kharej): Iran's first sub of a hedge-created conn
+	h7Born       time.Time    // b465 HS2_LITE_HEDGE7 (Iran): a hedged conn's start (mconn_b465_hedge7.go)
+	h8Made       time.Time    // b466 (Kharej, HS2_B466_DBG): when the hedge sub created this conn (mconn_b466_hedge8.go)
 	bulkRetryAt  time.Time
 	lightRetryAt time.Time
 	touAgainAt   time.Time // Iran: the last open off a dead UDP carrier or a standing link after it (lb_touwarm.go)
@@ -2101,6 +2105,7 @@ func (m *mConn) deliver(s *msub, off uint64, c *mchunk, n int) {
 		}
 		if end <= r.next || r.coveredLocked(off, end) {
 			m.traceDupLocked(s, off, end, n)
+			m.l82RxDup(n) // HS2_L82_OPENSHARE (l82_openshare.go)
 			if m.tr != nil && s.idx >= 2 && s.l480RxN < 30 {
 				s.l480RxN++
 				m.tr.ev("l480 rx: dup [%d,%d) on sub %d (next %d)", off, end, s.idx, r.next)
@@ -2948,6 +2953,13 @@ func (m *mConn) tick(now time.Time) time.Duration {
 				at(mLitePoll)
 			}
 			for _, s := range live {
+				if closed, again := m.l82TickLocked(s, p, now); closed { // HS2_L82_OPENSHARE (l82_openshare.go)
+					hs = true
+					continue
+				} else if again > 0 {
+					at(again)
+					continue
+				}
 				if s == p || s.retired || len(s.q) > 0 || s.cur != nil {
 					continue
 				}

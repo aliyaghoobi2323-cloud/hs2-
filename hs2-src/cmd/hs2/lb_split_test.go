@@ -30,8 +30,13 @@ func TestSplitWaysConf(t *testing.T) {
 }
 
 func TestSplitUpTo(t *testing.T) {
-	got := upTo([]engine.TouPair{{K: "10.0.0.9"}, {K: "2001:db8::5"}}, map[string]string{"10.0.0.10>10.1.0.1": "", "2001:db8::4>2001:db8::9#gre": ""})
+	got := upTo([]engine.TouPair{{K: "10.0.0.9"}, {K: "2001:db8::5"}}, map[string]string{"10.0.0.10>10.1.0.1": "", "2001:db8::4>2001:db8::9#gre": ""}, nil)
 	if !slices.Equal(got, []string{"10.0.0.9", "2001:db8::4"}) {
+		t.Fatal(got)
+	}
+	// the lowest one is removed: Iran's packets go to the next before it leaves
+	got = upTo([]engine.TouPair{{K: "10.0.0.9", I: "10.1.0.1"}, {K: "10.0.0.10", I: "10.1.0.1"}}, map[string]string{"10.0.0.9>10.1.0.1": "", "10.0.0.9>10.1.0.1#gre": "", "10.0.0.10>10.1.0.1": ""}, []string{"10.1.0.1>10.0.0.9"})
+	if !slices.Equal(got, []string{"10.0.0.10"}) {
 		t.Fatal(got)
 	}
 }

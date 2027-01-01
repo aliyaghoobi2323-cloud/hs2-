@@ -27,6 +27,7 @@
 //
 //	HELLO      proto u16, features u32, inst.start u64, inst.rand u32,
 //	           gen u32, config hash [32]
+//	MOREFDS    as FDS, before it, 32 fds each   old -> new (FeatMoreFDs)
 //	FDS        n u8, n x (namelen u8, name); the n fds ride as SCM_RIGHTS
 //	READY      (empty)                          new -> old
 //	GO         (empty)                          old -> new
@@ -85,6 +86,9 @@ const (
 	// empty), once right after FDS and once right before GO. The new process
 	// seeds its judge from it (engine.ZDULBStateSeed); no fds ride with it.
 	TypeLBState = 9
+	// TypeMoreFDs (old process -> new, only when both Hellos carry FeatMoreFDs):
+	// fds beyond the MaxFDs of the FDS message that ends them.
+	TypeMoreFDs = 10
 )
 
 // FeatListening (Hello.Features): this side sends / waits for LISTENING.
@@ -95,6 +99,13 @@ const FeatUnused uint32 = 2
 
 // FeatLBState (b438, Hello.Features): this side sends / reads LBSTATE.
 const FeatLBState uint32 = 4
+
+// FeatMoreFDs (Hello.Features): this side sends / reads MOREFDS: Iran listens
+// on one inner address for each TCP-over-UDP/GRE carrier.
+const FeatMoreFDs uint32 = 8
+
+// maxAllFDs is the most fds of one hand-off.
+const maxAllFDs = 1024
 
 // MaxLBState is the largest LBSTATE payload.
 const MaxLBState = 32 << 10
@@ -233,7 +244,7 @@ func encode(m *Msg) ([]byte, error) {
 		binary.BigEndian.PutUint32(p[18:], h.Gen)
 		copy(p[22:], h.ConfigHash[:])
 		return b, nil
-	case TypeFDs:
+	case TypeFDs, TypeMoreFDs:
 		if len(m.FDs) == 0 || len(m.FDs) > MaxFDs {
 			return nil, fmt.Errorf("handoff: %d fds (1..%d)", len(m.FDs), MaxFDs)
 		}
@@ -245,7 +256,7 @@ func encode(m *Msg) ([]byte, error) {
 			n += 1 + len(f.Name)
 		}
 		b := make([]byte, hdrLen+n)
-		putHdr(b, TypeFDs, n)
+		putHdr(b, m.Type, n)
 		p := b[hdrLen:]
 		p[0] = byte(len(m.FDs))
 		i := 1
@@ -318,7 +329,7 @@ func decode(b []byte, nfds int) (*Msg, []string, error) {
 	if len(p) != n {
 		return nil, nil, ErrBadMsg
 	}
-	if typ != TypeFDs && nfds != 0 {
+	if typ != TypeFDs && typ != TypeMoreFDs && nfds != 0 {
 		return nil, nil, ErrBadMsg
 	}
 	m := &Msg{Type: typ}
@@ -335,7 +346,7 @@ func decode(b []byte, nfds int) (*Msg, []string, error) {
 			Gen:       binary.BigEndian.Uint32(p[18:]),
 		}
 		copy(m.Hello.ConfigHash[:], p[22:])
-	case TypeFDs:
+	case TypeFDs, TypeMoreFDs:
 		if n < 1 || int(p[0]) == 0 || int(p[0]) > MaxFDs || int(p[0]) != nfds {
 			return nil, nil, ErrBadMsg
 		}
@@ -408,7 +419,7 @@ func (c *Conn) Send(m *Msg, timeout time.Duration) error {
 		return err
 	}
 	var oob []byte
-	if m.Type == TypeFDs {
+	if m.Type == TypeFDs || m.Type == TypeMoreFDs {
 		// Never f.File.Fd(): on a pollable file (net's File() dups) it clears
 		// O_NONBLOCK on the SHARED file description, which makes the live
 		// listener/UDP socket of this process blocking (a paused Accept then
@@ -499,7 +510,7 @@ func (c *Conn) Recv(timeout time.Duration) (*Msg, error) {
 		closeAll()
 		return nil, err
 	}
-	if m.Type == TypeFDs {
+	if m.Type == TypeFDs || m.Type == TypeMoreFDs {
 		m.FDs = make([]FD, len(fds))
 		for i, fd := range fds {
 			unix.CloseOnExec(fd)

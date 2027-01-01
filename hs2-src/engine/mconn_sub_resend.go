@@ -156,6 +156,9 @@ func (m *mConn) subKeepRoomLocked(s *msub) bool {
 		return true
 	}
 	if m.l595UpLocked() { // l595: an upload has its own budget
+		if !m.iran && l79On.Load() {
+			return m.l79RoomLocked() // HS2_L79_KEEPCOPY (mconn_l79_keepcopy.go)
+		}
 		if l595Stat.kept.Load() <= l595Max.Load() {
 			return true
 		}
@@ -250,7 +253,7 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 			la, ok := look(x)
 			clean = ok && la.unacked == 0
 			if ok && la.srtt > 0 {
-				x.subSrtt = la.srtt
+				atomic.StoreInt64((*int64)(&x.subSrtt), int64(la.srtt)) // l596Th reads it without m.mu
 				age = max(age, subKeepAgeOf(x))
 				if !up {
 					age = subKeepAgeOf(x)
@@ -335,6 +338,12 @@ func (m *mConn) subKeepBoundAtLocked(now time.Time) {
 		lim = l595ConnMax
 		if !m.iran {
 			lim = l604ConnMax
+			if l79On.Load() && m.keptBytes > l79ConnCap() {
+				m.l79LeaveLocked(&l79Stat.conn)
+				return
+			} else if l79On.Load() {
+				lim = l79ConnCap()
+			}
 		}
 	}
 	for m.keptBytes > lim {

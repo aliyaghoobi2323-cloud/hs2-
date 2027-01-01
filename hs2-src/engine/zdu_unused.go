@@ -3,9 +3,11 @@ package engine
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/freebind"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tou"
 )
 
 // b428: moving a user port to another unit through a ZDU handover.
@@ -20,7 +22,8 @@ import (
 // bind that fails (another unit took the port) is reported to the caller,
 // which logs it and keeps serving everything else.
 //
-// Only user sockets are closed: a link listener name is ignored (the commit
+// Only user sockets (and inner carrier addresses, zduInner) are closed: another
+// link listener name is ignored (the commit
 // drops those, ZDUDropLinkListeners).
 
 // ZDUCloseUnused closes this process's copies of the named handed-off user
@@ -32,7 +35,7 @@ func ZDUCloseUnused(names []string) (closed []string) {
 			zduLns.mu.Lock()
 			z := zduLns.m[n]
 			zduLns.mu.Unlock()
-			if z == nil || z.link {
+			if z == nil || z.link && !zduInner(n) {
 				continue
 			}
 			z.drop()
@@ -166,4 +169,12 @@ func (z *zduPC) rebind() error {
 		z.setPaused(true)
 	}
 	return nil
+}
+
+// zduInner: the link listener of a carrier's inner address. An older process
+// that got no copy of it (handoff.FeatMoreFDs) binds it itself, once this one
+// let go; the links' dials meanwhile fall back to plain TCP.
+func zduInner(name string) bool {
+	a, err := netip.ParseAddrPort(strings.TrimPrefix(name, "tcp:"))
+	return err == nil && tou.AutoInner.Contains(a.Addr().Unmap())
 }

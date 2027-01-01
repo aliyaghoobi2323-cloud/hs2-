@@ -162,7 +162,8 @@ func TestMinPathEdgeKeeps(t *testing.T) {
 		t.Fatal(drop)
 	}
 	defer func(o bool) { lbMinPath = o }(lbMinPath)
-	lbMinPath = false
+	defer func(o bool) { l83TurnFill = o }(l83TurnFill)
+	lbMinPath, l83TurnFill = false, false
 	drop = []bool{false, false, true, false, false, true, true}
 	if keepPathMin(append([]*managedLink(nil), s...), drop); !drop[5] {
 		t.Fatal("key off")

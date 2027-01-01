@@ -70,6 +70,7 @@ type ccRefreshState struct {
 	idle    int    // hl235: quiet ticks in a row (ccIdleTick)
 	since   int    // pk236: ticks since the last light refresh (capped at ccBackMax)
 	back    int    // pk236: ticks a next light refresh waits (0 after a transfer)
+	fresh   int    // l80: ticks since the last re-init of any kind (l80_minrtt.go)
 }
 
 // hl235 (with HS2_LINK_CC_REFRESH; HS2_LINK_CC_IDLE=0 turns it off): a
@@ -129,6 +130,10 @@ func ccRefreshTick(st *ccRefreshState, ts tcpStat, readCC func() (ccInfo, bool),
 		st.back = 0 // a transfer: the next light spell refreshes promptly
 	}
 	if ccIdleTick(st, ts, prev, readCC, reinit) {
+		st.fresh = 0
+		return true
+	}
+	if l80MinRTTTick(st, ts, prev, readCC, reinit) { // HS2_L80_MINRTT (l80_minrtt.go)
 		return true
 	}
 	if prev == 0 || ts.bytesAcked < prev || ts.bytesAcked-prev >= ccLightBytes || ts.notsent > 0 {
@@ -151,7 +156,7 @@ func ccRefreshTick(st *ccRefreshState, ts tcpStat, readCC func() (ccInfo, bool),
 		return false
 	}
 	ccRefreshStat.n.Add(1)
-	st.light, st.since = 0, 0
+	st.light, st.since, st.fresh = 0, 0, 0
 	st.back = min(max(2*st.back, ccBackMin), ccBackMax)
 	return true
 }
@@ -220,7 +225,7 @@ func ccRefreshLogMaybe() {
 	}
 	n, idle := ccRefreshStat.n.Load(), ccRefreshStat.idle.Load()
 	if d := n + idle - ccRefreshStat.lastN.Swap(n+idle); d > 0 {
-		log.Printf("link cc refresh: %d link(s) back to a fresh congestion state in the last minute (light total %d, quiet total %d of them in PROBE_RTT %d, failed %d, held by backoff %d)", d, n, idle, ccRefreshStat.probeRTT.Load(), ccRefreshStat.fail.Load(), ccRefreshStat.held.Load())
+		log.Printf("link cc refresh: %d link(s) back to a fresh congestion state in the last minute (light total %d, quiet total %d of them in PROBE_RTT %d, failed %d, held by backoff %d)%s", d, n, idle, ccRefreshStat.probeRTT.Load(), ccRefreshStat.fail.Load(), ccRefreshStat.held.Load(), l80MinRTTLog())
 	}
 }
 

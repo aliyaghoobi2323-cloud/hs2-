@@ -43,8 +43,10 @@ func TestNoWallClockNanosInEngine(t *testing.T) {
 	// has a per-process base), a step only makes it stale = no seed; l525_trace:
 	// the lab-only latency trace (HS2_L525_TRACE, default off) logs wall-clock
 	// stage stamps on purpose so the Iran and exit lines can be lined up; no
-	// decision reads them
-	allow := map[string]bool{"control.go": true, "monoclock.go": true, "zdu.go": true, "zdu_lbseed.go": true, "l525_trace.go": true}
+	// decision reads them; l80_slowprobe: the same stamps for the l559 probe,
+	// its one-way times need both servers' wall clocks (log only, a step
+	// spoils some lines)
+	allow := map[string]bool{"control.go": true, "monoclock.go": true, "zdu.go": true, "zdu_lbseed.go": true, "l525_trace.go": true, "l80_slowprobe.go": true}
 	re := regexp.MustCompile(`\.UnixNano\(\)|time\.Unix\(0,`)
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {

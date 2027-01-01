@@ -150,6 +150,9 @@ func (m *mConn) hedge3OneCopyLocked() bool {
 	if !liteHedge3 || !m.h3 || !m.lite {
 		return false
 	}
+	if m.l82.Load() {
+		return m.l82OneCopyLocked() // HS2_L82_OPENSHARE (l82_openshare.go)
+	}
 	if !m.hedge3HeavyLocked() {
 		if rc15dBursts > 0 {
 			return m.rc15dOneCopyLocked() // rc15d HS2_RC15D_HEDGE_BURSTS (mconn_rc15d_first.go)
@@ -162,7 +165,7 @@ func (m *mConn) hedge3OneCopyLocked() bool {
 // hedge3IdleLocked (tick, second-sub idle rule): a heavy hedged conn's hedge
 // sub closes after hedge3Idle idle both ways.
 func (m *mConn) hedge3IdleLocked(s *msub, lim time.Duration) time.Duration {
-	if !liteHedge3 || s != m.hedgeSub.Load() || !m.hedge3HeavyLocked() {
+	if !liteHedge3 || m.l82.Load() || s != m.hedgeSub.Load() || !m.hedge3HeavyLocked() {
 		return lim
 	}
 	return min(lim, hedge3Idle)

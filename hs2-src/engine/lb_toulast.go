@@ -239,6 +239,11 @@ func (b *LB) MarkCarriers(dead func(path string) bool, in ...func(path string, g
 		}
 	}
 	b.mu.Unlock()
+	for i := range ls { // not under b.mu: it asks who holds its own lock and then takes ours
+		if dead, left, ok := spareOf(ls[i].mtr); ok {
+			ls[i].dead, ls[i].usable = dead && left, !(dead && left)
+		}
+	}
 	touLastMark(ls, &b.touMarked, func(p string) bool { return udp[p] }, dead)
 }
 
@@ -250,7 +255,7 @@ func (m *LinkManager) touLastTick() {
 	for _, ml := range m.links {
 		if ml.mtr != nil && ml.mtr.path != "" && ml.link.Alive() {
 			any = any || ml.mtr.udp
-			d := ml.mtr.udp && LBCarrierLeft != nil && LBCarrierLeft(ml.mtr.path, ml.mtr.gre) && deadCarrier(ml.mtr)
+			d := ml.mtr.udp && outOfCarrier(ml.mtr) && deadCarrier(ml.mtr)
 			ls = append(ls, touLastLink{mtr: ml.mtr, path: ml.mtr.path, dead: d, usable: !d && !ml.retiring && !ml.draining && !ml.suspect && !ml.zduOld})
 		}
 	}

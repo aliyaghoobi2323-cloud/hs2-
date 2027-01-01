@@ -597,7 +597,7 @@ func lbStatusNow() lbStatus {
 		s.Source = "local"
 	}
 	s.Tou, s.TouNote = touStatusNow()
-	s.Dirs = dirStatusNow()
+	s.Dirs = dirStatusNow(rt.fc) // (not lbCur: rt.mu is held)
 	s.Light = engine.P33Last()
 	if st.PeerHas {
 		t := true

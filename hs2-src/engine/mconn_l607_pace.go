@@ -98,7 +98,7 @@ func l607LogPart() string {
 
 // l607CutLocked (زیر m.mu): پیشوندی از cs (به ترتیب جا) که اکنون از s به to می‌رود.
 func (m *mConn) l607CutLocked(s, to *msub, cs []*mchunk, now time.Time) []*mchunk {
-	if m.iran || !l607On.Load() || !l604On.Load() || len(cs) == 0 {
+	if m.iran || !l607On.Load() || !dlKeepOn() || len(cs) == 0 {
 		return cs
 	}
 	nowc := monoNano(now)
@@ -134,6 +134,9 @@ func (m *mConn) l607CutLocked(s, to *msub, cs []*mchunk, now time.Time) []*mchun
 		}
 	}
 	s.l607Hold = time.Time{}
+	if r := l79Fit(to); l79On.Load() && r >= 0 {
+		lim = min(lim, max(int64(r), l79PieceMin)) // l79 (mconn_l79_keepcopy.go)
+	}
 	n, k := int64(0), 0
 	for k < len(cs) && (k == 0 || n+int64(cs[k].n) <= lim) {
 		n += int64(cs[k].n)

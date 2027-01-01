@@ -61,7 +61,7 @@ func (m *mConn) subUndeliveredLocked(s *msub, now time.Time) bool {
 	lim := subKeepAgeMin
 	if la.unacked > 0 {
 		if la.srtt > 0 {
-			s.subSrtt = la.srtt
+			atomic.StoreInt64((*int64)(&s.subSrtt), int64(la.srtt)) // l596Th reads it without m.mu
 		}
 		lim = subKeepAgeOf(s)
 	}

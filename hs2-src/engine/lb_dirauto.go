@@ -119,6 +119,8 @@ type dirAuto struct {
 	gap      time.Duration
 	mem      dirNum // the direction not in use, at the end of its last try or use
 	memAt    time.Time
+	last     [2]dirNum // each direction's last known number, for the status only
+	lastAt   [2]time.Time
 	why      string
 	whyAt    time.Time
 	switches int
@@ -167,6 +169,14 @@ func (a *dirAuto) num(now time.Time, dir int, need float64, loose bool) dirNum {
 		r.score = sum / ws
 	}
 	return r
+}
+
+// count says how far a direction without a number is.
+func (n dirNum) count() string {
+	if n.score >= 0 {
+		return n.String()
+	}
+	return fmt.Sprintf("%.0f of %.0f packets", min(n.n[0], n.n[1], dirNeed), dirNeed)
 }
 
 func clearlyBetter(a, b float64) bool {
@@ -242,6 +252,15 @@ func (h *DirectHub) Count(ls []LinkCount) {
 		}
 	}
 	h.last = next
+	for _, p := range h.m {
+		if p.want == DirAuto {
+			for d := range 2 {
+				if n := p.a.num(now, d, dirNeed, true); n.score >= 0 {
+					p.a.last[d], p.a.lastAt[d] = n, now
+				}
+			}
+		}
+	}
 	// the whole tunnel's users weigh, not this path's: a cut path has lost its
 	// downloads to the others, and what is left on it is not what it would carry
 	for _, p := range h.m {
@@ -333,7 +352,7 @@ func (h *DirectHub) stepLocked(k string, p *directPath, cut bool, now time.Time)
 		}
 		h.endTrial(k, p, now, other, fmt.Sprintf("%s loses %v, %s %v: not clearly better", dirWord(!p.direct), other, dirWord(p.direct), mine))
 	case over:
-		h.endTrial(k, p, now, other, fmt.Sprintf("too little traffic to tell (%s %v, %s %v)", dirWord(p.direct), mine, dirWord(!p.direct), other))
+		h.endTrial(k, p, now, other, fmt.Sprintf("too little traffic to tell (%s %s, %s %s)", dirWord(p.direct), mine.count(), dirWord(!p.direct), other.count()))
 	}
 }
 
@@ -428,7 +447,9 @@ func (h *DirectHub) Info(local, remote string) string {
 		return ""
 	}
 	now, a := h.now(), p.a
-	if yes, _ := h.scoredLocked(p, now); !yes {
+	if yes, wait := h.scoredLocked(p, now); wait {
+		return fmt.Sprintf("auto: %s; measuring: waiting for the Iran side's first counts, %d s left", dirWord(p.direct), secsLeft(dirPeerWait-now.Sub(a.born)))
+	} else if !yes {
 		return "auto: " + dirWord(p.direct) + "; the Iran side does not tell its loss: by cuts only"
 	}
 	num := [2]dirNum{a.num(now, 0, dirNeed, true), a.num(now, 1, dirNeed, true)}
@@ -440,15 +461,34 @@ func (h *DirectHub) Info(local, remote string) string {
 	if p.udp {
 		return fmt.Sprintf("auto: %s; its links run over UDP, where the direction has no part: no try until they are back on TCP; changes %d, tries %d", dirWord(p.direct), a.switches, a.trials)
 	}
-	s := fmt.Sprintf("auto: %s; reverse loses %v, direct loses %v%s; changes %d, tries %d", dirWord(p.direct), num[0], num[1], old, a.switches, a.trials)
+	say := [2]string{}
+	for d := range say {
+		switch {
+		case num[d].score >= 0:
+			say[d] = "loses " + num[d].String()
+			if d == dirIdx(!p.direct) {
+				say[d] += old
+			}
+		case d == dirIdx(!p.direct) && !a.trial:
+			say[d] = "not measured (tried only while the path is cut)"
+		default:
+			say[d] = "measuring, " + num[d].count() + " so far"
+		}
+		if l := a.last[d]; num[d].score < 0 && !a.lastAt[d].IsZero() {
+			say[d] += fmt.Sprintf(", last known %v [%d min ago]", l, int(now.Sub(a.lastAt[d]).Minutes()))
+		}
+	}
+	s := fmt.Sprintf("auto: %s; reverse %s, direct %s; changes %d, tries %d", dirWord(p.direct), say[0], say[1], a.switches, a.trials)
 	if a.trial {
-		s += "; a try runs"
+		s += fmt.Sprintf("; a try runs, at most %d s left", secsLeft(dirTrialMax-now.Sub(a.trialAt)))
 	}
 	if a.why != "" {
 		s += fmt.Sprintf("; %s %s", a.whyAt.Format("15:04:05"), a.why)
 	}
 	return s
 }
+
+func secsLeft(d time.Duration) int { return int(max(0, d).Seconds() + 0.5) }
 
 // Infos is Info of every auto path, keyed as Iran names them.
 func (h *DirectHub) Infos() map[string]string {
@@ -535,6 +575,7 @@ func (h *DirectHub) SetUDP(m map[LBPath]bool) {
 		}
 		a.trial, a.given, a.dialBad = false, 0, 0
 		a.win = [2][2]tou.Win{}
+		a.last, a.lastAt = [2]dirNum{}, [2]time.Time{}
 		a.mem, a.gap, a.next = dirNum{score: -1}, directHold, time.Time{}
 	}
 }

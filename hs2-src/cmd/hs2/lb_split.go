@@ -46,20 +46,28 @@ func b2i(b bool) int {
 }
 
 // upTo: Kharej's addresses that take Iran's packets, the lowest of each kind
-// among the paths'.
-func upTo(ps []engine.TouPair, paths map[string]string) []string {
+// among the paths'. gone: paths ("iran>kharej") a reload removed; an address
+// with no other path may leave the server any time.
+func upTo(ps []engine.TouPair, paths map[string]string, gone []string) []string {
 	var as []netip.Addr
 	add := func(s string) {
 		if a, err := netip.ParseAddr(s); err == nil {
 			as = append(as, a)
 		}
 	}
+	live := func(k, i string) bool {
+		i, _, _ = strings.Cut(i, "#")
+		return !slices.Contains(gone, i+">"+k)
+	}
 	for _, p := range ps {
-		add(p.K)
+		if live(p.K, p.I) {
+			add(p.K)
+		}
 	}
 	for k := range paths {
-		k, _, _ = strings.Cut(k, ">")
-		add(k)
+		if k, i, _ := strings.Cut(k, ">"); live(k, i) {
+			add(k)
+		}
 	}
 	slices.SortFunc(as, netip.Addr.Compare)
 	var out []string

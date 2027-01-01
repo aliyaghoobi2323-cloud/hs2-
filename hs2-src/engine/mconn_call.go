@@ -274,6 +274,11 @@ func (m *mConn) budAddLocked(now time.Time, all, dup int) {
 		callStat.all.Add(uint64(all))
 		return
 	}
+	if m.l82.Load() && dup > 0 { // HS2_L82_OPENSHARE (l82_openshare.go)
+		liteBud.add(now.Unix(), all, 0)
+		m.l82Spend(dup, &l82Stat.up)
+		return
+	}
 	liteBud.add(now.Unix(), all, dup)
 }
 

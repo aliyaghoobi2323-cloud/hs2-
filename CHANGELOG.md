@@ -22,6 +22,19 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p37 — GitHub release 2027-01-01: downloads outlive their path; healthy paths are found at once; a carrier for every Kharej address
+
+All changes since rel69r-rc15p36 (`9f21c73c`). No wire change on the links. Build stamp `rel69r-rc15p37`. The menu (`install.sh`) changed too.
+
+- A download whose path dies goes on over another one. Before, past 256 KB it stood still for 10 to 40 s and was reset. Lab, 23 cut blocks: broken downloads 46 -> 0, stalls over 3 s 80 -> 11. `HS2_L79_KEEPCOPY=0` turns it off.
+- A healthy UDP or GRE path is used again as soon as the Iran side is back after a restart. Before, one refused dial sent it to TCP for 90 s, or 300 s with `via: auto`. `HS2_L83_REFUSED`, `_DIALBACK`, `_TURNFRESH`, `_TURNFILL`.
+- A new connection that lands on a link gone dead is opened again on another one after about 300 ms instead of waiting up to 20 s (`HS2_L76_OPENSTALL`).
+- New connections get two copies of their first 4 KB each way although the duplication budget is full (`HS2_L82_OPENSHARE`, at most 1.5 % of all bytes).
+- UDP and GRE carriers use each path's own Kharej address (`HS2_TOU_SWAP`), up to 128 of a kind instead of 32. An address on no interface is reported, and one taken out is emptied before its carriers go.
+- Changing a path between `udp` and `gre` brings the new carrier up beside the old one (`HS2_L81_BESIDE`); the first reading of `dir auto` is asked for at once (`HS2_L81_DIRASK`), and the menu says what it waits for.
+- Zero-downtime upgrade: more than 32 listening sockets are handed over when both processes are of this version, and links half-born on a cut path no longer hold it with ZDU-NO (`HS2_L78_HALFBORN`).
+- Log: where a slow light probe lost its time (`HS2_L80_SLOWPROBE`). Off: `HS2_L80_MINRTT`.
+
 ## rel69r-rc15p36 — GitHub release 2027-01-01: GRE works on a route that is open one way only; paths come back in seconds after a cut
 
 All changes since rel69r-rc15p35 (`c91bfacd`). No wire change on the links. Build stamp `rel69r-rc15p36`.

@@ -111,7 +111,8 @@ func p61Echo(st *smux.Stream) error {
 	msg := make([]byte, 5+p61Bytes)
 	msg[0] = kindProve
 	binary.BigEndian.PutUint32(msg[1:], p61Bytes)
-	go func() { st.Write(msg) }()
+	sent := make(chan struct{})
+	go func() { st.Write(msg); close(sent) }()
 	buf := make([]byte, p61Chunk)
 	for got := 0; got < p61Bytes; {
 		n, err := st.Read(buf[:min(len(buf), p61Bytes-got)])
@@ -124,6 +125,7 @@ func p61Echo(st *smux.Stream) error {
 		}
 		st.SetReadDeadline(p61Min(time.Now().Add(p61Idle), end))
 	}
+	<-sent // all of it came back; one writer at a time (ends by the deadline at the latest)
 	if _, err := st.Write([]byte{1}); err != nil {
 		return err
 	}
@@ -199,6 +201,9 @@ func (m *LinkManager) p61TickLocked(now time.Time, byPath map[string][]*managedL
 			continue
 		}
 		p.alive = true
+		if own := ownLinksOf(ls); len(own) > 0 {
+			ls = own // lb_l83_turn.go
+		}
 		if p.sus {
 			continue
 		}
@@ -250,7 +255,7 @@ func (m *LinkManager) p61TickLocked(now time.Time, byPath map[string][]*managedL
 	}
 	for k, p := range e.p {
 		if (p.sus || p.doubt) && p.alive && p.flight < p61Flight {
-			m.p61TestLocked(k, p, byPath[k])
+			m.p61TestLocked(k, p, ownLinksOf(byPath[k]))
 		}
 	}
 	m.p61ApplyLocked(byPath)

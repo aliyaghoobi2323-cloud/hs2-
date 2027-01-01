@@ -384,6 +384,9 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 			if !linkMConn(ml, pool) || ax.has(ml.link) || ok != nil && !ok(ml) {
 				continue
 			}
+			if ok != nil && pathGone(ml.mtr) {
+				continue // a preference (no download on it, another path) must not refill an emptying link; the plain pick still may
+			}
 			tier, not := touPass(pass, ml)
 			if not {
 				continue
@@ -488,6 +491,7 @@ func (s *mconnSub) Close() error {
 // mconnEdge is the edge's side of one connection: its opener and its subs.
 type mconnEdge struct {
 	l627Cur atomic.Pointer[l576Try] // تنها ردپا (l627Try)
+	l82     atomic.Bool             // HS2_L82_OPENSHARE: granted (l82_openshare.go)
 
 	ctx  context.Context
 	lm   *LinkManager
@@ -579,17 +583,21 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 		tries++                                 // a link can die between the pick and the open: try another
 		if !e.first && l627FirstOK(p, l, raw) { // HS2_L627_FIRSTWAIT (mconn_l627_iran.go)
 			seen := e.l655Watch(l)
-			st, nl, nrel := e.l576Open(p, avoid, l, rel, func(Link) byte { return mconnRoleFirst })
-			seen(nl, st != nil)
-			if st == nil {
+			t := e.l576OpenTry(p, avoid, l, rel, func(Link) byte { return mconnRoleFirst }, e.l76Hdr(l, raw))
+			if t == nil {
+				seen(nil, false)
 				why = b449gStream
 				e.failed = append(e.failed, l)
 				continue
 			}
+			nl := t.l
+			seen(nl, true)
 			e.l508HFFirst(nl)
 			e.first = true
 			e.zduPinTo(nl)
-			s := e.l576Sub(p, st, nl, nrel)
+			s := e.l576Sub(p, t.st, nl, t.rel)
+			s.setFirstRole(t.role, t.h6)
+			l76Note(s, nl != l)
 			mconnPlaneGauge(p).Add(1)
 			e.subs = append(e.subs, s)
 			e.opened++
@@ -620,15 +628,7 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 			}
 			h6 := false
 			if !e.first {
-				role = mconnRoleFirst
-				// b469n HS2_LITE_H6: the copy needs a raw first sub
-				h6 = raw && rawCapable(st) && h6PeerOK(l)
-				if raw && rawCapable(st) && (!hedgeWantRecords() || !hedgeLinkOK(l) || h6) { // HS2_LITE_HEDGE2: a hedged conn needs records (mconn_b455_hedge.go)
-					role = mconnRoleFirstRaw
-					if rescueOn.Load() && rescuePeerOK(l) {
-						role = mconnRoleFirstRawRescue // HS2_MCONN_RESCUE (mconn_rescue.go)
-					}
-				}
+				role, h6 = e.l82FirstRole(raw, l, st) // HS2_L82_OPENSHARE (l82_openshare.go)
 			}
 			if _, err = st.Write(mconnHeader(e.port, e.id, role)); err == nil {
 				if (role == mconnRoleJoin || role == mconnRoleRescueJoin || role == mconnRoleRstJoin || role == mconnRoleHedge || role == mconnRoleH6) && p == planeLight {
@@ -641,8 +641,8 @@ func (e *mconnEdge) open(p mPlane, avoid []any) (mSub, any, error) {
 				}
 				e.first = true
 				e.zduPinTo(l)
-				s := &mconnSub{stream: st, plane: p, release: rel, raw: role == mconnRoleFirstRaw || role == mconnRoleFirstRawRescue, rescue: role == mconnRoleFirstRawRescue, rescRec: role == mconnRoleFirstRawRescue && rescueRecOn.Load() && rescueRecPeerOK(l), closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e}
-				s.h6 = h6 && s.raw
+				s := &mconnSub{stream: st, plane: p, release: rel, closeHS: l550CloseHSAtOpen(e.lm, l), hsLink: l, edge: e}
+				s.setFirstRole(role, h6)
 				mconnPlaneGauge(p).Add(1)
 				e.subs = append(e.subs, s)
 				e.opened++
@@ -849,6 +849,7 @@ func serveUserMConn(ctx context.Context, user io.ReadWriteCloser, lm *LinkManage
 	}
 	obs.openLat.observe(uint64(time.Since(t0).Microseconds()))
 	mc.l525Start(port, t0, 0) // HS2_L525_TRACE
+	mc.l80Edge(user, e, t0)   // HS2_L80_SLOWPROBE (l80_slowprobe.go)
 	mc.p33Edge(user)          // HS2_P33_SEEN
 	mc.l532Start(t0, port)    // HS2_L532_TTFB
 	mc.tr.setPort(port)
@@ -1236,6 +1237,8 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			return
 		}
 		mc.l525Start(port, l5s, role) // HS2_L525_TRACE (before any sub reads)
+		// HS2_L80_SLOWPROBE (l80_slowprobe.go)
+		l80c := mc.l80ExitStart(l559ExitProbe(port, target), l5s, role, mtr)
 		if h := l577Hook.Load(); h != nil {
 			(*h)(id)
 		}
@@ -1317,6 +1320,9 @@ func serveMConnSub(ctx context.Context, st *smux.Stream, cfg KharejConfig, mtr *
 			return
 		}
 		mc.l525Dial()
+		if l80c != nil {
+			defer l80c.dialed(up)()
+		}
 		c := cfg.traffic.openKill(nil, func() { up.Close(); mc.l618Kill() }) // the user connection, once; its subs count per link
 		defer cfg.traffic.done(c)
 		relayStreamHC(exitTarget{up, mc}, exitMConnCounted{mc, c}, nil, hcIf(halfCloseLink(mtr), hcExit)) // hc183

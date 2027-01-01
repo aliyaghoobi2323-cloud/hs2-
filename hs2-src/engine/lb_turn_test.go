@@ -82,3 +82,45 @@ func TestL689TurnOff(t *testing.T) {
 		t.Fatal("auto is the exit's choice")
 	}
 }
+
+// The links of a path a reload removed give way the same with no dir setting
+// anywhere, and do not come back while it is gone.
+func TestTurnGonePath(t *testing.T) {
+	m, clk, _ := newV2Manager(nil, 1, 24, true)
+	ow, og := LBUDPWant, LBPathGone
+	defer func() { LBUDPWant, LBPathGone = ow, og }()
+	gone := true
+	LBUDPWant = func(string) (bool, bool) { return false, true }
+	LBPathGone = func(p string) bool { return gone && p == "i1>k2" }
+	var a []*managedLink
+	for range 12 {
+		a = append(a, turnLink(m, "i1>k2", false, 5))
+		turnLink(m, "i1>k1", false, 1)
+	}
+	ctx := context.Background()
+	for range 60 {
+		clk.Advance(time.Second)
+		_, before := poolCounts(m)
+		m.reconcile(ctx, 24)
+		_, r := poolCounts(m)
+		if r < before {
+			t.Fatal("a retired link of the removed path serves again")
+		}
+		for range r - before { // the exit dials what is missing
+			turnLink(m, "i1>k1", false, 0)
+		}
+		for _, ml := range a { // its users end
+			if isRetiring(m, ml) {
+				m.mu.Lock()
+				ml.open = 0
+				m.mu.Unlock()
+			}
+		}
+		m.drainTick()
+	}
+	for i, ml := range a {
+		if ml.link.Alive() && !isRetiring(m, ml) {
+			t.Fatalf("link %d of the removed path still serves", i)
+		}
+	}
+}
