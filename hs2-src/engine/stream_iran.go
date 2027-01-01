@@ -183,6 +183,8 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 		trackEdgeLink(ctx, l, reverse) // the reverse edge accepted it (m4f251); HS2_QUEUE_CTL_UP (a no-op without it)
 		go openControl(ctx, l, logf)
 		go openStats(ctx, l, logf)
+		// HS2_L90_ADVRETRY (lb_l90_advretry.go)
+		cfg.Advert.early(l)
 		go func() { // tell the exit our ceiling and user ports, learn its own
 			mtr := linkMeterOf(l)
 			for i := 0; ; i++ {

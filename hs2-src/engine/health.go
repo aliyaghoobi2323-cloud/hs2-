@@ -126,6 +126,8 @@ type linkMeter struct {
 	path string
 	// direct (l689): the edge dialed this link (set with path).
 	direct bool
+	// dirLeft: its path went to the other direction in an emergency (Iran, lb_dirfall.go).
+	dirLeft atomic.Bool
 	// udp: the link runs inside a TCP-over-UDP carrier (lb_tou.go, set with path).
 	udp bool
 	gre bool   // ... and that carrier is GRE

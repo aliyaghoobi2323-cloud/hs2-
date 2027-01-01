@@ -176,7 +176,7 @@ func l595Link(s *msub, nowc int64) (dark, live bool) {
 
 // l595VisitLocked (under m.mu): false: stop watching m.
 func (m *mConn) l595VisitLocked(now time.Time, nowc int64) bool {
-	if m.ended || m.closing || m.keptBytes == 0 || !l595On.Load() {
+	if m.ended || m.closing || !l595On.Load() || m.keptBytes == 0 && !m.l88HeldLocked() {
 		return false
 	}
 	if m.stN == 0 && m.mode != planeLight { // moved to a bulk sub: nothing would resend them

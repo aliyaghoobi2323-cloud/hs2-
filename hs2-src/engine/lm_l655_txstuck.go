@@ -354,7 +354,7 @@ func l655Desc(l Link, acked0 uint64) string {
 	if mtr != nil {
 		rd = (ctrlNow() - mtr.lastRd.Load()) / 1e6
 	}
-	return fmt.Sprintf("link %s read=%dms acked+%d rto=%dms backoff=%d ca=%d unacked=%d notsent=%d rtt=%dms minrtt=%dms lastack=%dms ctrlwait=%dms mark=%v l488=%v", l655Name(l), rd,
+	return fmt.Sprintf("link %s read=%dms acked+%d rto=%dms backoff=%d ca=%d unacked=%d notsent=%d rtt=%dms minrtt=%dms lastack=%dms ctrlwait=%dms mark=%v l488=%v mrtt=%dms", l655Name(l), rd,
 		st.bytesAcked-acked0, st.rtoUs/1000, st.backoff, st.caState, st.unacked, st.notsent, st.rttUs/1000, st.minRttUs/1000,
-		st.lastAck.Milliseconds(), ctrlWaitOf(mtr).Milliseconds(), l655Stuck(mtr), mtr != nil && mtr.l488Rec.Load() != 0)
+		st.lastAck.Milliseconds(), ctrlWaitOf(mtr).Milliseconds(), l655Stuck(mtr), mtr != nil && mtr.l488Rec.Load() != 0, l98MeterRtt(mtr).Milliseconds())
 }

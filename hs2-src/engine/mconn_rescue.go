@@ -184,6 +184,7 @@ type rescueRing struct {
 	kB     int   // bytes of buf above rrRingCap charged to l543Max
 	kLowT0 int64 // monoNano: since when the need is at most half kWant
 	kAt    int64 // monoNano: the last need reading (l543Every)
+	l88Arm bool  // armed at a sub's death (mconn_l88_reply.go)
 	l614   bool  // a ring of l611 built late and whole (mconn_l614_late.go)
 }
 
@@ -204,7 +205,7 @@ func (r *rescueRing) capB() int {
 		return c
 	}
 	if r.u268 {
-		return ul268RawCap(r.uRate)
+		return max(ul268RawCap(r.uRate), r.kWant) // kWant: l88UpKeep
 	}
 	return max(rescueRingCap(), r.kWant) // l604: a raw download's in-flight at the exit (kWant 0: none)
 }
@@ -274,7 +275,7 @@ func (r *rescueRing) add(p []byte) {
 				r.uOver = false // review-rel69k #2: a later growth clears a refusal
 			} else {
 				size = len(r.buf)
-				r.uOver = true
+				r.uOver = size < ul268RawCap(r.uRate) // l88: a refused in-flight need alone leaves the rate's cover
 			}
 		} else if !r.rec && len(r.buf) >= rescueRingCap() {
 			if l543Take(size - len(r.buf)) { // l604: from HEAVYKEEP's budget
@@ -377,6 +378,7 @@ func (r *rescueRing) release() {
 		rpPut(r.buf) // gc296
 	}
 	r.buf, r.head, r.n, r.big, r.bigC, r.lowT0, r.ulBig, r.kB = nil, 0, 0, 0, 0, 0, 0, 0
+	r.l88Arm = false
 	r.uCov.Store(false)
 	// review-rel69k #2: the rate window and a budget refusal start over;
 	// uTot keeps counting (a fresh ring never holds the bytes written before
@@ -851,7 +853,7 @@ func (m *mConn) rescueStart() (gave bool) {
 	m.mu.Unlock()
 	if m.rawRecvd.Load() == 0 && !join {
 		if l597Lone.Load() && !m.wmu.TryLock() {
-			fresh = m.rawSent.Load() == 0 // l597: the writer blocks on the dark link: nothing went before it
+			fresh = m.rawSent.Load() == 0 || m.l88UpWhole() // l597: the writer blocks on the dark link: nothing went before it
 		} else {
 			if !l597Lone.Load() {
 				m.wmu.Lock()
@@ -1048,6 +1050,7 @@ func (m *mConn) onRescueAck(s *msub, bk, rk uint64) bool {
 	}
 	data, covered := m.rescueAnsRangeLocked(rk)
 	if !covered {
+		m.l88NoCover(rk)
 		m.mu.Unlock()
 		m.wmu.Unlock()
 		rescueStat.noCover.Add(1)
@@ -1091,6 +1094,7 @@ func (m *mConn) onRescueNak(s *msub, bk, rk uint64) bool {
 	}
 	data, covered := m.rescueAnsRangeLocked(rk)
 	if !covered {
+		m.l88NoCover(rk)
 		m.mu.Unlock()
 		m.wmu.Unlock()
 		rescueStat.noCover.Add(1)

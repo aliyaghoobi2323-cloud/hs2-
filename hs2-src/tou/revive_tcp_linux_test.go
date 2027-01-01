@@ -1,12 +1,14 @@
 package tou
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -43,6 +45,40 @@ type revWire struct {
 	rev  [2]revive
 	dead [2]atomic.Bool   // what this end sends is lost
 	gen  [2]atomic.Uint64 // a cut drops what is on its way
+	late time.Duration    // the copies are this much slower than the rest
+	tape revTape
+}
+
+// revTape keeps what was delivered around the end of the cut, for a failure.
+type revTape struct {
+	mu sync.Mutex
+	on bool
+	t0 time.Time
+	l  []string
+}
+
+func (p *revTape) start() {
+	p.mu.Lock()
+	p.on, p.t0 = true, time.Now()
+	p.mu.Unlock()
+}
+
+func (p *revTape) put(from int, what string, b []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.on || len(p.l) >= 400 || len(b) < 40 {
+		return
+	}
+	h := b[int(b[0]&15)*4:]
+	u := binary.BigEndian.Uint32
+	s := fmt.Sprintf("%8.1f ms %s%s seq %d ack %d len %d", float64(time.Since(p.t0).Microseconds())/1000, [2]string{"kh>ir", "ir>kh"}[from], what, u(h[4:]), u(h[8:]), len(h)-int(h[12]>>4)*4)
+	if o := tcpOpt(h, 8); len(o) == 10 {
+		s += fmt.Sprintf(" ts %d echo %d", u(o[2:]), u(o[6:]))
+	}
+	if o := tcpOpt(h, 5); o != nil {
+		s += fmt.Sprintf(" sack %d", (len(o)-2)/8)
+	}
+	p.l = append(p.l, s)
 }
 
 type revFly struct {
@@ -57,6 +93,10 @@ func (w *revWire) run(from int) {
 		for f := range fly {
 			time.Sleep(time.Until(f.at))
 			if f.gen == w.gen[from].Load() && !w.dead[from].Load() {
+				w.tape.put(from, "", f.b)
+				if v := &w.rev[1-from]; v.watch.Load() {
+					v.echo([][]byte{f.b}, time.Now(), 80*time.Millisecond)
+				}
 				w.tun[1-from].Write(f.b)
 			}
 		}
@@ -101,11 +141,13 @@ func (w *revWire) cut(d, lead time.Duration, both bool) {
 		w.rev[i].mu.Unlock()
 	}
 	time.Sleep(d - 1400*time.Millisecond)
+	w.tape.start()
 	set(false)
 	again := func(i int) {
 		time.Sleep(80 * time.Millisecond)
 		for _, p := range w.rev[i].answered(time.Now()) {
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(40*time.Millisecond + w.late)
+			w.tape.put(i, " COPY", p.inner())
 			w.tun[1-i].Write(p.inner())
 		}
 	}
@@ -125,8 +167,9 @@ func TestReviveRealTCP(t *testing.T) {
 	if os.Getuid() != 0 || testing.Short() {
 		t.Skip("needs root and network namespaces")
 	}
-	for i, c := range []revCut{{false, false, 150, 18600}, {false, false, 0, 18600}, {false, true, 250, 18600}, {true, true, 0, 18600}, {true, true, 150, 18600}, {true, true, -150, 18600}} {
-		t.Run(fmt.Sprintf("both=%v,sparse=%v,lead=%d,cut=%d", c.both, c.sparse, c.lead, c.ms), func(t *testing.T) {
+	for i, c := range []revCut{{false, false, 150, 18600, 0}, {false, false, 0, 18600, 0}, {false, true, 250, 18600, 0}, {true, true, 0, 18600, 0}, {true, true, 150, 18600, 0}, {true, true, -150, 18600, 0},
+		{false, false, 150, 18600, 30}, {true, true, 150, 18600, 30}} { // newer acks overtake the copy (stage 93)
+		t.Run(fmt.Sprintf("both=%v,sparse=%v,lead=%d,cut=%d,late=%d", c.both, c.sparse, c.lead, c.ms, c.late), func(t *testing.T) {
 			t.Parallel()
 			reviveRealTCP(t, i, c)
 		})
@@ -135,17 +178,19 @@ func TestReviveRealTCP(t *testing.T) {
 
 // revCut: the download's way only or both; sparse: one short segment is on
 // its way at the cut, its ack is lost and the window fills up in the dark;
-// how long after Iran's end the other one is answered; the cut's length (ms).
+// how long after Iran's end the other one is answered; the cut's length; how
+// much later than the rest the copies arrive (ms).
 type revCut struct {
 	both     bool
 	sparse   bool
 	lead, ms int
+	late     int
 }
 
 func reviveRealTCP(t *testing.T, id int, c revCut) {
 	names := [2]string{fmt.Sprintf("st71a%d-%d", os.Getpid(), id), fmt.Sprintf("st71b%d-%d", os.Getpid(), id)}
 	ips := [2]string{"198.19.250.0", "198.19.250.1"}
-	w := &revWire{}
+	w := &revWire{late: time.Duration(c.late) * time.Millisecond}
 	for i, n := range names {
 		if o, err := exec.Command("ip", "netns", "add", n).CombinedOutput(); err != nil {
 			t.Skip("no namespace:", string(o))
@@ -278,6 +323,10 @@ func reviveRealTCP(t *testing.T, id int, c revCut) {
 	d := time.Since(at)
 	t.Logf("went on %v after the cut: %s", d.Round(10*time.Millisecond), info())
 	if d > 3*time.Second {
+		o, _ := exec.Command("ip", "netns", "exec", names[0], "ss", "-tino").CombinedOutput()
+		w.tape.mu.Lock()
+		t.Logf("%s\n%s", o, strings.Join(w.tape.l, "\n"))
+		w.tape.mu.Unlock()
 		t.Errorf("stood still for %v after the wire was back", d.Round(10*time.Millisecond))
 	}
 	over.Store(true)

@@ -196,6 +196,9 @@ func (m *mConn) rrKeepLocked(p []byte) {
 	}
 	m.b375InflLocked() // b375: the cap's in-flight floor
 	m.l543KeepLocked() // l543 HS2_L543_HEAVYKEEP (l543_heavykeep.go)
+	if m.rrWait.Load() {
+		m.rk.l88Follow(len(p)) // HS2_L88_UPRING (mconn_l88_reply.go)
+	}
 	m.rk.add(p)
 	m.rkEnd += uint64(len(p))
 	if !m.rk.on {

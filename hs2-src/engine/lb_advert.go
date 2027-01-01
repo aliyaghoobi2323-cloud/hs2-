@@ -194,9 +194,11 @@ type LBAdvert struct {
 	onServing func([]edgePathCount)
 	tou       func() *TouBlock // lb_tou.go: this side's carrier block (nil: none)
 	onTou     func(*TouBlock)
-	touZip    atomic.Bool    // the other side reads a deflated block
-	lastAt    time.Time      // the last exchange (either side)
-	zduCur    func() zduInst // b436 edge: the pool's current peer instance (zdu_report436.go), nil: none
+	touZip    atomic.Bool          // the other side reads a deflated block
+	lastAt    time.Time            // the last exchange (either side)
+	zduCur    func() zduInst       // b436 edge: the pool's current peer instance (zdu_report436.go), nil: none
+	earlyAt   map[string]time.Time // l90 (lb_l90_advretry.go): path -> the last early announcement
+	onNone    func()
 	log       func(string, ...any)
 }
 
@@ -256,6 +258,7 @@ func (a *LBAdvert) received(l []LBAdvertIP) {
 	a.peerHas = true
 	if len(l) == 0 {
 		a.mu.Unlock()
+		a.peerNone()
 		return
 	}
 	if err := ValidateLBAdvert(l); err != nil {
@@ -313,7 +316,10 @@ func (a *LBAdvert) serve(st io.ReadWriteCloser) {
 }
 
 // exchange runs the edge side over one link.
-func (a *LBAdvert) exchange(ro rawStreamOpener) error {
+func (a *LBAdvert) exchange(ro rawStreamOpener) error { return a.exchangeIf(ro, nil) }
+
+// exchangeIf: an answer is used only when take (nil: always) says so.
+func (a *LBAdvert) exchangeIf(ro rawStreamOpener, take func() bool) error {
 	st, err := ro.OpenRawStream()
 	if err != nil {
 		return err
@@ -341,6 +347,9 @@ func (a *LBAdvert) exchange(ro rawStreamOpener) error {
 		return err
 	}
 	if ver < lbAdvertVerFront { // stage 6 exactly
+		if take != nil && !take() {
+			return nil
+		}
 		a.received(l)
 		if r, ok := readReport(br); ok {
 			a.gotReport(r)
@@ -349,6 +358,9 @@ func (a *LBAdvert) exchange(ro rawStreamOpener) error {
 		return nil
 	}
 	rep, gotRep := readReplyTail(br, l, ver)
+	if take != nil && !take() {
+		return nil
+	}
 	a.received(l)
 	a.gotTou(br, ver)
 	if gotRep {
@@ -396,6 +408,12 @@ func (a *LBAdvert) runEdge(ctx context.Context) {
 		cur := a.zduCur
 		a.mu.Unlock()
 		ls = zduReportLinks(ls, cur) // b436: the new Kharej's report while the old one drains (zdu_report436.go)
+		if l90AdvRetry {
+			if len(ls) > 0 && !a.exchangeAny(ctx, ls, cur) && ctx.Err() == nil {
+				time.AfterFunc(l90Again, a.Kick) // not only at the next tick
+			}
+			continue
+		}
 		for _, l := range ls {
 			ro, ok := l.(rawStreamOpener)
 			if ok && a.exchange(ro) == nil {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -220,6 +221,7 @@ func (m *LinkManager) turnTickLocked(now time.Time) {
 			paths[p] = true
 		}
 	}
+	fell := m.fellLocked(st, now) // lb_dirfall.go
 	for k := range st.carrier {
 		if !paths[k] {
 			delete(st.carrier, k)
@@ -231,12 +233,15 @@ func (m *LinkManager) turnTickLocked(now time.Time) {
 		if c == "" {
 			continue
 		}
+		if c == "tcp" && fell[k] {
+			c = tcpFell
+		}
 		o := st.carrier[k]
 		if st.carrier == nil {
 			st.carrier, st.turned = map[string]string{}, map[string]time.Time{}
 		}
 		st.carrier[k] = c
-		if o == "" || o == c || o != "tcp" && c != "tcp" && (o == "in" || c == "in") { // a second carrier came or went beside the one in use
+		if o == "" || o == c || !strings.HasPrefix(o, "tcp") && !strings.HasPrefix(c, "tcp") && (o == "in" || c == "in") { // a second carrier came or went beside the one in use
 			continue
 		}
 		st.turned[k] = now
@@ -250,6 +255,10 @@ func (m *LinkManager) turnTickLocked(now time.Time) {
 		}
 		if st.p61 != nil {
 			if p := st.p61.p[k]; p != nil {
+				if c == tcpFell { // the tests still waiting on links of the old direction hold all places for 3 to 10 s
+					q := &p61Path{sus: p.sus, why: p.why, since: p.since, alive: p.alive}
+					p, st.p61.p[k] = q, q
+				}
 				p.doubt, p.known, p.fails, p.failID, p.provenAt, p.clean = true, false, 0, 0, time.Time{}, false
 			}
 		}

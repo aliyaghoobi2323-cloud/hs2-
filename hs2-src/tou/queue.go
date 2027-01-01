@@ -190,6 +190,12 @@ func (q *fairQ) takeLocked(f *flow) *pkt {
 // pop appends up to max packets and about maxBytes (at least one packet) to
 // out, waiting for the first until stop closes (then nil).
 func (q *fairQ) pop(out []*pkt, max, maxBytes int, stop <-chan struct{}) []*pkt {
+	return q.popUntil(out, max, maxBytes, stop, nil)
+}
+
+// popUntil is pop that gives up when till fires: then out comes back as it is
+// (not nil).
+func (q *fairQ) popUntil(out []*pkt, max, maxBytes int, stop <-chan struct{}, till <-chan time.Time) []*pkt {
 	for {
 		q.mu.Lock()
 		got := 0
@@ -211,6 +217,15 @@ func (q *fairQ) pop(out []*pkt, max, maxBytes int, stop <-chan struct{}) []*pkt 
 		case <-q.wake:
 		case <-stop:
 			return nil
+		case <-till:
+			q.mu.Lock()
+			woken := !q.waiting // a push has just taken that on itself
+			q.waiting = false
+			q.mu.Unlock()
+			if woken {
+				<-q.wake
+			}
+			return out
 		}
 	}
 }
@@ -296,17 +311,37 @@ func (p *pacer) after(now time.Time, n int) time.Duration {
 
 // napper lets packets gather when they come fast: one wake-up per packet costs
 // more CPU than the packet itself (measured: half of it at 400 Mbit/s). Above
-// napPPS packets a second the loop rests napFor between batches (the Go runtime
-// may round that up to about 1 ms); a quiet path never waits.
+// napPPS packets a second the loop rests napFor between batches; a quiet path
+// never waits.
+//
+// The rest is the kernel's (napExact): time.Sleep makes at least 1 ms of it in a
+// process that is otherwise idle, as epoll counts in whole milliseconds, and
+// every packet of the path, a light user's too, then waits for up to that on
+// each of a round trip's four loops. HS2_TOU_NAP=go: as before stage 89c;
+// 0: no rest at all.
 const (
 	napPPS = 4000
 	napFor = 200 * time.Microsecond
 )
 
+var napHow = os.Getenv("HS2_TOU_NAP")
+
 type napper struct {
 	from time.Time
 	n    int
 	busy bool
+}
+
+// rest is for what after returned.
+func (z *napper) rest(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if napHow == "go" {
+		time.Sleep(d)
+		return
+	}
+	napExact(d)
 }
 
 // after books a batch of n and returns how long to rest.
@@ -316,7 +351,7 @@ func (z *napper) after(now time.Time, n int) time.Duration {
 		z.busy = float64(z.n) >= napPPS*d.Seconds()
 		z.from, z.n = now, 0
 	}
-	if z.busy && n < batchN {
+	if z.busy && n < batchN && napHow != "0" {
 		return napFor
 	}
 	return 0

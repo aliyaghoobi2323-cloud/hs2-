@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -246,7 +247,7 @@ func TestUDPListenOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 		fs := flag.NewFlagSet("x", flag.ContinueOnError)
-		nb, err := udpListenChange(cur, fc, ip, 0, nil, touFlags(fs))
+		nb, err := udpListenChange(cur, fc, ip, nil, nil, touFlags(fs))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,14 +255,14 @@ func TestUDPListenOwn(t *testing.T) {
 		json.Unmarshal(nb, &out)
 		return nb, *out.LB.UDPListen
 	}
-	if _, u := run(cur, ""); u != (lbUDPListen{Port: 2083, IP: k1, GRE: true}) {
+	if _, u := run(cur, ""); !reflect.DeepEqual(u, lbUDPListen{Port: 2083, IP: k1, GRE: true}) {
 		t.Fatalf("%+v", u)
 	}
 	nb, u := run(cur, "127.0.0.1")
 	if !u.Fixed || u.IP != "127.0.0.1" {
 		t.Fatalf("%+v", u)
 	}
-	if _, u = run(nb, "own"); u != (lbUDPListen{Port: 2083, GRE: true}) {
+	if _, u = run(nb, "own"); !reflect.DeepEqual(u, lbUDPListen{Port: 2083, GRE: true}) {
 		t.Fatalf("%+v", u)
 	}
 }

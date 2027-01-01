@@ -99,8 +99,9 @@ func isDirectConn(c net.Conn, edge bool) bool {
 // ---- exit side --------------------------------------------------------------
 
 type parkedConn struct {
-	car *tlscarrier.Carrier
-	at  time.Time
+	car   *tlscarrier.Carrier
+	at    time.Time
+	probe bool // it takes directProbe
 }
 
 type directPath struct {
@@ -128,6 +129,7 @@ type DirectHub struct {
 	upID int64
 	upAt time.Time
 	kept map[string]bool // auto paths' directions of the process before (Restore)
+	fall map[string]bool // paths in an emergency, true: direct (lb_dirfall.go)
 }
 
 func NewDirectHub(logf func(string, ...any)) *DirectHub {
@@ -182,8 +184,11 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 		return
 	}
 	want := DirDirect
-	if b[5] == 1 {
+	switch b[5] &^ helloProbe {
+	case 1:
 		want = DirAuto
+	case helloFall:
+		want = dirFall
 	}
 	lo, re := pathIPs(connPathKey(c))
 	k := lo + ">" + re
@@ -198,7 +203,7 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 	if p == nil {
 		p = &directPath{}
 		h.m[k] = p
-		if h.kept[k] && b[5] == 1 { // lb_dirauto.go
+		if h.kept[k] && want == DirAuto { // lb_dirauto.go
 			p.direct, p.since = true, now
 			a := p.autoState(now)
 			a.why, a.whyAt = "direct kept over the restart", now
@@ -210,7 +215,7 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 		h.logf("lb direct: path %s: wish %s -> %s", k, p.want, want)
 	}
 	p.want, p.last = want, now
-	p.q = append(p.q, parkedConn{car, now})
+	p.q = append(p.q, parkedConn{car, now, b[5]&helloProbe != 0})
 	h.n++
 	close(h.wake)
 	h.wake = make(chan struct{})
@@ -293,7 +298,12 @@ func (h *DirectHub) use(local, remote string, cut, dial bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k, p := h.pathLocked(local, remote)
-	if p == nil {
+	if p == nil || p.want != DirAuto { // without a parked one too: Iran parks as soon as it sees its carrier closed
+		if d, on := h.fallLocked(local, remote); on {
+			return d
+		}
+	}
+	if p == nil || p.want == dirFall {
 		return false
 	}
 	now := h.now()
@@ -353,6 +363,10 @@ var errNoParked = errors.New("lb direct: no connection from the Iran side is wai
 
 // Take returns a parked connection of the path, started, waiting up to wait.
 func (h *DirectHub) Take(ctx context.Context, local, remote string, wait time.Duration) (*tlscarrier.Carrier, error) {
+	return h.take(ctx, local, remote, wait, directStart)
+}
+
+func (h *DirectHub) take(ctx context.Context, local, remote string, wait time.Duration, start byte) (*tlscarrier.Carrier, error) {
 	tm := time.NewTimer(wait)
 	defer tm.Stop()
 	for {
@@ -363,6 +377,9 @@ func (h *DirectHub) Take(ctx context.Context, local, remote string, wait time.Du
 		if _, p := h.pathLocked(local, remote); p != nil {
 			for len(p.q) > 0 && car == nil { // the newest first
 				x := p.q[len(p.q)-1]
+				if start == directProbe && !x.probe {
+					break // an older Iran side
+				}
 				p.q = p.q[:len(p.q)-1]
 				h.n--
 				if h.now().Sub(x.at) < directFresh && connUp(x.car) {
@@ -380,7 +397,7 @@ func (h *DirectHub) Take(ctx context.Context, local, remote string, wait time.Du
 		if car != nil {
 			c := car.RawConn()
 			c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-			_, err := c.Write([]byte{directStart})
+			_, err := c.Write([]byte{start})
 			c.SetWriteDeadline(time.Time{})
 			if err == nil {
 				return car, nil
@@ -409,6 +426,8 @@ type DirectTarget struct {
 	Addr  string // the exit's ip:port (resolved from Host)
 	Host  string // its domain: the TLS SNI
 	Auto  bool
+	Fall  bool // for an emergency only (lb_dirfall.go)
+	Probe bool // the exit knows directProbe
 }
 
 // DirectKeeper keeps the edge's parked connections. Targets is read again
@@ -452,7 +471,10 @@ func (k *DirectKeeper) note(want map[string]DirectTarget) {
 	}
 	now := time.Now()
 	for _, t := range want {
-		k.wanted[t.Local], k.auto[t.Local] = now, t.Auto
+		k.wanted[t.Local], k.auto[t.Local] = now, t.Auto || t.Fall
+		if ap, err := netip.ParseAddrPort(t.Addr); t.Fall && err == nil {
+			fallParked.Store(t.Local+">"+ap.Addr().Unmap().String(), now)
+		}
 	}
 }
 
@@ -558,6 +580,11 @@ func (k *DirectKeeper) parkOnce(ctx context.Context, t DirectTarget, serve func(
 	auto := byte(0)
 	if t.Auto {
 		auto = 1
+	} else if t.Fall {
+		auto = helloFall
+	}
+	if t.Probe {
+		auto |= helloProbe
 	}
 	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, err = c.Write(append([]byte(directMagic), directVer, auto))
@@ -600,6 +627,11 @@ func (k *DirectKeeper) parkOnce(ctx context.Context, t DirectTarget, serve func(
 			return false, nil // the exit closed it (a restart, a handover): replace it
 		}
 		return false, fmt.Errorf("parked connection ended: %w", err)
+	}
+	if b[0] == directProbe && t.Probe {
+		k.accepted(t)
+		go servePathProbe(car)
+		return true, nil
 	}
 	if b[0] != directStart {
 		car.Close()
@@ -644,7 +676,7 @@ func (h *DirectHub) Wish(local, remote string) string {
 	if local == "*" {
 		local = ""
 	}
-	if _, p := h.pathLocked(local, remote); p != nil {
+	if _, p := h.pathLocked(local, remote); p != nil && p.want != dirFall {
 		return p.want
 	}
 	return ""

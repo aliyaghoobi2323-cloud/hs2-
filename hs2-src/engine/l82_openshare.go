@@ -106,7 +106,7 @@ func (b *l82Share) take(now, n int64) *atomic.Uint64 {
 			sec = s.n
 		}
 	}
-	if (sum+n)*1000 > int64(all)*l82Permille {
+	if (sum+n)*1000 > max(int64(all)*l82Permille, l98Floor*1000) {
 		return &l82Stat.pct
 	}
 	if sec+n > l82KBps<<10 {

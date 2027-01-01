@@ -19,7 +19,11 @@ func TestP32TxDeadMark(t *testing.T) {
 	mtr := &linkMeter{}
 	m := &mConn{lite: true}
 	s := &msub{m: m, dcMtr: mtr}
-	now, ms := ctrlNow(), int64(time.Millisecond)
+	ms := int64(time.Millisecond)
+	if d := 3100*ms - ctrlNow(); d > 0 {
+		time.Sleep(time.Duration(d)) // ctrlNow از آغاز پردازه است؛ base باید مثبت باشد (آزمون تنها، نه پس از دیگران)
+	}
+	now := ctrlNow()
 	base := now - 3000*ms
 	la := linkAck{srtt: 85 * time.Millisecond, acked: 10, unacked: 3}
 	mtr.p32Ack.note(la, base)

@@ -1216,6 +1216,7 @@ func (m *mConn) write0(p []byte) (int, error) { // b468l: Write is in mconn_b468
 		m.mu.Lock()
 		err := m.sendLocked(c)
 		if err == nil {
+			m.l88RegLocked()   // l88 HS2_L88_REPLYDARK (mconn_l88_reply.go)
 			m.l611KeepLocked() // l611 HS2_L611_RECKEEP
 		}
 		if err == nil && m.rscCap {
@@ -1681,6 +1682,7 @@ func (m *mConn) finLocked() {
 	if m.pushAllLocked(c) == 0 {
 		putChunk(c)
 	}
+	m.l88RegLocked() // l88: the FIN may wait behind a dark link too
 	m.sendCond.Broadcast()
 }
 

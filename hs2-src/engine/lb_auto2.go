@@ -885,7 +885,13 @@ type steerLink struct {
 // steerNote adds one link's counters since its last tick. Caller holds m.mu.
 func (st *lbSteerState) note(ml *managedLink, o *linkObs) {
 	path := mlPath(ml)
-	if path == "" || ml.mtr == nil || wrongCarrier(ml.mtr) {
+	if path == "" || ml.mtr == nil {
+		return
+	}
+	if wrongCarrier(ml.mtr) || asideLink(ml.mtr) {
+		if warmLossOn { // it starts afresh if it ever counts again
+			ml.steer.primed, ml.steer.peer = false, peerLossRec{}
+		}
 		return
 	}
 	st.hfNote(path, o) // HS2_L508_HEDGEFAST

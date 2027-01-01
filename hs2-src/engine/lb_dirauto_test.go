@@ -30,7 +30,7 @@ func newDirSim(t *testing.T) *dirSim {
 	m := &dirSim{t: t, now: time.Unix(1e9, 0), upID: 7, segs: 60, rnd: rand.New(rand.NewSource(1))}
 	m.h = NewDirectHub(func(string, ...any) {})
 	m.h.now = func() time.Time { return m.now }
-	m.h.m["k>i"] = &directPath{want: DirAuto, last: m.now, q: []parkedConn{{nil, m.now}}}
+	m.h.m["k>i"] = &directPath{want: DirAuto, last: m.now, q: []parkedConn{{at: m.now}}}
 	m.cut = func(d bool) bool { l := m.loss[dirIdx(d)]; return l[0] > 3 || l[1] > 3 }
 	for range 12 {
 		m.add(false)

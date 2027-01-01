@@ -41,7 +41,15 @@ type counters struct {
 	RxTCP       atomic.Uint64 // delivered from the TCP relay
 	Rekeys      atomic.Uint64 // key changes inside a session (GRE)
 	Revived     atomic.Uint64 // segments sent again when the peer answered again (revive.go)
+	Probes      atomic.Uint64 // port tests answered (ports.go)
 	Skew        atomic.Uint64 // hellos refused for a far-off clock (in Stale too)
+	FecCopies   atomic.Uint64 // light packets sent once more (fec.go)
+	FecParity   atomic.Uint64 // parity packets sent
+	FecBytes    atomic.Uint64 // outer bytes of both (in TxBytes too)
+	FecRepeat   atomic.Uint64 // copies that were not needed
+	FecParityRx atomic.Uint64
+	FecRebuilt  atomic.Uint64 // packets made from parity
+	FecCopied   atomic.Uint64 // packets whose copy came first or alone
 }
 
 // epoch is a pair of sessions: ours and the peer's current one.
@@ -102,6 +110,11 @@ type link struct {
 	ways   atomic.Pointer[ways]   // initiator: nil without up_via
 	alts   atomic.Pointer[[]From] // the other side
 
+	// ports.go
+	ports  atomic.Pointer[ports] // initiator: nil without alt_ports
+	probes window                // of the test packets' own numbers
+	fresh  uint64                // packets newer than all before (receive goroutine only)
+
 	oldSince, oldLast, renewAt time.Time // run of too old packets
 	oldTop                     uint64    // its highest counter
 
@@ -117,6 +130,19 @@ type link struct {
 	rev revive // revive.go
 
 	again func([]*pkt) // the runner: queue these packets
+
+	fec   fecCtl // fec.go: what this side sends
+	rep   fecRx  // what it gets
+	later func(b []byte, in time.Duration)
+}
+
+// controlAs is control under a given counter, with tail in the padding.
+func (l *link) controlAs(k cipher.AEAD, typ byte, body, tail []byte, pad int, aad []byte, ctr uint64, now time.Time) []byte {
+	b := make([]byte, overhead+len(body)+pad)
+	crand.Read(b[:nonceLen])
+	l.mark(b)
+	copy(b[nonceLen+hdrLen:], body)
+	return sealTail(k, b, typ, len(body), tail, pad, ctr, l.ms(now), aad)
 }
 
 const (
@@ -262,14 +288,26 @@ func (l *link) pingSized(full bool, pad int, now time.Time) []byte {
 	}
 	binary.BigEndian.PutUint64(b[:], id)
 	l.h.sent(now)
-	return l.control(e.tx, tPing, b[:], pad, e.txAAD, now)
+	if !fecOn {
+		return l.control(e.tx, tPing, b[:], pad, e.txAAD, now)
+	}
+	if !full {
+		pad = sayPad(pad, int(l.sendMTU.Load())-len(b))
+	}
+	ctr, say := l.ctr.Add(1), fecSay(0)
+	l.sayAgain(e, tPing, b[:], say, pad, ctr, now)
+	return l.controlAs(e.tx, tPing, b[:], say, pad, e.txAAD, ctr, now)
 }
 
 // sealData frames the inner packet of p; nonce is 24 fresh random bytes.
 func (l *link) sealData(p *pkt, e *epoch, nonce []byte, ms uint32) []byte {
+	return l.sealAs(p, e, nonce, ms, l.ctr.Add(1))
+}
+
+func (l *link) sealAs(p *pkt, e *epoch, nonce []byte, ms uint32, ctr uint64) []byte {
 	copy(p.buf[:nonceLen], nonce)
 	l.mark(p.buf[:])
-	return seal(e.tx, p.buf[:], tData, p.n, padFor(p.n, max(0, int(l.sendMTU.Load())-p.n)), l.ctr.Add(1), ms, e.txAAD)
+	return seal(e.tx, p.buf[:], tData, p.n, padFor(p.n, max(0, int(l.sendMTU.Load())-p.n)), ctr, ms, e.txAAD)
 }
 
 // handle takes one datagram (b is decrypted in place). It returns the inner
@@ -315,20 +353,42 @@ func (l *link) handle(b []byte, from netip.AddrPort, now time.Time) (inner, repl
 }
 
 func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, size int) (inner, reply []byte) {
+	if f.typ == tProbe || f.typ == tProbed {
+		return nil, l.onProbe(f, now, e)
+	}
 	if !l.age.ok(l.ms(now), f.ms) {
 		l.c.Stale.Add(1)
 		return nil, l.tooOld(f.ctr, now, e)
 	}
 	l.oldSince = time.Time{}
+	if f.typ == tParity {
+		l.c.RxBytes.Add(uint64(size + l.p.outerIPUDPSize))
+		l.c.FecParityRx.Add(1)
+		l.good++
+		l.rep.parity(l, f, now)
+		return nil, nil
+	}
+	again := f.typ&copyFlag != 0
+	f.typ &^= copyFlag
 	newest := f.ctr > l.win.top
 	if !l.win.ok(f.ctr) {
-		l.c.Replay.Add(1)
+		switch {
+		case again:
+			l.c.FecRepeat.Add(1)
+		case !l.rep.late(l, f.ctr):
+			l.c.Replay.Add(1)
+		}
 		return nil, nil
+	}
+	if again {
+		l.rep.repaired(l, f.ctr)
+		l.c.FecCopied.Add(1)
 	}
 	l.c.RxBytes.Add(uint64(size + l.p.outerIPUDPSize))
 	l.good++
 	l.h.received(now, l.win.top)
 	if newest {
+		l.fresh++
 		l.cameFrom(from, now)
 	}
 	switch f.typ {
@@ -336,6 +396,9 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 		if !innerOK(f.body, l.p.inPeer, l.p.inLoc, l.p.Ports, l.p.Serve) {
 			l.c.InnerRefuse.Add(1)
 			return nil, nil
+		}
+		if l.rep.on {
+			l.rep.keep(l, f.body, f.ctr, now)
 		}
 		return f.body, nil
 	case tPing:
@@ -346,7 +409,15 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 		copy(b[:], f.body)
 		binary.BigEndian.PutUint64(b[8:], l.win.top)
 		binary.BigEndian.PutUint64(b[16:], l.h.rxCount.Load())
-		return nil, l.control(e.tx, tPong, b[:], padFor(0, helloPad), e.txAAD, now)
+		if !fecOn {
+			return nil, l.control(e.tx, tPong, b[:], padFor(0, helloPad), e.txAAD, now)
+		}
+		if _, ok := fecHeard(f.tail); ok {
+			l.fec.meet(now)
+		}
+		pad, ctr, say := sayPad(padFor(0, helloPad), helloPad), l.ctr.Add(1), fecSay(l.h.rxCount.Load()-l.h.fixed.Load())
+		l.sayAgain(e, tPong, b[:], say, pad, ctr, now)
+		return nil, l.controlAs(e.tx, tPong, b[:], say, pad, e.txAAD, ctr, now)
 	case tRekey:
 		return nil, l.onRekey(f.body, e, now)
 	case tRekeyed:
@@ -366,7 +437,13 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 				if !w.answered(i, time.Duration(id>>1), now.Sub(l.start)) {
 					break // it says nothing of the way in use
 				}
-				l.h.spare(w.lostElse())
+				n := w.lostElse()
+				l.h.spare(n)
+				l.fec.spare(n, w.outElse())
+			}
+			if raw, ok := fecHeard(f.tail); ok && fecOn {
+				l.fec.meet(now)
+				l.fec.heard(now, now.Sub(l.start)-time.Duration(id>>1), binary.BigEndian.Uint64(f.body[8:]), raw, binary.BigEndian.Uint64(f.body[16:]))
 			}
 			l.h.pong(now, now.Sub(l.start)-time.Duration(id>>1), id&1 == 1,
 				binary.BigEndian.Uint64(f.body[8:]), binary.BigEndian.Uint64(f.body[16:]), l.c.TxPkts.Load())
@@ -408,7 +485,7 @@ func (l *link) cameFrom(from netip.AddrPort, now time.Time) {
 	if d := l.dst.Load(); d == nil {
 		l.setDst(from)
 		return
-	} else if *d == from {
+	} else if *d == from || l.ports.Load() != nil { // with several ports this side chooses
 		return
 	}
 	if m := l.cand.Load(); m == nil || m.to != from && now.Sub(m.since) > moveFor {
@@ -501,10 +578,16 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 			l.hellos[e.peer] = t
 		}
 	}
-	l.win, l.age = window{}, ageGate{}
+	l.win, l.age, l.probes = window{}, ageGate{}, window{}
+	l.fresh++
 	l.oldSince, l.oldTop = time.Time{}, 0
 	l.h.reset()
+	l.fec.reset()
+	l.rep.reset()
 	l.setDst(from)
+	if w := l.ports.Load(); w != nil {
+		w.came(from.Port(), now.Sub(l.start))
+	}
 	l.cand.Store(nil)
 	l.skew.Store(nil)
 	l.cur.Store(n)
@@ -516,6 +599,7 @@ func (l *link) onHello(f frame, from netip.AddrPort, now time.Time) []byte {
 // health is what the pings say.
 type health struct {
 	rxCount atomic.Uint64 // valid packets of this session
+	fixed   atomic.Uint64 // of them, here only by repair (fec.go)
 
 	mu               sync.Mutex
 	lastRx, lastPong time.Time
@@ -535,6 +619,8 @@ type health struct {
 	rxTop0, rxGot0 uint64
 	rxAt           time.Time
 	rxLoss         float64
+	rxFix0         uint64
+	rxRaw          float64 // before repair
 }
 
 func (h *health) spare(n uint64) {
@@ -583,7 +669,10 @@ func fastGap() time.Duration { return between(fastMin, fastMax) }
 
 // pingGap is the time to the next ping or hello; silent: how long the peer has
 // been.
-func pingGap(silent time.Duration) time.Duration {
+func pingGap(silent time.Duration) time.Duration { return pingGapBy(between, silent) }
+
+// pingGapBy, fullGapBy: between is where chance comes from (tests seed it).
+func pingGapBy(between func(a, b time.Duration) time.Duration, silent time.Duration) time.Duration {
 	g := between(pingMin, pingMax)
 	if silent > quietAfter {
 		g = max(g, between(silent/10, silent/6))
@@ -593,7 +682,9 @@ func pingGap(silent time.Duration) time.Duration {
 
 // fullGap is the time to the next full-size ping; tries: how many went
 // without an answer.
-func fullGap(tries int) time.Duration {
+func fullGap(tries int) time.Duration { return fullGapBy(between, tries) }
+
+func fullGapBy(between func(a, b time.Duration) time.Duration, tries int) time.Duration {
 	if tries > 0 && tries < fullTries {
 		return between(pingMin, againMax)
 	}
@@ -630,10 +721,12 @@ func (h *health) received(now time.Time, top uint64) {
 	h.mu.Lock()
 	h.lastRx = now
 	if h.rxAt.IsZero() {
-		h.rxTop0, h.rxGot0, h.rxAt = top, n, now
+		h.rxTop0, h.rxGot0, h.rxFix0, h.rxAt = top, n, h.fixed.Load(), now
 	} else if now.Sub(h.rxAt) >= 5*time.Second && top > h.rxTop0 {
 		h.rxLoss = max(0, 100*(1-float64(n-h.rxGot0)/float64(top-h.rxTop0)))
-		h.rxTop0, h.rxGot0, h.rxAt = top, n, now
+		fix := h.fixed.Load()
+		h.rxRaw = min(100, max(0, h.rxLoss+100*(float64(fix)-float64(h.rxFix0))/float64(top-h.rxTop0)))
+		h.rxTop0, h.rxGot0, h.rxFix0, h.rxAt = top, n, fix, now
 	}
 	h.mu.Unlock()
 }
@@ -641,11 +734,12 @@ func (h *health) received(now time.Time, top uint64) {
 // reset forgets what belonged to the old session.
 func (h *health) reset() {
 	h.rxCount.Store(0)
+	h.fixed.Store(0)
 	h.mu.Lock()
 	h.lastPong, h.lastFull = time.Time{}, time.Time{}
 	h.rtt, h.minRTT, h.txLoss, h.unans = 0, 0, 0, 0
 	h.top0, h.got0, h.top, h.got, h.lossAt = 0, 0, 0, 0, time.Time{}
-	h.elsewhere, h.rxLoss, h.rxAt = 0, 0, time.Time{}
+	h.elsewhere, h.rxLoss, h.rxRaw, h.rxAt = 0, 0, 0, time.Time{}
 	h.mu.Unlock()
 }
 

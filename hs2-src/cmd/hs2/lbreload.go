@@ -58,7 +58,8 @@ type lbRuntime struct {
 	autoLogAt  time.Time
 	autoNote   string // which interface the specs use and why (logged when it changes)
 	autoNoteAt time.Time
-	retrying   bool // zdu391: a failed-listen retry runs (retryListenLocked)
+	retrying   bool       // zdu391: a failed-listen retry runs (retryListenLocked)
+	l90        peerMemory // the remembered address list (peerlist_l90.go)
 }
 
 var (
@@ -298,6 +299,9 @@ func setupLB(fc fileConfig, lb *engine.LB, ln net.Listener, logf func(string, ..
 		onPeer = rt.applyAdvert
 	}
 	rt.adv = engine.NewLBAdvert(lbOwnAdvert(fc), onPeer, logf)
+	if lb != nil {
+		rt.startPeerMemory()
+	}
 	lbAutoMu.Lock()
 	if lbAutoStartRaw != nil {
 		rt.raw, rt.auto, rt.autoLogAt = lbAutoStartRaw, lbAutoStartRes, time.Now()
@@ -322,6 +326,7 @@ func (rt *lbRuntime) applyAdvert(adv []engine.LBAdvertIP) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.peer = append([]engine.LBAdvertIP(nil), adv...)
+	rt.rememberLocked()
 	rt.rebuildLocked("the other server's announcement")
 	rt.setTargetNames(advertFronts(adv))
 	if m := advertFronts(adv); !frontsEqual(m, rt.fronts) {
@@ -360,6 +365,11 @@ func (rt *lbRuntime) rebuildLocked(why string) {
 		return
 	}
 	paths, err := lbPathsAdvert(rt.fc, rt.peer)
+	if rt.peer == nil && rt.l90.list != nil { // HS2_L90_PEERLIST: no announcement yet this run
+		if ps, e := rt.l90.list.paths(rt.fc, rt.fronts); e == nil {
+			paths, err = ps, nil
+		}
+	}
 	if err != nil && rt.peer != nil {
 		rt.logf("lb: the other server's address list does not fit this config (%v) — using the local list", err)
 		paths, err = lbPathsAdvert(rt.fc, nil)
@@ -557,7 +567,7 @@ func (rt *lbRuntime) syncListenersLocked() (failed int) {
 // lbStatus is the lb part of the status file.
 type lbStatus struct {
 	Reload     bool   `json:"lb_reload,omitempty"`      // this hs2 reloads lb on SIGHUP
-	Source     string `json:"lb_source,omitempty"`      // advert | local | announces
+	Source     string `json:"lb_source,omitempty"`      // advert | remembered | local | announces
 	LoadedAt   int64  `json:"lb_loaded_at,omitempty"`   // last (re)load, unix seconds
 	Note       string `json:"lb_note,omitempty"`        // announced list differs from the local one
 	PeerAdvert *bool  `json:"lb_peer_advert,omitempty"` // the peer runs stage 6 (nil: not known yet)
@@ -593,6 +603,8 @@ func lbStatusNow() lbStatus {
 		s.Source = "announces"
 	case rt.peer != nil:
 		s.Source = "advert"
+	case rt.l90.list != nil:
+		s.Source = "remembered"
 	default:
 		s.Source = "local"
 	}
@@ -612,9 +624,10 @@ func lbStatusLine(s lbStatus) string {
 		return ""
 	}
 	src := map[string]string{
-		"advert":    "the other server's announcement",
-		"local":     "this config (the other server announces nothing)",
-		"announces": "this config — announced to the other server",
+		"advert":     "the other server's announcement",
+		"local":      "this config (the other server announces nothing)",
+		"remembered": "the other server's last announcement, kept on disk (no live one yet)",
+		"announces":  "this config — announced to the other server",
 	}[s.Source]
 	line := "addresses from " + src
 	if s.LoadedAt > 0 {

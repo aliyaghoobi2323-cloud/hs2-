@@ -39,13 +39,58 @@ type Status struct {
 	ClockOff int64 `json:"clock_off_s,omitempty"`
 
 	RxLossPct float64 `json:"rx_loss_pct"` // of what the peer sent (last ~5 s)
+	// fec.go. tx_loss_pct and rx_loss_pct are what is left after repair; these
+	// are what the route itself loses.
+	TxRawPct float64    `json:"tx_raw_loss_pct,omitempty"`
+	RxRawPct float64    `json:"rx_raw_loss_pct,omitempty"`
+	Fec      *FecStatus `json:"repair,omitempty"` // nil: the peer does not know it, or HS2_TOU_FEC=0
 	// split.go. CanSplit: this process knows up_via. UpVia: the address this side
 	// sends from, when it is not the pair's own.
 	CanSplit bool        `json:"can_split,omitempty"`
 	UpVia    string      `json:"up_via,omitempty"`
 	Ways     []WayStatus `json:"ways,omitempty"`
 
+	// ports.go. CanPorts: this process knows alt_ports. UDPPort: Kharej's port in
+	// use. UDPPorts: all of them, as the initiating side last tested them.
+	CanPorts bool         `json:"can_ports,omitempty"`
+	UDPPort  uint16       `json:"udp_port,omitempty"`
+	UDPPorts []PortStatus `json:"udp_ports,omitempty"`
+	PortWhy  string       `json:"port_why,omitempty"` // of the last change
+
 	Counters map[string]uint64 `json:"counters"`
+}
+
+// FecStatus is the loss repair of what this side sends.
+type FecStatus struct {
+	On       bool    `json:"on"`
+	Ready    bool    `json:"ready,omitempty"` // on at its least, for the next burst
+	Bursts   uint64  `json:"bursts,omitempty"`
+	ForLoss  float64 `json:"for_loss_pct,omitempty"`
+	Data     int     `json:"data,omitempty"` // packets of a full group
+	Parity   int     `json:"parity,omitempty"`
+	ExtraPct float64 `json:"extra_pct"` // of all bytes sent since the start
+	Turns    uint64  `json:"turned_on,omitempty"`
+	GivenUp  uint64  `json:"given_up,omitempty"`
+}
+
+func (l *link) fecStatus(s *Status) {
+	c := &l.fec
+	if !fecOn || !c.peer.Load() {
+		return
+	}
+	p := c.rate()
+	f := &FecStatus{On: p > 0, Ready: p > 0 && p < fecOnAt, ForLoss: 100 * p}
+	if p > 0 {
+		f.Data, f.Parity = fecK, fecNeed(fecK, p)
+	}
+	c.mu.Lock()
+	s.TxRawPct, f.Turns, f.GivenUp = 100*c.now, c.Turns, c.GivenUp
+	f.Bursts = c.burst.N
+	c.mu.Unlock()
+	if x, all := l.c.FecBytes.Load(), l.c.TxBytes.Load(); all > x {
+		f.ExtraPct = 100 * float64(x) / float64(all-x)
+	}
+	s.Fec = f
 }
 
 const (
@@ -95,8 +140,23 @@ func (l *link) status(now time.Time) Status {
 		"renewed": c.Renewed.Load(), "moved": c.Moved.Load(), "clock_refused": c.Skew.Load(),
 		"rekeys": c.Rekeys.Load(),
 	}
+	s.RxRawPct = h.rxRaw
+	l.fecStatus(&s)
+	for k, v := range map[string]uint64{"repair_copies": c.FecCopies.Load(), "repair_parity": c.FecParity.Load(), "repair_bytes": c.FecBytes.Load(),
+		"repair_rx_parity": c.FecParityRx.Load(), "repair_rebuilt": c.FecRebuilt.Load(), "repair_copy_used": c.FecCopied.Load(), "repair_copy_spare": c.FecRepeat.Load()} {
+		if v > 0 {
+			s.Counters[k] = v
+		}
+	}
 	if w := l.ways.Load(); w != nil {
 		s.UpVia, s.Ways, s.Counters["way_moves"] = w.status()
+	}
+	s.CanPorts = p.Proto == "" && PortsOn
+	if w := l.ports.Load(); w != nil {
+		s.UDPPorts, s.Counters["port_moves"], s.PortWhy = w.status(now.Sub(l.start))
+	}
+	if n := c.Probes.Load(); n > 0 {
+		s.Counters["port_tests"] = n
 	}
 	if n := c.Revived.Load(); n > 0 {
 		s.Counters["revived"] = n

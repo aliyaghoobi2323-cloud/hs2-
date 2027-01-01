@@ -134,6 +134,31 @@ func TestTick3UDPFirst(t *testing.T) {
 }
 
 // The carrier in use dies: straight to the other one, not over a bad TCP.
+// TCP loses less than asks for a carrier but enough for the load balancer to
+// leave the path: a carrier that repairs takes it, and TCP gets it back once well.
+func TestTick3Repair(t *testing.T) {
+	m := newSim3(t, AutoConf{})
+	m.tcp, m.ul, m.gl = 4, 4, 0
+	if m.run(600); m.u.On || m.g.On {
+		t.Fatal("without repair:", m.log)
+	}
+	m.g.Repair = true
+	if m.run(90); !m.g.On {
+		t.Fatal("with repair:", m.log)
+	}
+	if n := m.run(3600); n != 0 {
+		t.Fatal("does not stay:", m.log)
+	}
+	m.tcp = 0
+	if m.run(700); m.g.On {
+		t.Fatal("TCP is well:", m.log)
+	}
+	m.tcp = 2.5
+	if n := m.run(3600); n != 0 {
+		t.Fatal("at 2.5%:", m.log)
+	}
+}
+
 func TestTick3Failover(t *testing.T) {
 	m := newSim3(t, AutoConf{})
 	m.tcp, m.uOK = 100, false

@@ -165,3 +165,23 @@ func TestSplitTag(t *testing.T) {
 		t.Fatal("marked")
 	}
 }
+
+// Pings lost on ways that are shut are not a loss of the way in use: no repair.
+func TestSplitNoRepair(t *testing.T) {
+	own := From{A: netip.MustParseAddr("192.0.2.1")}
+	alt := From{A: netip.MustParseAddr("192.0.2.7")}
+	on := 0
+	for range 20 {
+		i, r, now := splitPair(t)
+		drive(i, r, now, 200*time.Second, func(_ time.Duration, f From) bool { return f != own && f != alt }, func(time.Duration, From) {})
+		if !i.fec.peer.Load() {
+			t.Fatal("the peer said nothing")
+		}
+		if i.fec.Turns > 0 {
+			on++
+		}
+	}
+	if on > 0 {
+		t.Errorf("repair on in %d of 20", on)
+	}
+}

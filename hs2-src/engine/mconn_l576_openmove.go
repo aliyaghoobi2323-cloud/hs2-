@@ -370,7 +370,7 @@ func (e *mconnEdge) l576OpenTry(p mPlane, avoid []any, l Link, rel func(), roleO
 			return nil
 		}
 		next = l576Look
-		if mtr := linkMeterOf(t.l); moves < l576Moves && l576Stuck(mtr, ctrlNow(), time.Since(t.t0)) &&
+		if mtr := linkMeterOf(t.l); moves < l576Moves && (l576Stuck(mtr, ctrlNow(), time.Since(t.t0)) || roleOf(t.l) == mconnRoleFirst && l98FirstStuck(mtr, ctrlNow(), time.Since(t.t0))) &&
 			(l655Stuck(mtr) || l627First.Load() || roleOf(t.l) != mconnRoleFirst) { // l662: بی HS2_L627_FIRSTWAIT نخستین تنها از لینک نشان‌دار
 			if !seen {
 				seen = true

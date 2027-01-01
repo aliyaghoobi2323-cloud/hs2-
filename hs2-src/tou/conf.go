@@ -53,6 +53,10 @@ type PathConfig struct {
 	MaxSkewSec int      `json:"max_skew_sec,omitempty"`
 	DownMs     int      `json:"down_ms,omitempty"` // no pong for this long: down (default 4000)
 
+	// AltPorts (UDP, ports.go): other ports of the side that does not initiate,
+	// on the same address as its first one (local there, remote on the other side).
+	AltPorts []uint16 `json:"alt_ports,omitempty"`
+
 	// UpVia (proto gre, split.go): the other addresses of the initiating side.
 	// That side may send from them, the other one takes its packets from them.
 	UpVia []string `json:"up_via,omitempty"`
@@ -171,6 +175,9 @@ func (p *PathConfig) check() (err error) {
 	}
 	if p.local.Addr().Is4() != p.remote.Addr().Is4() {
 		return errors.New("local and remote must both be IPv4 or both IPv6")
+	}
+	if err = p.checkPorts(); err != nil {
+		return err
 	}
 	if len(p.UpVia) > 0 && p.Proto != protoGRE || len(p.UpVia) >= maxWays {
 		return fmt.Errorf("up_via: with proto gre only, at most %d", maxWays-1)

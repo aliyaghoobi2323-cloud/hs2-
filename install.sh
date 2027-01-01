@@ -7482,9 +7482,9 @@ nm_lb(){
          case "$w" in tcp|udp|auto) ;; gre) nm_run_via "$NM_U" lbgre || continue ;; *) continue ;; esac
          nm_lock && { nm_lbx via -u "$NM_U" --ip "$ip" "$w"; nm_unlock; nm_pause; } ;;
       o|O) nm_has_via || continue; nm_run_via "$NM_U" || continue
-         nm_ask w "$(nm_t "UDP port (or off): " "پورت UDP (یا off برای خاموش): ")"; [ -n "$w" ] || continue
+         nm_ask w "$(nm_t "UDP port, or several with commas (or off): " "پورت UDP (یا off برای خاموش): ")"; [ -n "$w" ] || continue
          if [ "$w" = off ]; then nm_lock && { nm_lbx udp-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
-         case "$w" in *[!0-9]*) warn "$(nm_t "Not a port number." "شمارهٔ پورت نیست.")"; continue ;; esac
+         case "$w" in *[!0-9,]*) warn "$(nm_t "Not a port number." "شمارهٔ پورت نیست.")"; continue ;; esac
          nm_ask h "$(nm_t "A separate IPv4 of this server for UDP (Enter = each path's own IP): " "یک IPv4 جدا از همین سرور برای UDP (Enter = همان IP هر مسیر): ")"
          ex=(); [ -n "$h" ] && ex+=(--ip "$h")
          if nm_has_gre; then

@@ -22,6 +22,56 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p38 — GitHub release 2027-01-01: loss repair in the carriers; the UDP port finds itself; fewer broken transfers when a link dies
+
+All changes since rel69r-rc15p37 (`973d9d44`). Build stamp `rel69r-rc15p38`. The menu (`install.sh`) takes several UDP ports.
+
+### the other direction when a carrier closes
+
+- **off** `HS2_L95_DIRFALL` (`=1` on, both sides; one optional field in the carrier block, an older peer sees nothing): when the carrier of a path with `via` udp, gre or auto closes and plain TCP in the set direction does not get through, new links go the other way until the carrier or the set direction works (README). Lab, one of three paths, reverse TCP dead after 4 KB, GRE closed for 55 s: that path carries nothing without it; with it the decision comes after 7 to 9 s, the first link after about 11 s, full use after about 22 s. Off because the goal of 15 s was not met in every run.
+### new connections off a silent link
+
+- off `HS2_L98_SILENTPICK` (Iran, nothing new on the wire): the steps that pick the link of a new connection undid each other and could end on a link silent for 1 to 14 s while another one answered. A last look moves the first sub to a link whose oldest unanswered byte or ping is at most half as old (README).
+- off `HS2_L98_FIRSTCAP_MS` (Iran, nothing new on the wire): an open behind a link that goes silent just after the pick moves after this long, not after 3 x the last ping RTT, which was 19 s behind a full queue.
+- off `HS2_L98_BUDFLOOR_KBPS` (each side alone, nothing new on the wire): a floor for the share of `HS2_L82_OPENSHARE`; below about 109 KB/s of traffic it never let a second copy go. Unit test only.
+
+### several UDP ports, and GRE that does not care for them
+
+- A change of the UDP port made every GRE carrier anew. The port is no part of a GRE carrier now, and a UDP carrier stays while its own port is still in the list.
+- `hs2 lb udp-listen --port N,N,...` (`"ports"` beside `"port"`): each UDP path finds the port that loses least and moves when that changes, inside the running carrier (`HS2_L100_PORTS`, on; both sides and both carrier processes must be of this version, else the first port is used). `hs2 lb status` shows them.
+- **on** `HS2_L100_WARMLOSS`, `HS2_L100_WARMREST` (`=0` off): the few links a path keeps on plain TCP beside its carrier no longer lower the path's share with their loss, and are not dialed every few seconds where TCP does not hold them.
+- Before going back to an older hs2 leave one port in the list: an older carrier process does not take a file with `alt_ports`.
+- fixed (p101): with two or more UDP paths on one Kharej address the tests showed ports without any loss as losing up to 100 %, so a path could stay on a limited port. A packet longer than a hello was dropped on a port where its path had not been heard yet.
+
+### what a carrier costs the first answer of a new connection
+
+- **on** `HS2_TOU_NAP` (`=go` as before, `=0` none; nothing on the wire): above 4000 packets a second a UDP or GRE carrier rests 200 µs between batches. Go's sleep made 1.1 ms of that in an idle process and every packet of the path waited for it; the rest is now the kernel's own (about 270 µs). One path alone at about 5000 packets a second, 2 runs each at the same time: messages 0.2 to 0.25 ms less at p50 and 0.2 to 0.6 ms at p90, CPU the same. A path under that rate, as in the measurement below, never rested and sees no change.
+- Measured for `HS2_VIA_BURST`, 6 seeds, several runs each at the same time, about 11,000 new connections a run: on minus off is +0.24 ms at p50, +0.54 at p90 and +0.87 at p99 (95%: +0.62 to +1.21) for the first answer, +0.11 / +0.17 / +0.21 for messages on connections of 10 to 20 s, nothing at p50 for older ones. Messages over 120 ms are 243 in a million off and 30 on. The difference is there between the bursts too and with repair off: it is the carrier's extra process on both servers, not repair. It stays on.
+### links inside a carrier that comes back
+
+- **on** `HS2_L93_REVIVE_ECHO` (`=0` off; each side alone, nothing new on the wire): a link inside a UDP or GRE carrier could still stand 4 to 15 s after the carrier was back, when newer acks overtook the segment sent again or the peer had that segment already: the kernel read an echo from before the outage as a round trip. It now gets a true one. `TestReviveRealTCP` failed now and then for this reason; it now has that order on purpose.
+
+### auto and loss in bursts
+
+- **on** `HS2_VIA_BURST` (`=0` off; Kharej, nothing new on the wire): `via auto` gives a path whose TCP loses in bursts to a carrier that repairs, after the second burst (README). Until now auto averaged the loss over a minute and never moved, while the load balancer lowered the path's share at every burst. Whole tunnel in the lab, one of three paths with 5 to 20 s of 3 to 11% every 1 to 2 minutes, 3 runs each: the path moves once, 3 to 7 s into the second burst, and from then on its share is lowered 0 to 6% of the time instead of 93 to 100% (with GRE as the only carrier: 0% instead of 61 to 100%); the p99 of light connections is the same, of the first answer on new ones 0.5 to 2.9 ms higher, and the two servers together use about a third more CPU in this lab.
+- A path moved for its bursts that loses its carrier to failed dials and gets it back (`HS2_L83_DIALBACK`) still counts as moved for them: a carrier that then loses 2 points more than TCP is left, as without the restart.
+- `TestPingTimes`: the rare gap of 20.4 s was 12 full-size pings lost in a row at 15% each way, not a timer. It now looks at 200 seeds and wants every such gap to come from a run of losses.
+
+### loss repair for bursts
+
+- **on** `HS2_TOU_FEC_BURST` (`=0` off; the sending side, nothing new on the wire): a route that loses 3 to 11% for 5 to 20 s every minute or two is repaired within about a second, and stays ready between its bursts (README). Whole tunnel in the lab, one of three paths like that Kharej to Iran, `via gre`, 3 runs each: 0.2 to 0.4% is left in a burst instead of 1.4 to 1.8%, the load balancer never lowers the path's share (14 times before, 40 to 48% of the time), the light p99 is the same. Between bursts 8 to 9% more bytes.
+- `TestPingTimes` draws all its chance from a seed.
+
+### loss repair in the carrier
+
+- **on** `HS2_TOU_FEC` (`=0` off; both sides, an older peer sees no change): a UDP or GRE carrier repairs the single packets a lossy route drops (README). Whole tunnel in the lab, one of three paths losing 7% Kharej to Iran, `via gre`, 3 runs each: that path keeps its full share (30%) from the start instead of 4%, the load balancer reads 0.1 to 0.3% loss instead of 6.5%, and the tunnel's light p99 is 1 to 4 ms lower.
+- A path without traffic turns it on 3 to 6 s after its carrier opens (55 to 70 s before), so the path is not cut first.
+- **on** `HS2_VIA_REPAIR` (`=0` off; Kharej): `via auto` gives the path to a carrier that repairs from 3% TCP loss, not 5%. At 7% one way the weighed TCP loss is 4.6 to 5.2%, so auto moved in some runs and never in others, while the load balancer had already left the path.
+
+- **on** `HS2_L88_QUIETLINK`, `HS2_L88_UPFIRST` (Iran, `=0` off; no wire change, any peer): connections that ended with the link they were on although others were fine: raw ones in a quiet tunnel with one Iran IP (after 0.9 s), and uploads started onto a path that had just died (reset after 5 s).
+- **on** `HS2_L88_UPRING`, `HS2_L88_REPLYDARK` (each side alone, `=0` off; no wire change, any peer): a transfer whose link died suddenly with more than 32 KB unread (128 KB raw) was reset although its bytes were still in memory; and the answer to an upload started just before a path went dark could wait 20-30 s behind the dark link although another was live.
+- **on** `HS2_L90_PEERLIST`, `HS2_L90_ADVRETRY` (`=0` off; no wire change, any peer): a Kharej whose config lists one Iran address no longer depends on that path after a restart or a zero-downtime upgrade. It keeps the announced address list in `<config>.peer-list.json` and dials all of it until a live announcement arrives; and Iran sends the list on a new link at once instead of after an answer that a path dead one way loses.
+
 ## rel69r-rc15p37 — GitHub release 2027-01-01: downloads outlive their path; healthy paths are found at once; a carrier for every Kharej address
 
 All changes since rel69r-rc15p36 (`9f21c73c`). No wire change on the links. Build stamp `rel69r-rc15p37`. The menu (`install.sh`) changed too.

@@ -272,8 +272,9 @@ func (m *LinkManager) p61SuspectLocked(k string, p *p61Path, now time.Time, why 
 // p61TestLocked: تنها تازه‌ترین لینک. لینک کهنه سند نیست: فیلتر جریان‌های تازه را می‌بندد و جریان کهنه شاید هنوز بگذرد.
 func (m *LinkManager) p61TestLocked(k string, p *p61Path, ls []*managedLink) {
 	var best *managedLink
+	fell := m.steer.carrier[k] == tcpFell // lb_dirfall.go: such a Kharej knows the test, no need to wait up to 5 s for its first ping answer
 	for _, ml := range ls {
-		if _, ok := ml.link.(rawStreamOpener); !ok || !ml.link.Alive() || ml.mtr == nil || !ml.mtr.peerSeen.Load() {
+		if _, ok := ml.link.(rawStreamOpener); !ok || !ml.link.Alive() || ml.mtr == nil || !ml.mtr.peerSeen.Load() && !fell {
 			continue
 		}
 		if best == nil || ml.id > best.id {
@@ -566,6 +567,9 @@ func (b *LB) p61Proven(mtr *linkMeter, at tcpStat) byte {
 		return verdict
 	}
 	k, now := b.paths[j].Name(), b.now()
+	if warmLossOn && b.carrier[k] && !mtr.udp { // لینک TCP کنار حامل: از حامل مسیر چیزی نمی‌گوید؛ روی لینکی دیگر
+		return p61Again
+	}
 	if verdict == p61Lossy && b.p61.again(k) {
 		return p61Again
 	}

@@ -74,30 +74,60 @@ func TestFastDown(t *testing.T) {
 
 // The full-size test must not call a good path bad under loss, and the control
 // packets keep no period.
+//
+// A lost full-size ping is followed by the next within againMax and a ping gap,
+// so fullPingOK without an answer takes at least fullMiss of them lost in a
+// row: then the path's loss is at work, no timer. Of 200 seeds of 30 days each
+// 15 % each way gave 5 (12 to 16 lost in a row; 3.0 expected from the loss
+// alone) and 5 % none; here a day each, and 25 %, where it is common, to see the
+// rule at work.
 func TestPingTimes(t *testing.T) {
-	rnd := rand.New(rand.NewSource(2))
-	for _, loss := range []float64{.05, .15} {
-		last, worst := time.Duration(0), time.Duration(0)
-		tries, next := 0, time.Duration(0)
-		for at := time.Duration(0); at < 30*24*time.Hour; at += pingGap(0) {
-			if at < next {
-				continue
+	const fullMiss = int((fullPingOK - fullMax - pingMax) / (againMax + pingMax))
+	const days = 1
+	x := uint64(1)
+	next64 := func() uint64 { // splitmix64: many draws
+		x += 0x9e3779b97f4a7c15
+		z := (x ^ x>>30) * 0xbf58476d1ce4e5b9
+		z = (z ^ z>>27) * 0x94d049bb133111eb
+		return z ^ z>>31
+	}
+	chance := func() float64 { return float64(next64()>>11) / (1 << 53) }
+	between := func(a, b time.Duration) time.Duration { return a + time.Duration(next64()%uint64(b-a)) }
+	for _, loss := range []float64{.05, .15, .25} {
+		long, least := 0, 1000
+		for seed := int64(1); seed <= 200; seed++ {
+			x = uint64(seed) << 32
+			last, next, tries := time.Duration(0), time.Duration(0), 0
+			for at := time.Duration(0); at < days*24*time.Hour; at += pingGapBy(between, 0) {
+				if at < next {
+					continue
+				}
+				if chance() >= loss && chance() >= loss {
+					if at-last >= fullPingOK {
+						long++
+						least = min(least, tries)
+						if tries < fullMiss {
+							t.Errorf("loss %v seed %d: %v without an answer though only %d were lost", loss, seed, at-last, tries)
+						}
+					}
+					last, tries = at, 0
+				} else {
+					tries++
+				}
+				next = at + fullGapBy(between, tries)
 			}
-			if rnd.Float64() >= loss && rnd.Float64() >= loss {
-				worst, last, tries = max(worst, at-last), at, 0
-			} else {
-				tries++
-			}
-			next = at + fullGap(tries)
 		}
-		if worst >= fullPingOK {
-			t.Errorf("loss %v: %v without a full-size answer", loss, worst)
+		t.Logf("loss %v: %d times in %d days, at least %d lost in a row", loss, long, 200*days, least)
+		if limit := map[float64]int{.05: 0, .15: 2}[loss]; loss < .25 && long > limit {
+			t.Errorf("loss %v: %d times %v without a full-size answer, at most %d expected", loss, long, fullPingOK, limit)
+		} else if loss == .25 && long < 10 {
+			t.Errorf("loss %v: only %d cases to look at", loss, long)
 		}
 	}
 	for _, c := range []struct{ silent, lo, hi time.Duration }{{0, pingMin, pingMax}, {40 * time.Second, 4 * time.Second, 7 * time.Second}, {time.Hour, quietMax * 3 / 4, quietMax}} {
 		seen := map[time.Duration]bool{}
 		for k := 0; k < 1000; k++ {
-			g := pingGap(c.silent)
+			g := pingGapBy(between, c.silent)
 			if g < c.lo || g > c.hi {
 				t.Fatalf("silent %v: gap %v", c.silent, g)
 			}

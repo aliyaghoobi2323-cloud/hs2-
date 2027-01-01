@@ -317,6 +317,7 @@ func (m *touMgr) relayDial(ctx context.Context, r *upRelay, slot int) {
 	case <-time.After(5 * time.Second):
 	}
 	n := slot
+	rest := relayRest{}
 	for fails := 0; ctx.Err() == nil; {
 		o := &m.relays[1-slot]
 		o.mu.Lock()
@@ -326,6 +327,7 @@ func (m *touMgr) relayDial(ctx context.Context, r *upRelay, slot int) {
 		if k := slices.DeleteFunc(slices.Clone(ps), func(p engine.LBPath) bool { return p.Remote == other }); len(k) > 0 {
 			ps = k
 		}
+		ps = rest.pick(ps, m.lb.Paths(), time.Now())
 		if len(ps) > 0 {
 			p := ps[n%len(ps)]
 			r.mu.Lock()
@@ -338,6 +340,7 @@ func (m *touMgr) relayDial(ctx context.Context, r *upRelay, slot int) {
 				m.relayTake(ctx, r, car, byte(slot))
 			}
 			m.logf("lb via: up relay %d over %s > %s ended after %v (%v)", slot, p.Local, p.Remote, time.Since(start).Round(time.Second), err)
+			rest.ended(p.Name(), start, time.Now())
 			if time.Since(start) > time.Minute {
 				fails = 0
 			} else {

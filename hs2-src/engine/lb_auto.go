@@ -233,6 +233,9 @@ func (b *LB) measure(dt time.Duration) map[int]q2Reading {
 			continue // ended meanwhile
 		}
 		if r.mtr != nil && !b.onCarrierLocked(b.paths[r.path].Name(), r.mtr) {
+			if warmLossOn { // it starts afresh if it ever counts again
+				delete(b.qprev, r.key)
+			}
 			continue // on its way out over the path's other carrier (lb_tou.go)
 		}
 		h8a.noteRtt(r.mtr, r.st)

@@ -42,6 +42,8 @@ type group struct {
 	failed chan *running
 	mem    *qmem
 	ups    *upSocks
+	rx     map[netip.Addr]*sync.Mutex // ports_linux.go
+	known  map[netip.Addr]map[netip.AddrPort]*runner
 }
 
 type running struct {
@@ -55,7 +57,7 @@ func newGroup(ctx context.Context, shared []byte, dir string, logf func(string, 
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	return &group{ctx: ctx, shared: shared, dir: dir, logf: logf, run: map[string]*running{}, socks: map[netip.AddrPort]*usock{}, failed: make(chan *running, 16), mem: newQmem(), ups: &upSocks{dir: dir, m: map[From]upWay{}, retry: map[From]time.Time{}}}, nil
+	return &group{ctx: ctx, shared: shared, dir: dir, logf: logf, run: map[string]*running{}, socks: map[netip.AddrPort]*usock{}, failed: make(chan *running, 16), mem: newQmem(), ups: &upSocks{dir: dir, m: map[From]upWay{}, retry: map[From]time.Time{}}, rx: map[netip.Addr]*sync.Mutex{}}, nil
 }
 
 func (g *group) start(p PathConfig) error {
@@ -80,6 +82,7 @@ func (g *group) end(x *running) {
 	x.stop()
 	<-x.done
 	x.sock.drop(x.runner)
+	g.closePorts(x.runner)
 	x.closeSplit()
 	if len(*x.sock.rs.Load()) == 0 {
 		delete(g.socks, x.p.local)
@@ -182,6 +185,9 @@ func Watch(ctx context.Context, file string, logf func(string, ...any)) error {
 							x.conf = c
 						}
 					}
+					if c := x.conf; !reflect.DeepEqual(c, p) && g.samePath(x, p) {
+						x.conf = p
+					}
 					if reflect.DeepEqual(x.conf, p) {
 						keep[p.Tun] = true
 					}
@@ -199,6 +205,7 @@ func Watch(ctx context.Context, file string, logf func(string, ...any)) error {
 			}
 		}
 		if g != nil {
+			g.openPorts(time.Now())
 			for _, p := range want {
 				if g.run[p.Tun] != nil || time.Now().Before(retry[p.Tun]) {
 					continue
@@ -234,13 +241,15 @@ func Watch(ctx context.Context, file string, logf func(string, ...any)) error {
 
 // usock is one outer socket and the paths on it.
 type usock struct {
-	u     net.Conn // *net.UDPConn or *greConn
+	u     net.Conn     // *net.UDPConn or *greConn
+	udp   *net.UDPConn // u, nil: gre
+	rx    *sync.Mutex  // one receiver at a time over all ports of an address
 	gre   bool
 	v4    bool
 	rc    syscall.RawConn
 	mu    sync.Mutex // changes of rs
 	rs    atomic.Pointer[[]*runner]
-	known map[netip.AddrPort]*runner // receive goroutine only
+	known map[netip.AddrPort]*runner // under rx, one for all ports of an address; without rx: receive goroutine only
 	logf  func(string, ...any)
 	gso   atomic.Bool // merge equal datagrams (HS2_TOU_GSO, on unless 0)
 }
@@ -271,6 +280,10 @@ func (g *group) sock(p *PathConfig) (*usock, error) {
 		return nil, err
 	}
 	s := &usock{u: u, gre: p.Proto == protoGRE, v4: p.remote.Addr().Is4(), rc: rc, known: map[netip.AddrPort]*runner{}, logf: g.logf}
+	s.udp, _ = s.u.(*net.UDPConn)
+	if s.udp != nil && p.local.Port() != 0 {
+		s.rx, s.known = g.rxOf(p.local.Addr()), g.knownOf(p.local.Addr())
+	}
 	s.rs.Store(&[]*runner{})
 	s.gso.Store(!s.gre && os.Getenv("HS2_TOU_GSO") != "0" && mmsg.HasUDPSegment(rc))
 	if p.local.Port() != 0 {
@@ -303,7 +316,8 @@ func (s *usock) drop(r *runner) {
 // packet (its keys open it), so a bigger one from an unknown port waits. Only
 // a packet a live session accepted proves it: a recorded one can come from any
 // port. Paths may swap ports, so a small packet the known one cannot open is
-// tried on the others.
+// tried on the others. What one port of a local address learned holds for its
+// other ports (ports_linux.go): a path sends to all of them from one port.
 func (s *usock) route(b []byte, src netip.AddrPort, now time.Time, probe *[helloMax]byte) (r *runner, inner, reply []byte) {
 	rs := *s.rs.Load()
 	if len(rs) == 1 {
@@ -322,7 +336,24 @@ func (s *usock) route(b []byte, src netip.AddrPort, now time.Time, probe *[hello
 		}
 	}
 	if len(b) > helloMax {
-		return nil, nil, nil
+		// where the address has one path only there is no doubt whose it is
+		var one *runner
+		for _, r := range rs {
+			if r.p.remote.Addr() == src.Addr().Unmap().WithZone("") {
+				if one != nil {
+					return nil, nil, nil
+				}
+				one = r
+			}
+		}
+		if one == nil {
+			return nil, nil, nil
+		}
+		good := one.good
+		if inner, reply = one.handle(b, src, now); one.good != good {
+			s.learn(src, one)
+		}
+		return one, inner, reply
 	}
 	for _, r := range rs {
 		if r == was || r.p.remote.Addr() != src.Addr().Unmap().WithZone("") {
@@ -332,15 +363,19 @@ func (s *usock) route(b []byte, src netip.AddrPort, now time.Time, probe *[hello
 		c := probe[:copy(probe[:], b)]
 		if inner, reply = r.handle(c, src, now); r.valid != n {
 			if r.good != good {
-				if len(s.known) > 1024 {
-					clear(s.known)
-				}
-				s.known[src] = r
+				s.learn(src, r)
 			}
 			return r, inner, reply
 		}
 	}
 	return nil, nil, nil
+}
+
+func (s *usock) learn(src netip.AddrPort, r *runner) {
+	if len(s.known) > 1024 {
+		clear(s.known)
+	}
+	s.known[src] = r
 }
 
 type runner struct {
@@ -359,11 +394,18 @@ type runner struct {
 	rx2   *usock                     // up_to's socket (the side that takes)
 	rx2To netip.Addr
 	relay io.Closer // takes what hs2 received over TCP
-	q     *fairQ
-	dir   string
-	logf  func(string, ...any)
-	fail  chan error
-	done  chan struct{} // the last status is written
+	// ports_linux.go
+	extra     map[uint16]*usock // the other ports' sockets (watch goroutine only)
+	wantPorts []uint16
+	portRetry time.Time
+	out       atomic.Pointer[usock] // the one to send from, nil: sock
+	seen      uint64                // link.fresh at the last look (under usock.rx)
+
+	q    *fairQ
+	dir  string
+	logf func(string, ...any)
+	fail chan error
+	done chan struct{} // the last status is written
 }
 
 func (g *group) startPath(ctx context.Context, p *PathConfig) (*runner, error) {
@@ -402,6 +444,15 @@ func (g *group) startPath(ctx context.Context, p *PathConfig) (*runner, error) {
 	r.gre, _ = sock.u.(*greConn)
 	r.q.mem, r.ups = g.mem, g.ups
 	l.again = func(ps []*pkt) { r.q.push(ps...) }
+	l.later = func(b []byte, in time.Duration) {
+		up := r.up.Load() // the copy of a ping says something of the way of the ping
+		time.AfterFunc(in, func() {
+			if ctx.Err() == nil {
+				l.c.FecBytes.Add(uint64(len(b) + p.outerIPUDPSize))
+				r.sendBy(up, b, r.dst.Load())
+			}
+		})
+	}
 	if len(p.upVia) > 0 {
 		if err := r.setSplit(p.upVia, p.upTo); err != nil {
 			logf("tou %s: up_via: %v", p.Name, err)
@@ -412,7 +463,9 @@ func (g *group) startPath(ctx context.Context, p *PathConfig) (*runner, error) {
 	if r.gre != nil {
 		logf("tou %s: over GRE (IP protocol 47), no ports", p.Name)
 	}
+	g.setPorts(r, p.AltPorts, true)
 	sock.add(r)
+	g.openPorts(time.Now(), r)
 	go r.readTun()
 	go r.sendLoop(ctx)
 	go func() { defer close(r.done); r.pingLoop(ctx) }()
@@ -492,13 +545,30 @@ func (r *runner) sendLoop(ctx context.Context) {
 	used := len(nonces)
 	var to netip.AddrPort
 	var sa *mmsg.Sockaddr
+	fec := fecTx{l: r.link}
+	fecOn := false
+	var fecTimer *time.Timer
 	for {
-		out = r.q.pop(out[:0], batchN, pace.batchBytes(), ctx.Done())
+		var till <-chan time.Time
+		if fecOn {
+			if at := fec.next(); !at.IsZero() {
+				if d := max(0, time.Until(at)); fecTimer == nil {
+					fecTimer = time.NewTimer(d)
+				} else {
+					fecTimer.Reset(d)
+				}
+				till = fecTimer.C
+			}
+		}
+		out = r.q.popUntil(out[:0], batchN, pace.batchBytes(), ctx.Done(), till)
 		if out == nil {
 			r.q.close()
 			return
 		}
 		now := time.Now()
+		if fecOn = fec.turn(now); fecOn || len(out) == 0 {
+			fec.due(now)
+		}
 		if p := own; r.p.RateMbit == 0 || r.p.RateMbit > rawCap { // the raw way has its cap
 			if r.byRaw() {
 				p = raw
@@ -526,12 +596,27 @@ func (r *runner) sendLoop(ctx context.Context) {
 			if rev {
 				r.rev.note(p.inner(), now)
 			}
-			d := r.sealData(p, e, nonces[used:][:nonceLen], r.ms(now))
+			ctr := r.ctr.Add(1)
+			if fecOn {
+				fec.note(p.inner(), ctr, now)
+			}
+			d := r.sealAs(p, e, nonces[used:][:nonceLen], r.ms(now), ctr)
 			used += nonceLen
 			bufs = append(bufs, d)
 			total += len(d) + r.p.outerIPUDPSize
 		}
 		sent, bytes := r.send(b, bufs, sa)
+		if fecOn && len(fec.out) > 0 {
+			for _, d := range fec.out {
+				total += len(d) + r.p.outerIPUDPSize
+			}
+			for x := fec.out; len(x) > 0; x = x[min(batchN, len(x)):] {
+				_, n := r.send(b, x[:min(batchN, len(x))], sa)
+				bytes += n
+				r.c.FecBytes.Add(uint64(n))
+			}
+			fec.sent()
+		}
 		r.c.TxCalls.Add(1)
 		r.c.TxPkts.Add(uint64(sent))
 		r.c.TxBytes.Add(uint64(bytes))
@@ -540,9 +625,8 @@ func (r *runner) sendLoop(ctx context.Context) {
 		}
 		w := pace.after(now, total)
 		if r.p.RateMbit == 0 && pace == own { // with a cap its own pauses gather enough, and a rest while behind would lose rate
-			w = nap.after(now, len(out))
-		}
-		if w > 0 {
+			nap.rest(nap.after(now, len(out)))
+		} else if w > 0 {
 			time.Sleep(w)
 		}
 	}
@@ -551,8 +635,9 @@ func (r *runner) sendLoop(ctx context.Context) {
 // send hands datagrams to the kernel; one it refuses is dropped, not the rest.
 // With GSO, a merged run the kernel refuses is sent again one by one.
 func (r *runner) send(b *mmsg.Batch, bufs [][]byte, sa *mmsg.Sockaddr) (sent, bytes int) {
-	for len(bufs) > 1 && r.sock.gso.Load() {
-		n, failed, err := b.SendGSO(r.rc, bufs, sa)
+	s := r.outSock()
+	for len(bufs) > 1 && s.gso.Load() {
+		n, failed, err := b.SendGSO(s.rc, bufs, sa)
 		for _, x := range bufs[:n] {
 			bytes += len(x) + r.p.outerIPUDPSize
 		}
@@ -567,7 +652,7 @@ func (r *runner) send(b *mmsg.Batch, bufs [][]byte, sa *mmsg.Sockaddr) (sent, by
 		}
 		k, m := r.sendEach(b, bufs[:failed], sa)
 		sent, bytes, bufs = sent+k, bytes+m, bufs[failed:]
-		if failed > 1 && k == failed && (errors.Is(err, unix.EIO) || errors.Is(err, unix.EINVAL)) && r.sock.gso.Swap(false) {
+		if failed > 1 && k == failed && (errors.Is(err, unix.EIO) || errors.Is(err, unix.EINVAL)) && s.gso.Swap(false) {
 			r.logf("tou %s: the kernel does not take merged datagrams (%v): udp gso off", r.p.Name, err)
 		}
 	}
@@ -587,7 +672,7 @@ func (r *runner) sendEach(b *mmsg.Batch, bufs [][]byte, sa *mmsg.Sockaddr) (sent
 		if u := r.up.Load(); u != nil {
 			n, err = (*u).send(r, b, bufs)
 		} else {
-			n, err = b.SendTo(r.rc, out, sa)
+			n, err = b.SendTo(r.outSock().rc, out, sa)
 		}
 		for _, x := range bufs[:n] {
 			bytes += len(x) + r.p.outerIPUDPSize
@@ -605,17 +690,26 @@ func (r *runner) sendEach(b *mmsg.Batch, bufs [][]byte, sa *mmsg.Sockaddr) (sent
 	return
 }
 
-func (r *runner) sendOne(b []byte, dst *netip.AddrPort) {
+// napExact sleeps d and the kernel's timer slack (about 50 us), in the thread.
+func napExact(d time.Duration) {
+	t := unix.NsecToTimespec(int64(d))
+	unix.Nanosleep(&t, nil)
+}
+
+func (r *runner) sendOne(b []byte, dst *netip.AddrPort) { r.sendBy(r.up.Load(), b, dst) }
+
+// sendBy: u is the way, nil the pair's own.
+func (r *runner) sendBy(u *upWay, b []byte, dst *netip.AddrPort) {
 	if b == nil || dst == nil {
 		return
 	}
 	var err error
-	if u := r.up.Load(); u != nil {
+	if u != nil {
 		_, err = (*u).send(r, nil, [][]byte{b})
 	} else if r.gre != nil {
 		err = r.gre.send(b)
 	} else {
-		_, err = r.u.WriteToUDPAddrPort(b, *dst)
+		_, err = r.outSock().udp.WriteToUDPAddrPort(b, *dst)
 	}
 	if err != nil {
 		r.c.TxErr.Add(1)
@@ -638,7 +732,7 @@ func (s *usock) recvLoop() {
 		if len(in) == 0 {
 			return
 		}
-		k, err := r.dev.WriteBatch(in)
+		k, err := r.deliver(in)
 		r.c.RxPkts.Add(uint64(k))
 		if err != nil {
 			r.c.TunErr.Add(uint64(len(in) - k))
@@ -660,7 +754,10 @@ func (s *usock) recvLoop() {
 		}
 		now := time.Now()
 		var cur *runner
-		var lock *sync.Mutex
+		lock := s.rx
+		if lock != nil {
+			lock.Lock()
+		}
 		if rs := *s.rs.Load(); s.gre && len(rs) > 0 {
 			lock = &rs[0].rxMu
 			lock.Lock()
@@ -674,6 +771,9 @@ func (s *usock) recvLoop() {
 				}
 			}
 			r, inner, reply := s.route(d, src, now, &small)
+			if s.rx != nil && r != nil {
+				r.follow(s)
+			}
 			if inner != nil {
 				if r != cur {
 					if cur != nil {
@@ -686,8 +786,19 @@ func (s *usock) recvLoop() {
 					inner = bufs[i][:copy(bufs[i], inner)]
 				}
 				in = append(in, inner)
+			} else if reply != nil && s.rx != nil {
+				r.answerFrom(s, reply, &src)
 			} else if reply != nil {
 				r.answer(reply, &src, now)
+			}
+			if r != nil && len(r.rep.out) > 0 {
+				if r != cur {
+					if cur != nil {
+						flush(cur)
+					}
+					cur = r
+				}
+				in = r.takeFixed(in)
 			}
 		}
 		if cur != nil {
@@ -696,10 +807,19 @@ func (s *usock) recvLoop() {
 		if lock != nil {
 			lock.Unlock()
 		}
-		if w := nap.after(now, n); w > 0 {
-			time.Sleep(w)
-		}
+		nap.rest(nap.after(now, n))
 	}
+}
+
+// deliver hands inner packets to the TUN.
+func (r *runner) deliver(in [][]byte) (int, error) {
+	if r.rev.watch.Load() {
+		r.h.mu.Lock()
+		rtt := r.h.rtt
+		r.h.mu.Unlock()
+		r.rev.echo(in, time.Now(), rtt)
+	}
+	return r.dev.WriteBatch(in)
 }
 
 // pingLoop sends hellos while the peer is silent (the initiating side, or the
@@ -724,6 +844,7 @@ func (r *runner) pingLoop(ctx context.Context) {
 			r.logf("tou %s: the peer's clock differs by %d s (over %v): its hellos are refused, set the time on both servers", r.p.Name, s.ClockOff, r.p.maxSkew)
 		}
 		s.SinceMs = since.UnixMilli()
+		s.UDPPort = r.portNow()
 		r.q.mu.Lock()
 		s.Counters["drop"], s.Counters["queued_bytes"] = r.q.drops, uint64(r.q.bytes)
 		s.Counters["drop_mem"], s.Counters["queued"] = r.q.memDrops, uint64(r.q.n)
@@ -738,7 +859,7 @@ func (r *runner) pingLoop(ctx context.Context) {
 		}
 		reports++
 	}
-	var next, nextFull, nextReport, fullSent time.Time // at once
+	var next, nextFull, nextReport, fullSent, nextLook time.Time // at once
 	var renewed uint64
 	tries, backedOff := 0, false
 	for now := time.Now(); ; {
@@ -768,6 +889,12 @@ func (r *runner) pingLoop(ctx context.Context) {
 					}
 				} else {
 					r.sendOne(h(), r.dst.Load())
+					if w := r.ports.Load(); w != nil && silent > 3*helloAfter {
+						if n := w.helloTo(); n != 0 { // the port in use may be shut
+							a := netip.AddrPortFrom(r.p.remote.Addr(), n)
+							r.sendOne(h(), &a)
+						}
+					}
 				}
 			}
 			if e != nil {
@@ -784,11 +911,16 @@ func (r *runner) pingLoop(ctx context.Context) {
 			next, backedOff = now.Add(pingGap(silent)), silent > quietAfter
 		} else if hurry, _ := r.hurry(now); hurry { // see FastDown
 			r.sendOne(r.ping(false, now), r.dst.Load())
-		} else if due {
+		} else if due || !now.Before(nextLook) && r.fec.look(now) {
 			r.sendOne(r.ping(false, now), r.dst.Load())
+			nextLook = now.Add(between(fecLookLo, fecLookHi))
 		}
 		if r.tendWays(now) {
 			tries, nextFull = 0, now // does it take full-size packets?
+			next = now
+		}
+		if r.tendPorts(now) {
+			tries, nextFull = 0, now
 			next = now
 		}
 		r.sendOne(r.probeMove(now))

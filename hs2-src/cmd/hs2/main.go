@@ -1212,6 +1212,9 @@ func newLB(fc fileConfig, logf func(string, ...any)) *engine.LB {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	if ps := rememberedPaths(fc, logf); ps != nil { // HS2_L90_PEERLIST: here already, so a hand-off's judge state fits them
+		paths = ps
+	}
 	lb, err := engine.NewLB(paths, logf)
 	must(err)
 	if fc.Reverse { // the fast auto's IP verdicts name the sides (lb_auto2.go)

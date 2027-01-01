@@ -173,6 +173,8 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 	m.dcWrBump() // b296
 	l5t := m.l525On0()
 	m.l597BeforeWrite() // l597: this Write may block until the dead link ends
+	m.l88UpKeep(len(p)) // HS2_L88_UPFIRST (mconn_l88_quietlink.go)
+	m.l88UpRing(len(p)) // HS2_L88_UPRING (mconn_l88_upring.go)
 	n, err := m.raw1.rw.Write(p)
 	m.dcWrBump()
 	if l5t != 0 && n > 0 {

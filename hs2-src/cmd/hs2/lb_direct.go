@@ -223,8 +223,11 @@ func newDirectKeeper(fc fileConfig, key []byte, logf func(string, ...any)) *engi
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	}}
 	k := &engine.DirectKeeper{
-		Log:     logf,
-		Targets: func() []engine.DirectTarget { return directTargets(lbCur(fc), r) },
+		Log: logf,
+		Targets: func() []engine.DirectTarget {
+			now := lbCur(fc)
+			return curTou.Load().fallTargets(now, r, directTargets(now, r)) // lb_dirfall.go
+		},
 		Dial: func(ctx context.Context, t engine.DirectTarget) (*tlscarrier.Carrier, error) {
 			return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: t.Addr, SNI: t.Host, BindIP: t.Local, Key: key})
 		},
@@ -239,7 +242,8 @@ func newDirectKeeper(fc fileConfig, key []byte, logf func(string, ...any)) *engi
 type directExit struct {
 	mu   sync.Mutex
 	hub  *engine.DirectHub
-	used bool // run loop only
+	told string // "domain:port" of the listener (lb_dirfall.go)
+	used bool   // run loop only
 
 	saved   string // run loop only: what the file holds
 	savedAt time.Time
@@ -348,11 +352,11 @@ func (x *directExit) run(ctx context.Context, fc fileConfig, lb *engine.LB, key 
 			stop()
 			stop = func() {}
 			x.mu.Lock()
-			x.hub = nil
+			x.hub, x.told = nil, ""
 			x.mu.Unlock()
 			cur = lbDirectListen{}
 			if want.Port != 0 {
-				hub, cancel, err := startDirect(ctx, fc, want, key, logf)
+				hub, told, cancel, err := startDirect(ctx, fc, want, key, logf)
 				if err != nil {
 					if err.Error() != lastErr {
 						lastErr = err.Error()
@@ -363,7 +367,7 @@ func (x *directExit) run(ctx context.Context, fc fileConfig, lb *engine.LB, key 
 					lastErr = ""
 					cur, stop = want, cancel
 					x.mu.Lock()
-					x.hub = hub
+					x.hub, x.told = hub, told
 					x.mu.Unlock()
 					logf("lb direct: listening on port %d for the paths Iran dials", want.Port)
 				}
@@ -378,10 +382,10 @@ func (x *directExit) run(ctx context.Context, fc fileConfig, lb *engine.LB, key 
 	}
 }
 
-func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byte, logf func(string, ...any)) (*engine.DirectHub, func(), error) {
+func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byte, logf func(string, ...any)) (*engine.DirectHub, string, func(), error) {
 	cert, err := newCertReloader(d.CertFile, d.KeyFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("certificate: %w", err)
+		return nil, "", nil, fmt.Errorf("certificate: %w", err)
 	}
 	seed := fc.CoverSeed
 	if seed == "" { // an exit has no cover seed of its own: a stable one per tunnel
@@ -390,11 +394,11 @@ func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byt
 	}
 	backend, err := startBuiltinBackendLabel(seed, "direct")
 	if err != nil {
-		return nil, nil, fmt.Errorf("cover site: %w", err)
+		return nil, "", nil, fmt.Errorf("cover site: %w", err)
 	}
 	ln, err := engine.ListenLink(":" + strconv.Itoa(d.Port))
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	engine.NoteDirectPort(d.Port)
 	c, cancel := context.WithCancel(ctx)
@@ -402,7 +406,7 @@ func startDirect(ctx context.Context, fc fileConfig, d lbDirectListen, key []byt
 	hub.Restore(loadDirs(time.Now()))
 	srv := &tlscarrier.Server{SharedKey: key, GetCertificate: cert.getCertificate, BackendAddr: backend, Logf: logf}
 	go hub.Serve(c, ln, srv)
-	return hub, func() { cancel(); ln.Close(); hub.Close() }, nil
+	return hub, fallTold(cert, d.Port), func() { cancel(); ln.Close(); hub.Close() }, nil
 }
 
 // dialPath wraps the reverse dial of a path with the direct one.
@@ -413,7 +417,7 @@ func (x *directExit) dialPath(ctx context.Context, lb *engine.LB, rev func(engin
 		if hub == nil {
 			return rev(p, scout)
 		}
-		if hub.Use(p.Local, p.Remote, lb.PathCut(p)) {
+		direct := func() (*tlscarrier.Carrier, error) {
 			wait := 4 * time.Second
 			if scout {
 				wait = 2 * time.Second
@@ -424,7 +428,13 @@ func (x *directExit) dialPath(ctx context.Context, lb *engine.LB, rev func(engin
 			}
 			return c, err
 		}
-		c, err := rev(p, scout)
+		if hub.Use(p.Local, p.Remote, lb.PathCut(p)) {
+			return direct()
+		}
+		c, err := x.fallRev(hub, p, func() (*tlscarrier.Carrier, error) { return rev(p, scout) })
+		if c == nil && err == nil {
+			return direct()
+		}
 		if err != nil {
 			hub.Failed(p.Local, p.Remote, false)
 		}
@@ -541,6 +551,10 @@ func dirStatusNow(fc fileConfig) map[string]string {
 		for k, v := range x.get().Infos() {
 			i, e := pathCut(k)
 			out[e+">"+i] = v
+		}
+		for k, v := range curTou.Load().fallTexts() {
+			i, e := pathCut(k)
+			out[e+">"+i] = joinText(v, out[e+">"+i])
 		}
 		return out
 	}

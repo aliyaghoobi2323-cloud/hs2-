@@ -81,7 +81,7 @@ func (m *LinkManager) l500PingSilLocked(alive map[string]bool) (map[string]strin
 	per := map[string][3]int{} // path -> {silent, answering, unknown} links
 	for _, ml := range m.links {
 		p := mlPath(ml)
-		if p == "" || !ml.link.Alive() {
+		if p == "" || !ml.link.Alive() || m.fellOld(p, ml) {
 			continue
 		}
 		c := per[p]

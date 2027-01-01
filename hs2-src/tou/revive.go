@@ -2,6 +2,7 @@ package tou
 
 import (
 	"encoding/binary"
+	"math/bits"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,27 @@ var reviveOn = os.Getenv("HS2_TOU_REVIVE") != "0"
 // (stage 71: most of the downloads still broken in the lab after stage 69).
 var reviveFresh = os.Getenv("HS2_TOU_REVIVE_FRESH") != "0"
 
+// HS2_L93_REVIVE_ECHO (default on, 0 off; each side alone, no wire change): an
+// answer that echoes a clock from before the silence echoes the clock of one
+// round trip ago instead, as if it answered what was just sent again.
+//
+// An old echo still comes after HS2_TOU_REVIVE_FRESH (stage 93):
+//   - newer acks left the queue while the answer came in, or took a faster
+//     way: to the peer the copy's ack is an old one again, and it keeps the
+//     clock of before the cut (srtt 82 ms to 2442, timer 21 s, 370 segments
+//     lost and none sent again for 6 to 15 s);
+//   - both ways were cut: the peer had the first segments, only its acks were
+//     lost. A copy of what it has does not move its clock either.
+//
+// What the peer echoes is not ours to change, but every answer passes here.
+// With a round trip that is true the kernel undoes nothing for the clock's
+// sake, ends its backoff, and where it does wait its timer is 0.3 s, not 9 to
+// 21 s. No echo at all is not enough: then the backoff stays.
+var reviveEcho = os.Getenv("HS2_L93_REVIVE_ECHO") != "0"
+
 const (
+	reviveEchoFor = 30 * time.Second // after the answer, or until the peer echoes a later clock
+
 	reviveAfter = 600 * time.Millisecond // no answer for this long, over the round trip
 	revivePings = 3                      // ... and this many pings in vain
 	reviveKeep  = 30 * time.Second       // older: its TCP gave up
@@ -50,10 +71,21 @@ type revHead struct {
 	seq uint32
 	at  time.Time
 	b   []byte
+	c   revClock
+}
+
+// revClock: a connection's own clock (TSval, in ms) was ts at the time at, in
+// the silence. ts 0: it has none.
+type revClock struct {
+	ts uint32
+	at time.Time
 }
 
 type revive struct {
 	on    atomic.Bool
+	watch atomic.Bool         // echo has work
+	was   map[uint32]revClock // after the answer: by the two ports
+	till  time.Time           // was ends
 	mu    sync.Mutex
 	since time.Time
 	heads map[uint32]revHead // by the two ports
@@ -118,7 +150,73 @@ func (v *revive) note(b []byte, now time.Time) {
 	case !had && len(v.heads) >= reviveMax:
 		return
 	}
-	v.heads[k] = revHead{seq: seq, at: now, b: append(o.b[:0], b...)}
+	c := o.c
+	if !had || t[13]&syn != 0 {
+		c = revClock{at: now}
+		if o := tcpOpt(t, 8); len(o) == 10 {
+			c.ts = binary.BigEndian.Uint32(o[2:])
+		}
+		delete(v.was, k) // this silence counts now
+	}
+	v.heads[k] = revHead{seq: seq, at: now, b: append(o.b[:0], b...), c: c}
+	v.watch.Store(reviveEcho)
+}
+
+// echo (receive goroutine, v.watch): in goes to the TUN; an echo from before
+// the silence becomes the clock of one round trip ago.
+func (v *revive) echo(in [][]byte, now time.Time, rtt time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.on.Load() && (len(v.was) == 0 || now.After(v.till)) {
+		v.was = nil
+		v.watch.Store(false)
+		return
+	}
+	for _, b := range in {
+		if len(b) < 40 || b[0]>>4 != 4 {
+			continue
+		}
+		ihl := int(b[0]&15) * 4
+		if len(b) < ihl+20 {
+			continue
+		}
+		t := b[ihl:]
+		k := bits.RotateLeft32(binary.BigEndian.Uint32(t), 16)
+		c, after := v.was[k]
+		if !after {
+			c = v.heads[k].c
+		}
+		if c.ts == 0 {
+			continue
+		}
+		if t[13]&6 != 0 { // SYN, RST: another connection, or none
+			delete(v.was, k)
+			continue
+		}
+		o := tcpOpt(t, 8)
+		if len(o) != 10 {
+			continue
+		}
+		e := binary.BigEndian.Uint32(o[6:])
+		if e == 0 {
+			continue
+		}
+		if int32(e-c.ts) >= 0 {
+			delete(v.was, k) // the peer's clock for us is a new one
+			continue
+		}
+		// 2 ms: the packet waited that long at most before it was noted, and
+		// no round trip may look shorter than it is
+		n := c.ts + uint32(max(0, (now.Sub(c.at)-rtt).Milliseconds()-2))
+		binary.BigEndian.PutUint32(o[6:], n)
+		if (cap(t)-cap(o))&1 != 0 { // at an odd place its bytes count swapped
+			e, n = bits.ReverseBytes32(e), bits.ReverseBytes32(n)
+		}
+		sum := uint32(^binary.BigEndian.Uint16(t[16:])) + uint32(^uint16(e>>16)) + uint32(^uint16(e)) + n>>16 + n&0xffff // RFC 1624
+		sum = sum&0xffff + sum>>16
+		sum = sum&0xffff + sum>>16
+		binary.BigEndian.PutUint16(t[16:], ^uint16(sum))
+	}
 }
 
 // fresher: t is a newer segment of the connection k; the copy kept of it, if
@@ -203,7 +301,16 @@ func (v *revive) answered(now time.Time) (out []*pkt) {
 		return nil
 	}
 	v.on.Store(false)
-	for _, h := range v.heads {
+	if reviveEcho {
+		if v.was == nil || now.After(v.till) {
+			v.was = make(map[uint32]revClock, len(v.heads))
+		}
+		v.till = now.Add(reviveEchoFor)
+	}
+	for k, h := range v.heads {
+		if reviveEcho && h.c.ts != 0 && len(v.was) < 2*reviveMax {
+			v.was[k] = h.c
+		}
 		if now.Sub(h.at) > reviveKeep {
 			continue
 		}

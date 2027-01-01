@@ -418,6 +418,18 @@ func (w *ways) lostElse() (n uint64) {
 	return
 }
 
+// outElse is how many pings on ways not in use are neither answered nor lost yet.
+func (w *ways) outElse() (n uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, x := range w.l {
+		if i != w.cur && !x.gone {
+			n += uint64(len(x.pend))
+		}
+	}
+	return
+}
+
 // WayStatus is a way in the status file.
 type WayStatus struct {
 	From string  `json:"from"`

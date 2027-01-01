@@ -84,6 +84,11 @@ func aadFor(from, to uint64) []byte {
 // bytes of padding follow it. b must have room for the tag. The nonce is
 // already in place. Returns the datagram.
 func seal(a cipher.AEAD, b []byte, typ byte, bodyLen, pad int, ctr uint64, ms uint32, aad []byte) []byte {
+	return sealTail(a, b, typ, bodyLen, nil, pad, ctr, ms, aad)
+}
+
+// sealTail is seal with tail at the start of the padding (fec.go), if it fits.
+func sealTail(a cipher.AEAD, b []byte, typ byte, bodyLen int, tail []byte, pad int, ctr uint64, ms uint32, aad []byte) []byte {
 	h := b[nonceLen:]
 	h[0] = typ
 	binary.BigEndian.PutUint16(h[1:], uint16(bodyLen))
@@ -91,6 +96,9 @@ func seal(a cipher.AEAD, b []byte, typ byte, bodyLen, pad int, ctr uint64, ms ui
 	binary.BigEndian.PutUint32(h[11:], ms)
 	end := hdrLen + bodyLen + pad
 	clear(h[hdrLen+bodyLen : end])
+	if len(tail) <= pad {
+		copy(h[hdrLen+bodyLen:], tail)
+	}
 	out := a.Seal(h[:0], b[:nonceLen], h[:end], aad)
 	return b[:nonceLen+len(out)]
 }
@@ -100,6 +108,7 @@ type frame struct {
 	ctr  uint64
 	ms   uint32
 	body []byte
+	tail []byte // padding
 }
 
 var errFrame = errors.New("tou: bad frame")
@@ -118,7 +127,7 @@ func open(a cipher.AEAD, b, aad []byte) (f frame, err error) {
 	if hdrLen+n > len(p) {
 		return f, errFrame
 	}
-	return frame{p[0], binary.BigEndian.Uint64(p[3:]), binary.BigEndian.Uint32(p[11:]), p[hdrLen : hdrLen+n]}, nil
+	return frame{p[0], binary.BigEndian.Uint64(p[3:]), binary.BigEndian.Uint32(p[11:]), p[hdrLen : hdrLen+n], p[hdrLen+n:]}, nil
 }
 
 // padFor hides the telling sizes of small packets (bare acks, short writes);

@@ -432,7 +432,13 @@ func (h *DirectHub) Current(local, remote string) (direct, known bool) {
 	if p == nil {
 		return false, false
 	}
-	return p.want == DirDirect || p.want == DirAuto && p.direct, true
+	if p.want != DirAuto {
+		if d, on := h.fallLocked(local, remote); on {
+			return d, true
+		}
+		return p.want == DirDirect, true
+	}
+	return p.direct, true
 }
 
 // Info describes an auto path for the status ("" = not auto, or nothing known).

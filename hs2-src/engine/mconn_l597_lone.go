@@ -75,7 +75,7 @@ func l597LogPart() string {
 	return fmt.Sprintf(" · l597 linkdead %v armed %d held %d (now %d, full %d) joinask %d ranged %d raw %d saved %d lost %d spread %d hurried %d queue-full %d · lonedark %v looks %d acked %d raw %d tick %d rec %d noalt %d",
 		l597Dead.Load(), s.armed.Load(), s.held.Load(), l597Holds.Load(), s.holdFull.Load(), s.joinAsk.Load(), s.ranged.Load(),
 		s.rawDead.Load(), s.rawSaved.Load(), s.rawLost.Load(), s.spread.Load(), s.hurried.Load(), s.full.Load(),
-		l597Lone.Load(), s.looks.Load(), s.acked.Load(), s.raw.Load(), s.tick.Load(), s.rec.Load(), s.noAlt.Load())
+		l597Lone.Load(), s.looks.Load(), s.acked.Load(), s.raw.Load(), s.tick.Load(), s.rec.Load(), s.noAlt.Load()) + l88LogPart()
 }
 
 // l597State در mConn جاسازی است (زیر m.mu، جز l597At).
@@ -132,6 +132,7 @@ func (m *mConn) l597ArmLocked(dead *msub) {
 	m.rkMu.Lock()
 	defer m.rkMu.Unlock()
 	if m.rscCap && m.rk.on && m.rkEnd == m.sendOff && uint64(m.rk.n) >= m.sendOff-from {
+		m.rk.l88Arm = l88Ring.Load() && l543On.Load() // it covers now; it has to until the answer
 		return
 	}
 	m.rrReleaseLocked()
@@ -142,6 +143,7 @@ func (m *mConn) l597ArmLocked(dead *msub) {
 		rescueSweepOnce.Do(func() { go rescueSweeper() })
 	}
 	m.rk.on, m.rk.rec = true, true
+	m.rk.l88ArmWhole(int(m.sendOff - from)) // HS2_L88_UPRING (mconn_l88_reply.go)
 	for i := len(parts) - 1; i >= 0; i-- {
 		m.rk.add(parts[i])
 	}
@@ -405,7 +407,7 @@ func (m *mConn) l597RawIran() {
 		return
 	}
 	m.l597Sleep(d, hurry)
-	for end, try := time.Now().Add(l597Hold/2), 0; try < l597Tries && time.Now().Before(end); {
+	for end, try, quiet := time.Now().Add(l597Hold/2), 0, 0; try < l597Tries && time.Now().Before(end); {
 		m.mu.Lock()
 		if m.ended || m.closing || m.rscCut.Load() || !m.rawW.Load() || m.handshaking {
 			m.mu.Unlock()
@@ -423,9 +425,20 @@ func (m *mConn) l597RawIran() {
 		m.l597Join = time.Since(m.rawBorn) > l587Age
 		m.mu.Unlock()
 		try++
-		m.rescueStart()
+		gave := m.rescueStart()
 		if m.rscCut.Load() {
+			if quiet > 0 {
+				l88Stat.saved.Add(1)
+			}
 			return
+		}
+		if gave && l88Quiet.Load() { // HS2_L88_QUIETLINK (mconn_l88_quietlink.go): nothing was opened, no try used
+			try--
+			if quiet++; quiet == 1 {
+				l88Stat.waited.Add(1)
+			}
+			time.Sleep(l590Fresh) // the window of l590Heard: no read goes unseen
+			continue
 		}
 		time.Sleep(l597Again)
 	}

@@ -415,9 +415,10 @@ func (w *rawWay) receive(e *rawEnd, ctl func(rawSeg, time.Time) (done bool)) {
 			} else if reply != nil {
 				replies = append(replies, reply)
 			}
+			in = r.takeFixed(in)
 		}
 		if len(in) > 0 {
-			k, err := r.dev.WriteBatch(in)
+			k, err := r.deliver(in)
 			if r.c.RxPkts.Add(uint64(k)); err != nil {
 				r.c.TunErr.Add(uint64(len(in) - k))
 			}

@@ -65,11 +65,12 @@ import (
 // sees who opened an inner connection.
 
 type lbUDPListen struct {
-	Port int    `json:"port"`
-	IP   string `json:"ip,omitempty"`  // IPv4 for the carriers; default: the path's own address
-	IP6  string `json:"ip6,omitempty"` // the same for IPv6 paths
-	MTU  int    `json:"mtu,omitempty"` // largest outer packet, default 1500
-	GRE  bool   `json:"gre,omitempty"` // carriers over GRE too, on the same addresses
+	Port  int    `json:"port"`
+	Ports []int  `json:"ports,omitempty"` // more ports beside it (lb_ports.go)
+	IP    string `json:"ip,omitempty"`    // IPv4 for the carriers; default: the path's own address
+	IP6   string `json:"ip6,omitempty"`   // the same for IPv6 paths
+	MTU   int    `json:"mtu,omitempty"`   // largest outer packet, default 1500
+	GRE   bool   `json:"gre,omitempty"`   // carriers over GRE too, on the same addresses
 	// Fixed: IP, IP6 are for all paths (lb_swap.go); without it they only serve an older Iran side
 	Fixed bool `json:"fixed,omitempty"`
 }
@@ -136,6 +137,9 @@ func validateLBVia(fc fileConfig) error {
 		}
 		if u.Port < 1 || u.Port > 65535 {
 			return fmt.Errorf(`"lb.udp_listen": port %d is not 1..65535`, u.Port)
+		}
+		if err := u.checkPorts(); err != nil {
+			return err
 		}
 		if u.MTU != 0 && (u.MTU < touMTUMin || u.MTU > touMTUMax) {
 			return errors.New(`"lb.udp_listen": mtu must be 1000 to 1500`)
@@ -204,6 +208,8 @@ type touState struct {
 	GRE6  bool              `json:"gre6,omitempty"`  // Kharej: on an IPv6 path too
 	Split bool              `json:"split,omitempty"` // the other side knows lb_split.go
 	UpTo  []string          `json:"up_to,omitempty"` // Kharej's addresses for it
+	Fall  string            `json:"fall,omitempty"`  // the other side's TouBlock.Fall
+	Ports []int             `json:"ports,omitempty"` // Kharej's UDP ports, when both sides know several
 }
 
 // auto3: Iran can have a GRE carrier beside the UDP one on its address ip.
@@ -363,6 +369,12 @@ type touMgr struct {
 	canSplit [2]atomic.Bool // the running GRE process knows up_via: IPv4, IPv6
 	peerVia  map[string]string
 	relays   [2]upRelay
+
+	falls map[string]*fallPath // Kharej, by pathKey (lb_dirfall.go)
+	// lb_ports.go
+	peerPorts bool                        // Kharej: Iran can use several
+	canPorts  atomic.Bool                 // the running UDP process knows alt_ports
+	portUse   map[string][]tou.PortStatus // Kharej: what Iran found
 }
 
 type touRun struct {
@@ -377,10 +389,12 @@ type touRun struct {
 	probing  bool
 	probeAt  time.Time
 	probeErr string
-	path     string    // the balancer's name of the path
-	warming  int       // TCP dials for warm links in flight
-	warmRest time.Time // none before this
-	proving  bool      // a probe inside the carrier runs (Switch.ProofDue)
+	path     string            // the balancer's name of the path
+	warming  int               // TCP dials for warm links in flight
+	warmRest time.Time         // none before this
+	warm     map[any]time.Time // lb_warm100.go: those dialed, and when
+	warmBad  int
+	proving  bool // a probe inside the carrier runs (Switch.ProofDue)
 }
 
 // warmDial: this dial of a path on UDP is for one of its few links kept on
@@ -438,6 +452,7 @@ func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv
 	if m.edge {
 		engine.LBUDPWant = m.edgeWant
 		engine.LBCarrierLeft = m.edgeLeft
+		engine.LBCarrierSaid = m.edgeSaid
 		if touDeadLink {
 			engine.LBUDPDead = m.edgeDead
 			engine.LBCarrierDead = m.edgeDeadIn
@@ -515,7 +530,7 @@ func (m *touMgr) save(cfg fileConfig) {
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	sort.Slice(m.st.Pairs, func(i, j int) bool { return pairKey(m.st.Pairs[i]) < pairKey(m.st.Pairs[j]) })
-	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs), Split: m.st.Split, UpTo: m.st.UpTo}
+	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs), Split: m.st.Split, UpTo: m.st.UpTo, Fall: m.st.Fall, Ports: slices.Clone(m.st.Ports)}
 	if st.Auto != nil {
 		a := *st.Auto
 		st.Auto = &a
@@ -559,6 +574,8 @@ func (m *touMgr) saveFiles(st touState, cfg fileConfig) error {
 		for i := range c.Paths {
 			if p := &c.Paths[i]; way != nil && p.Proto == "gre" {
 				way(p)
+			} else if p.Proto == "" && m.canPorts.Load() {
+				altPorts(p, st.Ports, m.edge)
 			}
 		}
 		if len(c.Paths) == 0 {
@@ -702,6 +719,8 @@ func (m *touMgr) readAll(now time.Time) {
 	for _, p := range ps {
 		if s := st[pairKey(p)]; s != nil && p.Proto == "gre" {
 			m.canSplit[b2i(isV6(p.I))].Store(s.CanSplit)
+		} else if s != nil {
+			m.canPorts.Store(s.CanPorts)
 		}
 	}
 	m.mu.Unlock()
@@ -759,16 +778,25 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}, Auto3: viaAuto3}
 	b.GRE6 = b.Auto3 && viaGRE6
 	b.Split = splitOn
+	if fallOn {
+		b.Fall = "1"
+	}
 	if auto {
 		b.Up, b.UpID = engine.DirUpCounts()
 	}
 	if cfg.LB != nil {
 		b.Auto = cfg.LB.UDPAuto
 	}
-	b.MaxPairs = pairsSay()
+	b.MaxPairs, b.Ports = pairsSay(), tou.PortsOn
 	m.spareLoss(b)
 	for _, p := range m.st.Pairs {
 		if s := m.stat[pairKey(p)]; s != nil {
+			if len(s.UDPPorts) > 0 {
+				if b.PortUse == nil {
+					b.PortUse = map[string][]tou.PortStatus{}
+				}
+				b.PortUse[pairKey(p)] = s.UDPPorts
+			}
 			b.Loss[pairKey(p)] = s.TxLossPct
 			if s.UpVia != "" {
 				if b.UpVia == nil {
@@ -795,7 +823,8 @@ func (m *touMgr) edgeGot(b *engine.TouBlock) {
 	m.dirs = nil
 	if b != nil {
 		m.dirs = b.Dirs
-		m.st.Split, m.st.UpTo = b.Split, b.UpTo
+		m.st.Split, m.st.UpTo, m.st.Fall = b.Split, b.UpTo, b.Fall
+		m.st.Ports = goodPorts(b.UDPPorts)
 	}
 	var next []engine.TouPair
 	if b == nil {
@@ -894,7 +923,7 @@ func (m *touMgr) edgeTick(cfg fileConfig, now time.Time) {
 	w := edgeWishes(cfg)
 	probes := false
 	for _, v := range w {
-		probes = probes || v == "auto"
+		probes = probes || v == "auto" || fallOn
 	}
 	tlscarrier.AcceptProbes.Store(probes)
 	m.listenInner(cfg)
@@ -1008,6 +1037,16 @@ func (m *touMgr) edgeWant(path string) (udp, known bool) {
 	return ok, len(ps) > 0
 }
 
+// edgeSaid: Kharej puts the path's new links in a carrier, whether this side
+// sees it work or not.
+func (m *touMgr) edgeSaid(path string) bool {
+	i, k, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok, _ := m.ofPathLocked(i, k)
+	return ok
+}
+
 // edgeLeft: the path's new links go over its other carrier than this one, and
 // that one works.
 func (m *touMgr) edgeLeft(path string, gre bool) bool {
@@ -1065,29 +1104,36 @@ func (m *touMgr) exitBlock() *engine.TouBlock {
 	defer m.mu.Unlock()
 	l := lbOn(cfg) && cfg.LB.UDPListen != nil
 	dirs := curDirect.Load().get().Infos()
+	for k, v := range m.fallTextsLocked() {
+		if dirs == nil {
+			dirs = map[string]string{}
+		}
+		dirs[k] = joinText(v, dirs[k])
+	}
 	if !l && len(m.st.Pairs) == 0 && len(dirs) == 0 {
 		return nil
 	}
 	ps := slices.Clone(m.st.Pairs)                                                               // save sorts ours in place
 	ps = slices.DeleteFunc(ps, func(p engine.TouPair) bool { return p.Alt && !m.st.auto3(p.I) }) // it knows one carrier on that path
-	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps, Split: splitOn, UpTo: m.st.UpTo}
+	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps, Split: splitOn, UpTo: m.st.UpTo, Fall: fallSay(), UDPPorts: slices.Clone(m.st.Ports)}
 }
 
 func (m *touMgr) exitGot(b *engine.TouBlock) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.peerKnown = true
-	m.st.PeerPairs = 0
+	m.st.PeerPairs, m.peerPorts, m.portUse = 0, false, nil
 	m.st.Want, m.st.Auto, m.st.Auto3, m.st.GRE6, m.peerLoss, m.peerSent = nil, nil, false, false, nil, nil
 	if b == nil {
 		return
 	}
-	m.st.Auto3, m.st.GRE6, m.st.Split, m.peerVia = b.Auto3, b.GRE6, b.Split, b.UpVia
+	m.st.Auto3, m.st.GRE6, m.st.Split, m.peerVia, m.st.Fall = b.Auto3, b.GRE6, b.Split, b.UpVia, b.Fall
 	curDirect.Load().get().PeerUp(b.Up, b.UpID)
 	m.peerUpLocked(b.Up, b.UpID)
 	m.peerSent = b.Sent
 	m.peerLoss = b.Loss
 	m.st.PeerPairs = b.MaxPairs
+	m.peerPorts, m.portUse = b.Ports, b.PortUse
 	if b.Auto != nil {
 		if _, err := b.Auto.Norm(); err == nil {
 			m.st.Auto = b.Auto
@@ -1192,6 +1238,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			want[pairKey(g)] = g
 		}
 	}
+	m.keepPorts(want, also, u)
 	// links: how many run over UDP, and what plain TCP loses
 	type in struct {
 		path string
@@ -1233,6 +1280,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		}
 	}
 	m.count = next
+	m.warmLook(now, next)
 	m.beside81(want, u, func(p engine.TouPair) bool { // lb_menuopen.go
 		s := m.stat[pairKey(p)]
 		return links[in{name[pathKey(p)], p.Proto == "gre"}]+old(p) > 0 && s != nil && s.State == "up"
@@ -1360,9 +1408,11 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		if heard[r.path] {
 			r.sw.TCPAlive()
 		}
+		r.sw.Carrier(now, s)
 		usable, loss := false, 0.0
 		if s != nil {
 			usable, loss = s.Usable, max(s.TxLossPct, m.peerLoss[key])
+			r.sw.Repair = s.Fec != nil && s.Fec.On
 		} else if r.sw.On && now.Sub(m.started) < 5*time.Second {
 			usable = true // just started (or handed over): the last word holds until the first status
 		}
@@ -1489,6 +1539,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	m.lb.MarkCarriers(func(path string) bool { return down[path] }, func(path string, gre bool) bool { return lost[in{path, gre}] })
 	m.save(cfg)
 	m.relaysExit(ctx, cfg, paths)
+	m.fallTick(ctx, cfg, paths, now)
 	if spares > 0 {
 		if n := m.lb.SpareLinks(spares); n > 0 {
 			m.logf("lb via: %d link(s) dialed beside the links of a dead carrier", n)
@@ -1721,6 +1772,7 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 				Key: m.key, Connect: 4 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
 			done(err)
 			if err == nil {
+				m.warmDialed(x, c, time.Now())
 				return c, nil
 			}
 			m.logf("lb via: path %s: no warm TCP link (%v), none for %v", pairKey(x), err, touWarmRest)
@@ -1785,12 +1837,17 @@ type touPairStatus struct {
 	Down   float64 `json:"down_loss_pct"`
 	DownTo string  `json:"down_to,omitempty"`
 	Up     float64 `json:"up_loss_pct"`
-	UpVia  string  `json:"up_via,omitempty"`
-	Users  int     `json:"users,omitempty"` // Kharej: user streams on those links
-	Gone   bool    `json:"gone,omitempty"`  // a reload removed the path: the carrier goes with its last link
-	Spare  string  `json:"spare,omitempty"` // new | old: the carrier on the address to come, or on the former one (lb_swap.go)
-	Listen string  `json:"listen_error,omitempty"`
-	Probe  string  `json:"probe_error,omitempty"`
+	// what the route itself loses; Loss, Down and Up are after repair (tou/fec.go)
+	DownRaw float64          `json:"down_raw_loss_pct,omitempty"`
+	UpRaw   float64          `json:"up_raw_loss_pct,omitempty"`
+	Repair  string           `json:"repair,omitempty"` // of what this side sends: parity now in use
+	UpVia   string           `json:"up_via,omitempty"`
+	Ports   []tou.PortStatus `json:"udp_ports,omitempty"` // Kharej's ports as Iran's carrier found them (tou/ports.go)
+	Users   int              `json:"users,omitempty"`     // Kharej: user streams on those links
+	Gone    bool             `json:"gone,omitempty"`      // a reload removed the path: the carrier goes with its last link
+	Spare   string           `json:"spare,omitempty"`     // new | old: the carrier on the address to come, or on the former one (lb_swap.go)
+	Listen  string           `json:"listen_error,omitempty"`
+	Probe   string           `json:"probe_error,omitempty"`
 }
 
 // outerOf: Kharej's outer address to show; GRE has no port.
@@ -1849,6 +1906,18 @@ func touStatusNow() ([]touPairStatus, string) {
 			}
 			if x.UpVia = m.peerVia[key]; m.edge {
 				x.Down, x.Up, x.UpVia = s.RxLossPct, s.TxLossPct, s.UpVia
+				x.DownRaw, x.UpRaw = s.RxRawPct, s.TxRawPct
+			} else {
+				x.DownRaw, x.UpRaw = s.TxRawPct, s.RxRawPct
+			}
+			if f := s.Fec; f != nil && f.On {
+				x.Repair = fmt.Sprintf("%d+%d", f.Data, f.Parity)
+			}
+			if x.Ports = s.UDPPorts; !m.edge {
+				x.Ports = m.portUse[key]
+			}
+			if p.Proto != "" || len(x.Ports) > 0 && !strings.HasSuffix(p.UDP, fmt.Sprintf(":%d", x.Ports[0].Port)) {
+				x.Ports = nil // said of the carrier before this one
 			}
 			if s.State == "up" && !s.MTUOK {
 				x.State = "mtu"
@@ -1928,7 +1997,7 @@ func whyText(s string) string {
 	if deepLang != "fa" {
 		return s
 	}
-	return strings.NewReplacer("the Iran side does not tell its loss: by cuts only", "سوی ایران افت خود را نمی‌گوید: فقط با بریده‌شدن",
+	return strings.NewReplacer(append(fallWords, "the Iran side does not tell its loss: by cuts only", "سوی ایران افت خود را نمی‌گوید: فقط با بریده‌شدن",
 		"cannot be dialed", "شماره‌گیری نمی‌شود", "too little traffic to tell", "ترافیک برای داوری کم است", "a try runs", "آزمودن در جریان است",
 		"not measured (tried only while the path is cut)", "سنجیده نشده (فقط وقتی مسیر بریده است آزموده می‌شود)", "measuring: waiting for the Iran side's first counts", "در حال سنجش: در انتظار نخستین شمارش سوی ایران",
 		"measuring: waiting for the Kharej server's first reading", "در حال سنجش: در انتظار نخستین عدد سرور خارج", "the Kharej server takes no connection from here yet", "سرور خارج هنوز هیچ اتصالی از اینجا نمی‌پذیرد",
@@ -1936,8 +2005,9 @@ func whyText(s string) string {
 		"next try after ", "آزمودن بعدی دست‌کم پس از ", " min at the earliest", " دقیقه", " min ago", " دقیقه پیش", "not clearly better", "برتری روشن ندارد",
 		"not known", "نامعلوم", "stays ", "می‌ماند ", "trying ", "آزمودن ", " with 2 links", " با ۲ لینک", "changes ", "تعویض ", "tries ", "آزمودن ",
 		"the path is cut", "مسیر بریده است", "failed dials", "شماره‌گیری ناکام", "kept over the restart", "از پردازهٔ پیشین", "a dial failed", "شماره‌گیری ناکام", "download", "دانلود", "upload", "آپلود", " loses ", " افت ",
+		"TCP loses in bursts", "افت رگباری TCP", "GRE loses more than TCP", "افت GRE بیش از TCP", "UDP loses more than TCP", "افت UDP بیش از TCP",
 		"auto:", "خودکار:", "reverse", "ریورس", "direct", "دایرکت", "UDP does not get through", "UDP عبور نمی‌کند", "GRE does not get through", "GRE عبور نمی‌کند", "hs2 does not answer inside", "hs2 پاسخ نمی‌دهد درون", "hs2 answers inside", "hs2 پاسخ می‌دهد درون", " again", " (دوباره)", "TCP does not get through", "TCP عبور نمی‌کند", "GRE loses", "افت GRE", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
-		"TCP healthy for", "TCP سالم به مدت", "loss", "افت").Replace(s)
+		"TCP healthy for", "TCP سالم به مدت", "loss", "افت")...).Replace(s)
 }
 
 // touLines describes the carriers, one line each.
@@ -1963,6 +2033,12 @@ func touLines(s lbStatus) []string {
 			if p.UpVia != "" {
 				l += fmt.Sprintf(tr(" · down %s · up via %s", " · پایین %s · بالا از %s"), p.DownTo, upWord(p.UpVia))
 			}
+		}
+		if (p.State == "up" || p.State == "mtu") && (p.Repair != "" || p.DownRaw > p.Down+0.5 || p.UpRaw > p.Up+0.5) {
+			l += fmt.Sprintf(tr(" · after loss repair; the route itself loses down %.1f%%, up %.1f%%", " · پس از جبران افت؛ افت خود مسیر: پایین %.1f%%، بالا %.1f%%"), p.DownRaw, p.UpRaw)
+		}
+		if len(p.Ports) > 1 {
+			l += " · " + tou.PortsText(p.Ports)
 		}
 		if p.TCP != "" {
 			l += fmt.Sprintf(tr(" · TCP loss %s%%", " · افت TCP %s%%"), p.TCP)
@@ -2171,10 +2247,10 @@ func viaChange(cur []byte, fc fileConfig, ip string, pos []string, f touFlagSet)
 	})
 }
 
-func udpListenChange(cur []byte, fc fileConfig, ip string, port int, pos []string, f touFlagSet) ([]byte, error) {
+func udpListenChange(cur []byte, fc fileConfig, ip string, ports []int, pos []string, f touFlagSet) ([]byte, error) {
 	off := len(pos) == 1 && pos[0] == "off"
 	if len(pos) > 0 && !off {
-		return nil, errors.New("usage: hs2 lb udp-listen -u U [--port N] [--ip IP|own] [--mtu N] [--gre] | off")
+		return nil, errors.New("usage: hs2 lb udp-listen -u U [--port N[,N...]] [--ip IP|own] [--mtu N] [--gre] | off")
 	}
 	if fc.Mode != "listen" {
 		return nil, errors.New(tr("the UDP port is opened on the Kharej server", "درگاه UDP روی سرور خارج باز می‌شود"))
@@ -2188,8 +2264,11 @@ func udpListenChange(cur []byte, fc fileConfig, ip string, port int, pos []strin
 		if lb.UDPListen != nil {
 			u = *lb.UDPListen
 		}
-		if port != 0 || u.Port == 0 {
-			u.Port = port
+		if len(ports) > 0 {
+			u.Port, u.Ports = ports[0], slices.Clone(ports[1:])
+			if len(u.Ports) == 0 {
+				u.Ports = nil
+			}
 		}
 		if u.Port == 0 {
 			u.Port = lbTunnelPort(fc)

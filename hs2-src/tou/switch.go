@@ -132,6 +132,13 @@ type Switch struct {
 	bytAt time.Time
 	win   time.Duration // the window of the last Tick
 
+	// Repair: the carrier makes up for lost packets now (fec.go). What it was
+	// measured to lose with that is what its links will see, and the load
+	// balancer leaves a path of plain TCP at 3 %: waiting for LossPct would keep
+	// such a path out of use with a carrier at hand that loses nothing.
+	Repair bool
+	burst  pathBursts // switch_burst.go
+
 	// Of a path with two carriers (Tick3, switch3.go).
 	GRE    bool // this one is GRE
 	deaths int  // while in use, forgotten after deathsFor
@@ -152,6 +159,19 @@ type Switch struct {
 // viaFlap: HS2_VIA_FLAP=0: a carrier that opens for seconds again and again
 // waits no longer than after one death, and a restart forgets its deaths.
 var viaFlap = os.Getenv("HS2_VIA_FLAP") != "0"
+
+// asks is the TCP loss at which this carrier may take over.
+func (s *Switch) asks(c AutoConf) float64 {
+	if viaRepair && s.Repair {
+		return min(c.LossPct, max(repairAsks, 1.5*c.BackLossPct))
+	}
+	return c.LossPct
+}
+
+// viaRepair: HS2_VIA_REPAIR=0: a carrier that repairs waits for LossPct too.
+var viaRepair = os.Getenv("HS2_VIA_REPAIR") != "0"
+
+const repairAsks = 3.0
 
 // backoff doubles a wait for the second short opening and each after it.
 func (s *Switch) backoff(d time.Duration) time.Duration {
@@ -211,7 +231,7 @@ func (s *Switch) UpFor(now time.Time) time.Duration {
 }
 
 // DropTCP forgets what plain TCP lost: its links run the other way now.
-func (s *Switch) DropTCP() { s.tcp, s.tw = [2]lossWin{}, [2]Win{} }
+func (s *Switch) DropTCP() { s.tcp, s.tw, s.burst.side = [2]lossWin{}, [2]Win{}, [2]burstSide{} }
 
 // Sides is each side's loss of TCP and of UDP in percent, -1 unknown.
 func (s *Switch) Sides(now time.Time, c AutoConf) (tcp, udp [2]float64) {
@@ -241,6 +261,7 @@ func (s *Switch) weighed(p [2]float64) float64 {
 // Kharej, 1 by Iran).
 func (s *Switch) TCP(now time.Time, dir int, segs, resent uint64) {
 	s.tcp[dir&1].add(now, float64(segs), float64(resent))
+	s.burst.tcp(now, dir&1, float64(segs), float64(resent))
 	if s.Score {
 		s.tw[dir&1].Add(now, s.win, float64(segs), float64(resent))
 	}
@@ -318,6 +339,10 @@ func (s *Switch) UDPLoss(now time.Time, c AutoConf) float64 {
 // udpLoss its worse direction's loss in percent. It reports a change.
 func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLoss float64) bool {
 	usable, loss, full := s.health(now, via, c, usable, udpLoss)
+	bursty, win := s.Bursty(now), time.Duration(c.WindowS)*time.Second
+	if bursty {
+		s.good = time.Time{}
+	}
 	set := func(on bool, f string, a ...any) bool { return s.set(now, on, fmt.Sprintf(f, a...)) }
 	if s.On && !usable {
 		if s.offByDial(now) {
@@ -330,7 +355,7 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 		return set(false, "UDP does not get through")
 	}
 	if (via == "udp" || via == protoGRE || via == "auto") && s.dialBack(usable) {
-		return set(true, "hs2 answers inside %s again", s.wordOf(via))
+		return s.set(now, true, s.backWhy(s.wordOf(via)))
 	}
 	up := time.Duration(-1)
 	if usable {
@@ -354,13 +379,19 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	}
 	u, word := s.UDPLoss(now, c), s.word()
 	if !s.On {
-		if full && loss >= c.LossPct && up >= s.backoff(time.Duration(c.WindowS)*time.Second) && u >= 0 && u <= loss*c.Better {
+		if full && loss >= s.asks(c) && up >= s.backoff(time.Duration(c.WindowS)*time.Second) && u >= 0 && u <= loss*c.Better {
 			return set(true, "TCP loses %.1f%%, %s %.1f%%", loss, word, u)
+		}
+		if bursty && up >= s.backoff(win) && u >= 0 && u < c.LossPct && s.burstTakes(now, s.Since, burstWait(now, s), win) {
+			return set(true, burstWhy+", %s %.1f%%", word, u)
 		}
 		return false
 	}
 	if !s.good.IsZero() && now.Sub(s.good) >= time.Duration(c.BackS)*time.Second {
 		return set(false, "TCP healthy for %ds (loss %.1f%%)", c.BackS, loss)
+	}
+	if s.burstLeaves(now, win) {
+		return set(false, "%s loses more than TCP (%.1f%%)", word, u)
 	}
 	if full && loss >= 0 && u >= c.LossPct && loss <= u*c.Better {
 		return set(false, "%s loses %.1f%%, TCP %.1f%%", word, u, loss)

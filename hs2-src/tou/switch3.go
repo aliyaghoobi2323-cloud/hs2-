@@ -108,7 +108,8 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 	if dead {
 		loss, full = 100, true
 	}
-	if dead || !u.tcpFresh(now, win) {
+	bursty := u.Bursty(now) || g.Bursty(now)
+	if dead || bursty || !u.tcpFresh(now, win) {
 		u.good = time.Time{}
 	}
 	ok := func(x *Switch) bool { return x == u && uOK || x == g && gOK }
@@ -153,7 +154,7 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		if u.On || g.On {
 			x.heal.byDial, x.heal.proved = false, false // the path has another carrier now
 		} else if x.dialBack(ok(x)) {
-			return x.set(now, true, "hs2 answers inside "+x.word()+" again")
+			return x.set(now, true, x.backWhy(x.word()))
 		}
 	}
 	tcp := "TCP does not get through"
@@ -171,14 +172,25 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 	case g.On && !u.On:
 		cur, other = g, u
 	case !u.On:
-		if !full || loss < c.LossPct || held && !dead {
+		if held && !dead {
 			return false
 		}
-		to, l := best(loss*c.Better, dead, u, g)
-		if to == nil {
-			return false
+		var xs, ys []*Switch
+		for _, x := range []*Switch{u, g} {
+			if full && loss >= x.asks(c) {
+				xs = append(xs, x)
+			}
+			if bursty && x.burstTakes(now, last, burstWait(now, u, g), win) {
+				ys = append(ys, x)
+			}
 		}
-		return to.set(now, true, fmt.Sprintf("%s, %s %.1f%%", tcp, to.word(), l))
+		if to, l := best(loss*c.Better, dead, xs...); to != nil {
+			return to.set(now, true, fmt.Sprintf("%s, %s %.1f%%", tcp, to.word(), l))
+		}
+		if to, l := best(c.LossPct, false, ys...); to != nil {
+			return to.set(now, true, fmt.Sprintf("%s, %s %.1f%%", burstWhy, to.word(), l))
+		}
+		return false
 	case g.On: // never both
 		g.set(now, false, "UDP is in use")
 	}
@@ -216,6 +228,9 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		return move(fmt.Sprintf("TCP healthy for %ds (loss %.1f%%)", c.BackS, loss), nil)
 	}
 	l := cur.carried(now, win, switchMinSegs)
+	if cur.burstLeaves(now, win) {
+		return move(fmt.Sprintf("%s loses more than TCP (%.1f%%)", cur.word(), l), nil)
+	}
 	if l < c.LossPct {
 		// An idle carrier loses nothing that only load would lose: going back to
 		// one left for this waits twice as long each time.

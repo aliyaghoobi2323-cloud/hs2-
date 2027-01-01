@@ -43,10 +43,13 @@ func (r *runner) takeRelay(c net.Conn) {
 		now := time.Now()
 		r.rxMu.Lock()
 		inner, reply := r.handle(f[relayHead:], r.p.remote, now)
+		in = in[:0]
 		if inner != nil {
 			r.c.RxTCP.Add(1)
-			in[0] = inner
-			if k, err := r.dev.WriteBatch(in); err != nil {
+			in = append(in, inner)
+		}
+		if in = r.takeFixed(in); len(in) > 0 {
+			if k, err := r.deliver(in); err != nil {
 				r.c.TunErr.Add(1)
 			} else {
 				r.c.RxPkts.Add(uint64(k))

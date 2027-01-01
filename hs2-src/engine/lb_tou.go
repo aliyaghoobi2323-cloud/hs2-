@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -51,9 +52,19 @@ type TouBlock struct {
 	// (cmd/hs2/lb_swap.go); 0: an older hs2, 32 and none
 	MaxPairs int       `json:"max_pairs,omitempty"`
 	Spare    []TouPair `json:"spare,omitempty"` // Kharej
+	// UDPPorts (Kharej): all its UDP ports, the first one included (tou/ports.go).
+	// Ports (Iran): it can use them; PortUse: path -> what it found of them.
+	UDPPorts []int                       `json:"udp_ports,omitempty"`
+	Ports    bool                        `json:"ports,omitempty"`
+	PortUse  map[string][]tou.PortStatus `json:"port_use,omitempty"`
+
 	// Gone (Kharej): paths ("iranIP>exitIP") a reload removed whose links still
 	// run: Iran gives them no new connection, and they end with their users
 	Gone []string `json:"gone,omitempty"`
+
+	// Fall: this side knows lb_dirfall.go. Kharej: "domain:port" of its direct
+	// listener; Iran: "1"
+	Fall string `json:"fall,omitempty"`
 
 	// Iran
 	Want map[string]string `json:"want,omitempty"` // its address -> udp | auto | gre
@@ -325,8 +336,25 @@ var LBPathGone func(path string) bool
 
 func pathGone(m *linkMeter) bool { return m != nil && LBPathGone != nil && LBPathGone(m.path) }
 
+// LBCarrierSaid (Iran): what Kharej's last word puts the path's new links on,
+// also while this side does not know whether that carrier works.
+var LBCarrierSaid func(path string) (udp bool)
+
+// warmLossOn: HS2_L100_WARMLOSS=0 (either side): as before, see asideLink.
+var warmLossOn = os.Getenv("HS2_L100_WARMLOSS") != "0"
+
+// asideLink (Iran): a plain link of a path whose links run in a carrier (one of
+// the few kept warm, or one that still ends). What it loses is plain TCP's loss
+// and says nothing of the path. wrongCarrier alone did not hold that: while the
+// carrier's status is missing or "large packets do not pass" it knows nothing,
+// the plain links counted, and all they had resent since they were last
+// counted, minutes perhaps, came as one reading.
+func asideLink(m *linkMeter) bool {
+	return warmLossOn && !m.udp && LBCarrierSaid != nil && LBCarrierSaid(m.path)
+}
+
 func wrongCarrier(m *linkMeter) bool {
-	if pathGone(m) {
+	if pathGone(m) || m.dirLeft.Load() {
 		return true
 	}
 	if LBUDPWant == nil {
@@ -350,12 +378,18 @@ func (b *LB) SetCarrier(name string, udp bool, gre ...bool) {
 		b.carrier = map[string]bool{}
 	}
 	b.carrier[name] = udp
+	delete(b.turnedDir, name)
 	if g != b.carrierGRE[name] {
 		if b.carrierGRE == nil {
 			b.carrierGRE = map[string]bool{}
 		}
 		b.carrierGRE[name] = g
 	}
+	b.afreshLocked(name)
+}
+
+// afreshLocked forgets what was measured on a path.
+func (b *LB) afreshLocked(name string) {
 	delete(b.acc2, name)
 	delete(b.judgeCool, name)
 	b.turnedLocked(name, b.now())
@@ -373,6 +407,9 @@ func (b *LB) SetCarrier(name string, udp bool, gre ...bool) {
 
 // onCarrierLocked: a link runs over what carries its path's new links.
 func (b *LB) onCarrierLocked(name string, m *linkMeter) bool {
+	if d, ok := b.turnedDir[name]; ok && !m.udp && m.direct != d {
+		return false // lb_dirfall.go: a link of the direction that was left
+	}
 	return m.udp == b.carrier[name] && (!m.udp || m.gre == b.carrierGRE[name])
 }
 
@@ -450,6 +487,7 @@ const (
 // PathProbe is one probe's outcome: segments sent and resent by each side.
 type PathProbe struct {
 	Down, DownRe, Up, UpRe uint64
+	Half                   bool // it failed, but all this side sent was acknowledged
 }
 
 // probeSegs: data segments only; segs_out also counts the bare ACKs of what
@@ -488,8 +526,12 @@ func servePathProbe(car *tlscarrier.Carrier) {
 func ProbePath(ctx context.Context, dial func() (*tlscarrier.Carrier, error)) (p PathProbe, err error) {
 	car, err := dial()
 	if err != nil {
-		return PathProbe{probeDead, probeDead, probeDead, probeDead}, err
+		return PathProbe{Down: probeDead, DownRe: probeDead, Up: probeDead, UpRe: probeDead}, err
 	}
+	return probeOn(ctx, car)
+}
+
+func probeOn(ctx context.Context, car *tlscarrier.Carrier) (p PathProbe, err error) {
 	defer car.Close()
 	c := car.RawConn()
 	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
@@ -508,9 +550,13 @@ func ProbePath(ctx context.Context, dial func() (*tlscarrier.Carrier, error)) (p
 	if tc := car.TCPConn(); tc != nil {
 		if st, ok := tcpStats(tc); ok {
 			p.Down, p.DownRe = probeSegs(st)
+			p.Half = err != nil && st.unacked == 0 && st.notsent == 0 && st.bytesAcked >= probeBytes
 		}
 	}
 	if err != nil { // too slow or cut off: what was sent, and a dead stretch
+		if tc := car.TCPConn(); tc != nil {
+			tc.Close() // TLS would wait 5 s for room for its goodbye
+		}
 		p.Down, p.DownRe = p.Down+probeDead, p.DownRe+probeDead
 		return p, err
 	}

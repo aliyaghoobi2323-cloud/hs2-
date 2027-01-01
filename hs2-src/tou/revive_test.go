@@ -154,3 +154,104 @@ func TestReviveFresh(t *testing.T) {
 		t.Fatal("changed with the key off")
 	}
 }
+
+// An answer that echoes a clock from before the silence echoes the one of a
+// round trip ago, until the peer echoes a later one (stage 93).
+func TestReviveEcho(t *testing.T) {
+	seg := func(sport, dport uint16, flags byte, pad int, val, ecr uint32) []byte {
+		b := append(revSeg(sport, 5000, flags, 0), make([]byte, 12+5)...)
+		b[2], b[3] = byte(len(b)>>8), byte(len(b))
+		binary.BigEndian.PutUint16(b[22:], dport)
+		b[32] = (20 + 12) / 4 << 4
+		for i := range 2 {
+			b[40+i] = 1
+		}
+		o := b[40+pad:]
+		o[0], o[1] = 8, 10
+		binary.BigEndian.PutUint32(o[2:], val)
+		binary.BigEndian.PutUint32(o[6:], ecr)
+		clear(b[36:38])
+		binary.BigEndian.PutUint16(b[36:], ^revSum(b))
+		return b
+	}
+	now := time.Now()
+	v := &revive{heads: map[uint32]revHead{}}
+	v.on.Store(true)
+	v.note(seg(1000, 443, 0x10, 2, 0xfffffff0, 7), now) // the clock wraps in the silence
+	v.note(seg(1000, 443, 0x10, 2, 50, 7), now.Add(time.Second))
+	v.note(seg(1001, 443, 0x10, 2, 900, 7), now)
+	if !v.watch.Load() {
+		t.Fatal("no watch in the silence")
+	}
+	if len(v.answered(now)) != 2 {
+		t.Fatal("copies")
+	}
+	in := func(b []byte, now time.Time) uint32 {
+		o := tcpOpt(b[20:], 8)
+		was := bytes.Clone(b)
+		v.echo([][]byte{b}, now, 80*time.Millisecond)
+		if s := revSum(b); s != 0xffff {
+			t.Fatalf("checksum %x", s)
+		}
+		e := binary.BigEndian.Uint32(o[6:])
+		clear(o[6:])
+		clear(tcpOpt(was[20:], 8)[6:])
+		if !bytes.Equal(noSum(b), noSum(was)) {
+			t.Fatal("more than the echo changed")
+		}
+		return e
+	}
+	for pad := range 3 { // also at an odd place
+		if e := in(seg(443, 1000, 0x10, pad, 3, 0xabcd1234), now.Add(time.Second)); e != 902 {
+			t.Fatal("old echo:", pad, e)
+		}
+		if e := in(seg(443, 1000, 0x10, pad, 3, 0xabcd1234), now); e != 0xfffffff0 {
+			t.Fatal("never before the silence:", pad, e)
+		}
+	}
+	if e := in(seg(443, 1002, 0x10, 2, 3, 77), now); e != 77 {
+		t.Fatal("another connection:", e)
+	}
+	if e := in(seg(443, 1000, 0x10, 2, 3, 50), now); e != 50 {
+		t.Fatal("new echo:", e)
+	}
+	if e := in(seg(443, 1000, 0x10, 2, 3, 0xabcd1234), now); e != 0xabcd1234 {
+		t.Fatal("still watched after a new echo")
+	}
+	if e := in(seg(443, 1001, 0x12, 2, 3, 77), now); e != 77 {
+		t.Fatal("SYN:", e)
+	}
+	if v.echo(nil, now, 0); v.watch.Load() {
+		t.Fatal("watch with nothing to do")
+	}
+
+	v.heads = map[uint32]revHead{}
+	v.on.Store(true)
+	v.note(seg(1001, 443, 0x10, 2, 900, 7), now)
+	v.answered(now)
+	if e := in(seg(443, 1001, 0x10, 2, 3, 77), now.Add(reviveEchoFor+time.Second)); e != 77 || v.watch.Load() {
+		t.Fatal("too late:", e)
+	}
+
+	reviveEcho = false
+	defer func() { reviveEcho = true }()
+	v.heads = map[uint32]revHead{}
+	v.on.Store(true)
+	v.note(seg(1001, 443, 0x10, 2, 900, 7), now)
+	if v.answered(now); v.watch.Load() || v.was != nil {
+		t.Fatal("work with the key off")
+	}
+}
+
+// revSum is the sum over the TCP segment in b, its checksum included: 0xffff
+// when that is right.
+func revSum(b []byte) uint16 {
+	sum := uint32(6 + len(b) - 20)
+	for i := 12; i < len(b); i++ {
+		sum += uint32(b[i]) << (8 * (1 - i&1))
+	}
+	for sum > 0xffff {
+		sum = sum&0xffff + sum>>16
+	}
+	return uint16(sum)
+}

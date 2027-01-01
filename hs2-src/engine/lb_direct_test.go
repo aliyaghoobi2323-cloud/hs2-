@@ -149,7 +149,7 @@ func TestL689AutoSwitch(t *testing.T) { // the rule by cuts alone (HS2_DIR_SCORE
 	now := time.Unix(1000, 0)
 	h := NewDirectHub(t.Logf)
 	h.now = func() time.Time { return now }
-	h.m["k>i"] = &directPath{want: DirAuto, last: now, q: []parkedConn{{nil, now}}}
+	h.m["k>i"] = &directPath{want: DirAuto, last: now, q: []parkedConn{{at: now}}}
 	use := func(cut bool) bool { h.m["k>i"].last = now; return h.Use("k", "i", cut) }
 	if use(false) {
 		t.Fatal("auto starts in reverse")

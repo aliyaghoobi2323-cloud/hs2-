@@ -256,6 +256,9 @@ func serveStream(ctx context.Context, st *smux.Stream, cfg KharejConfig, l3 *l3S
 				mtr.peerInfo.Store(&pi)
 				cfg.peers.zduExitMark() // HS2_ZDU: older-Iran links off the L3 picker (zdu_exitl3.go)
 			}
+			if pi.V2 && pi.Caps&capLBAdvert == 0 {
+				cfg.Advert.peerNone()
+			}
 		})
 	case kindLBAdvert:
 		if cfg.Advert == nil {

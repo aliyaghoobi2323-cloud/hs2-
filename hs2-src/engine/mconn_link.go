@@ -674,12 +674,20 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 	if !ok {
 		return nil, nil, false, false
 	}
-	l, rel = e.l480FirstPick(l, rel)           // l480b NEWPICK (mconn_l480_stick.go)
-	l, rel = e.l499FirstPick(l, rel)           // HS2_L499_WAITMS (l499_waitskip.go)
-	l, rel = e.l573FirstPick(l, rel)           // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	tr98 := l98Trace{}
+	tr98.add("pick", l)
+	l, rel = e.l480FirstPick(l, rel) // l480b NEWPICK (mconn_l480_stick.go)
+	tr98.add("480", l)
+	l, rel = e.l499FirstPick(l, rel) // HS2_L499_WAITMS (l499_waitskip.go)
+	tr98.add("499", l)
+	l, rel = e.l573FirstPick(l, rel) // HS2_L573_NEWRESCUE (mconn_l573_newrescue.go)
+	tr98.add("573", l)
 	l, rel = e.l526FirstPick(p, avoid, l, rel) // HS2_L526_LITEFAST (mconn_l526_litefast.go)
-	l, rel = e.l655FirstPick(l, rel)           // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
-	l, rel = e.touFirstPick(l, rel)            // HS2_TOU_LAST (lb_toulast.go)
+	tr98.add("526", l)
+	l, rel = e.l655FirstPick(l, rel) // HS2_L655_TXSTUCK (lm_l655_txstuck.go)
+	tr98.add("655", l)
+	l, rel = e.touFirstPick(l, rel) // HS2_TOU_LAST (lb_toulast.go)
+	tr98.add("tou", l)
 	// l491 APART: a hedge racing the first sub (mconn_l491.go)
 	if l2, rel2, moved := e.lm.l491FirstApart(p, avoid, l); moved {
 		rel()
@@ -690,6 +698,10 @@ func (e *mconnEdge) pickFirstLite(p mPlane, avoid []any) (Link, func(), bool, bo
 		rel()
 		l, rel = l2, rel2
 	}
+	tr98.add("apart", l)
+	l, rel = e.l98FirstPick(l, rel) // HS2_L98_SILENTPICK (l98_silentpick.go)
+	tr98.add("98", l)
+	tr98.done(e, l)
 	if zduOn.Load() {
 		// ZDU (zdu_pin.go): pickWait knows no pin; a link of another
 		// instance gives way to the pinned placement

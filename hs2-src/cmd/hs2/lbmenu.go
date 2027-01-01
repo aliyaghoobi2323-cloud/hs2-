@@ -1084,7 +1084,8 @@ func lbChangeCmd(sub string, args []string) int {
 	front := fs.String("front", "tls", "add-ip: front on this IP (tls; then hs2 reality front … for reality / both)")
 	host := fs.String("host", "", "dir / add-ip --dir: the Kharej server's domain[:port], several comma separated (direct and auto need it)")
 	dirF := fs.String("dir", "", "add-ip: direction of this IP (Iran server): reverse | direct | auto")
-	port := fs.Int("port", 0, "direct-listen, udp-listen: port (default: the tunnel's port)")
+	ports := portList{}
+	fs.Var(&ports, "port", "direct-listen, udp-listen: port (default: the tunnel's port); udp-listen takes several, comma separated: each path uses the one that loses least")
 	tf := touFlags(fs)
 	equal := fs.Bool("equal", false, "weights: split equally")
 	hours := fs.Float64("hours", 0, "park: hours")
@@ -1182,7 +1183,7 @@ func lbChangeCmd(sub string, args []string) int {
 		nb, err = viaChange(cur, fc, *ip, pos, tf)
 		after = func() { touUnit(path) }
 	case "udp-listen": // Kharej's UDP port for those paths
-		nb, err = udpListenChange(cur, fc, *ip, *port, pos, tf)
+		nb, err = udpListenChange(cur, fc, *ip, ports, pos, tf)
 		after = func() { touUnit(path) }
 	case "direct-listen": // l689: Kharej's listener for the direct paths
 		off := len(pos) == 1 && pos[0] == "off"
@@ -1204,7 +1205,11 @@ func lbChangeCmd(sub string, args []string) int {
 		lb := *fc.LB
 		lb.Direct = nil
 		if !off {
-			lb.Direct = &lbDirectListen{Port: *port, CertFile: *cert, KeyFile: *key}
+			if len(ports) > 1 {
+				fmt.Println("ERROR: direct-listen takes one port")
+				return 2
+			}
+			lb.Direct = &lbDirectListen{Port: ports.first(), CertFile: *cert, KeyFile: *key}
 		}
 		nfc := fc
 		nfc.LB = &lb

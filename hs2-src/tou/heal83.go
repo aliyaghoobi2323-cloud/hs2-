@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -31,7 +32,7 @@ var (
 
 const (
 	refusedN   = 2
-	refusedFor = time.Second // the listeners of a starting hs2 open within one; a wrong word costs proofFirst
+	refusedFor = time.Second      // the listeners of a starting hs2 open within one; a wrong word costs proofFirst
 	refusedNew = 30 * time.Second // a dial lost this soon after an answered one is of the same restart
 	proofFirst = 2 * time.Second
 	proofGap   = 5 * time.Second
@@ -46,6 +47,7 @@ type heal struct {
 	refN     int
 
 	byDial  bool // off for failed dials alone
+	burst   bool // ... from a turn for the bursts (burstLeaves)
 	proved  bool
 	turns   int // ... so often, forgotten after deathsFor
 	turnAt  time.Time
@@ -90,7 +92,7 @@ func (s *Switch) offByDial(now time.Time) bool {
 		h.turns = 0
 	}
 	h.turns, h.turnAt = h.turns+1, now
-	h.byDial, h.proved = true, false
+	h.byDial, h.proved, h.burst = true, false, strings.HasPrefix(s.Why, burstWhy)
 	h.gap, h.proofAt = proofGap, now.Add(proofFirst<<min(2*(h.turns-1), 7))
 	return true
 }
@@ -116,3 +118,13 @@ func (s *Switch) Proof(now time.Time, ok bool) {
 
 // dialBack: take it again now.
 func (s *Switch) dialBack(usable bool) bool { return s.heal.byDial && s.heal.proved && !s.On && usable }
+
+// backWhy is the reason of that turn. A path that was taken for its bursts
+// still is: burstLeaves knows it by this word.
+func (s *Switch) backWhy(word string) string {
+	why := "hs2 answers inside " + word + " again"
+	if s.heal.burst {
+		why = burstWhy + ", " + why
+	}
+	return why
+}
