@@ -64,6 +64,13 @@ func acceptReverseLinks(ctx context.Context, ln net.Listener, srv tlscarrier.Acc
 			from = h
 		}
 		go guardAccept(ctx, srv, conn, logf, func(car *tlscarrier.Carrier) {
+			if car.IsUp() {
+				if f := LBUpRelay.Load(); f != nil {
+					(*f)(car)
+				}
+				car.Close()
+				return
+			}
 			if car.IsProbe() {
 				servePathProbe(car) // lb_tou.go
 				return

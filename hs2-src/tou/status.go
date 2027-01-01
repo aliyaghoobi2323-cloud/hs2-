@@ -38,6 +38,13 @@ type Status struct {
 	// the peer's hellos are refused: its clock is this many seconds behind (< 0: ahead)
 	ClockOff int64 `json:"clock_off_s,omitempty"`
 
+	RxLossPct float64 `json:"rx_loss_pct"` // of what the peer sent (last ~5 s)
+	// split.go. CanSplit: this process knows up_via. UpVia: the address this side
+	// sends from, when it is not the pair's own.
+	CanSplit bool        `json:"can_split,omitempty"`
+	UpVia    string      `json:"up_via,omitempty"`
+	Ways     []WayStatus `json:"ways,omitempty"`
+
 	Counters map[string]uint64 `json:"counters"`
 }
 
@@ -63,7 +70,7 @@ func (l *link) status(now time.Time) Status {
 	s := Status{Name: p.Name, State: "connecting", UpdatedMs: now.UnixMilli(), PID: os.Getpid(), Tun: p.Tun,
 		Local: p.local.String(), Remote: p.remote.String(), InnerLocal: p.inLoc.String(), InnerPeer: p.inPeer.String(),
 		Ports: p.Ports, InnerMTU: p.innerMTU, RateMbit: p.RateMbit,
-		RTTMs: float64(h.rtt.Microseconds()) / 1000, MinRTTMs: float64(h.minRTT.Microseconds()) / 1000, TxLossPct: h.txLoss, SentN: h.sentN, SentBad: h.sentBad,
+		RTTMs: float64(h.rtt.Microseconds()) / 1000, MinRTTMs: float64(h.minRTT.Microseconds()) / 1000, TxLossPct: h.txLoss, SentN: h.sentN, RxLossPct: h.rxLoss, CanSplit: p.Proto == protoGRE && SplitOn, SentBad: h.sentBad,
 		LastRxMs: agoMs(now, h.lastRx), LastPong: agoMs(now, h.lastPong)}
 	if d := l.dst.Load(); d != nil {
 		s.Remote = d.String()
@@ -87,6 +94,24 @@ func (l *link) status(now time.Time) Status {
 		"tx_calls": c.TxCalls.Load(), "tx_merged": c.TxMerged.Load(), "rx_calls": c.RxCalls.Load(),
 		"renewed": c.Renewed.Load(), "moved": c.Moved.Load(), "clock_refused": c.Skew.Load(),
 		"rekeys": c.Rekeys.Load(),
+	}
+	if w := l.ways.Load(); w != nil {
+		s.UpVia, s.Ways, s.Counters["way_moves"] = w.status()
+	}
+	if n := c.Revived.Load(); n > 0 {
+		s.Counters["revived"] = n
+	}
+	if n := c.Split.Load(); n > 0 {
+		s.Counters["rx_split"] = n
+	}
+	if n := c.Other.Load(); n > 0 {
+		s.Counters["rx_other"] = n
+	}
+	if n := c.RxRaw.Load(); n > 0 {
+		s.Counters["rx_raw"] = n
+	}
+	if n := c.RxTCP.Load(); n > 0 {
+		s.Counters["rx_tcp"] = n
 	}
 	return s
 }

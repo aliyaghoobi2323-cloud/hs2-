@@ -198,6 +198,8 @@ type touState struct {
 	Pairs []engine.TouPair  `json:"pairs,omitempty"`
 	Auto3 bool              `json:"auto3,omitempty"` // Kharej: Iran can have two carriers on a path
 	GRE6  bool              `json:"gre6,omitempty"`  // Kharej: on an IPv6 path too
+	Split bool              `json:"split,omitempty"` // the other side knows lb_split.go
+	UpTo  []string          `json:"up_to,omitempty"` // Kharej's addresses for it
 }
 
 // auto3: Iran can have a GRE carrier beside the UDP one on its address ip.
@@ -344,6 +346,10 @@ type touMgr struct {
 	turned, dead int
 	restAt       time.Time // the next look of restService (tick only)
 	rested       bool
+	// lb_split.go
+	canSplit [2]atomic.Bool // the running GRE process knows up_via: IPv4, IPv6
+	peerVia  map[string]string
+	relays   [2]upRelay
 }
 
 type touRun struct {
@@ -405,6 +411,7 @@ func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv
 		r.sw.Restore(time.Now(), unixTime(p.Shut), p.Flaps)
 		m.run[pairKey(p)] = r
 	}
+	m.readAll(time.Now()) // does the running carrier know lb_split.go?
 	engine.LBViaOf = m.viaOf
 	if m.edge {
 		engine.LBUDPWant = m.edgeWant
@@ -453,6 +460,7 @@ func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv
 // does. Iran's still has users on links in the carriers, and the link code asks
 // whether those are alive (edgeDead). false: nothing to do at all.
 func (m *touMgr) drainTick(now time.Time) bool {
+	m.relaysEnd()
 	if m.edge {
 		m.readAll(now)
 	}
@@ -484,7 +492,7 @@ func (m *touMgr) save(cfg fileConfig) {
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	sort.Slice(m.st.Pairs, func(i, j int) bool { return pairKey(m.st.Pairs[i]) < pairKey(m.st.Pairs[j]) })
-	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs)}
+	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs), Split: m.st.Split, UpTo: m.st.UpTo}
 	if st.Auto != nil {
 		a := *st.Auto
 		st.Auto = &a
@@ -518,8 +526,17 @@ func (m *touMgr) saveFiles(st touState, cfg fileConfig) error {
 		}
 	}
 	err := writeIfChanged(m.state, st)
+	var way func(*tou.PathConfig)
+	if st.Split && splitOn {
+		way = m.splitWays(st, cfg)
+	}
 	put := func(file string, mine func(engine.TouPair) bool) {
 		c := m.carrierConf(slices.DeleteFunc(slices.Clone(st.Pairs), func(p engine.TouPair) bool { return !mine(p) }), lbTunnelPort(cfg))
+		for i := range c.Paths {
+			if p := &c.Paths[i]; way != nil && p.Proto == "gre" {
+				way(p)
+			}
+		}
 		if len(c.Paths) == 0 {
 			if e := os.Remove(file); e != nil && !errors.Is(e, os.ErrNotExist) {
 				err = e
@@ -658,6 +675,11 @@ func (m *touMgr) readAll(now time.Time) {
 	}
 	m.mu.Lock()
 	m.stat = st
+	for _, p := range ps {
+		if s := st[pairKey(p)]; s != nil && p.Proto == "gre" {
+			m.canSplit[b2i(isV6(p.I))].Store(s.CanSplit)
+		}
+	}
 	m.mu.Unlock()
 }
 
@@ -712,6 +734,7 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	// may still use its second carrier, and Kharej tells of it only who knows it
 	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}, Auto3: viaAuto3}
 	b.GRE6 = b.Auto3 && viaGRE6
+	b.Split = splitOn
 	if auto {
 		b.Up, b.UpID = engine.DirUpCounts()
 	}
@@ -721,6 +744,12 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	for _, p := range m.st.Pairs {
 		if s := m.stat[pairKey(p)]; s != nil {
 			b.Loss[pairKey(p)] = s.TxLossPct
+			if s.UpVia != "" {
+				if b.UpVia == nil {
+					b.UpVia = map[string]string{}
+				}
+				b.UpVia[pairKey(p)] = s.UpVia
+			}
 			if s.SentN > 0 {
 				if b.Sent == nil {
 					b.Sent = map[string][2]uint64{}
@@ -740,6 +769,7 @@ func (m *touMgr) edgeGot(b *engine.TouBlock) {
 	m.dirs = nil
 	if b != nil {
 		m.dirs = b.Dirs
+		m.st.Split, m.st.UpTo = b.Split, b.UpTo
 	}
 	var next []engine.TouPair
 	if b == nil {
@@ -837,6 +867,7 @@ func (m *touMgr) edgeTick(cfg fileConfig, now time.Time) {
 	}
 	tlscarrier.AcceptProbes.Store(probes)
 	m.listenInner(cfg)
+	m.relaysEdge()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.note = ""
@@ -1004,7 +1035,7 @@ func (m *touMgr) exitBlock() *engine.TouBlock {
 	}
 	ps := slices.Clone(m.st.Pairs)                                                               // save sorts ours in place
 	ps = slices.DeleteFunc(ps, func(p engine.TouPair) bool { return p.Alt && !m.st.auto3(p.I) }) // it knows one carrier on that path
-	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps}
+	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps, Split: splitOn, UpTo: m.st.UpTo}
 }
 
 func (m *touMgr) exitGot(b *engine.TouBlock) {
@@ -1015,7 +1046,7 @@ func (m *touMgr) exitGot(b *engine.TouBlock) {
 	if b == nil {
 		return
 	}
-	m.st.Auto3, m.st.GRE6 = b.Auto3, b.GRE6
+	m.st.Auto3, m.st.GRE6, m.st.Split, m.peerVia = b.Auto3, b.GRE6, b.Split, b.UpVia
 	curDirect.Load().get().PeerUp(b.Up, b.UpID)
 	m.peerUpLocked(b.Up, b.UpID)
 	m.peerSent = b.Sent
@@ -1360,6 +1391,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		lost[in{n, p.Proto == "gre"}] = used && pairKey(p) != pairKey(on) && m.pairDeadLocked(p)
 	}
 	m.publishLocked()
+	m.st.UpTo = upTo(m.st.Pairs, name)
 	m.note = waits
 	if u != nil && m.peerKnown && len(m.st.Want) == 0 {
 		m.note = tr("open; Iran has no address set to udp or auto", "باز است؛ ایران هیچ نشانی را روی udp یا auto نگذاشته")
@@ -1370,6 +1402,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	m.mu.Unlock()
 	m.lb.MarkCarriers(func(path string) bool { return down[path] }, func(path string, gre bool) bool { return lost[in{path, gre}] })
 	m.save(cfg)
+	m.relaysExit(ctx, cfg, paths)
 	if spares > 0 {
 		if n := m.lb.SpareLinks(spares); n > 0 {
 			m.logf("lb via: %d link(s) dialed beside the links of a dead carrier", n)
@@ -1624,8 +1657,14 @@ type touPairStatus struct {
 	Shut    int64   `json:"closed_since,omitempty"`   // the carrier, unix s; a short opening does not end it
 	Flaps   int     `json:"short_openings,omitempty"` // in the last half hour
 	TCPShut int64   `json:"tcp_closed_since,omitempty"`
-	Listen  string  `json:"listen_error,omitempty"`
-	Probe   string  `json:"probe_error,omitempty"`
+	// of GRE: the loss of each direction, and the way Iran's packets go when it
+	// is not the path's own address (lb_split.go)
+	Down   float64 `json:"down_loss_pct"`
+	DownTo string  `json:"down_to,omitempty"`
+	Up     float64 `json:"up_loss_pct"`
+	UpVia  string  `json:"up_via,omitempty"`
+	Listen string  `json:"listen_error,omitempty"`
+	Probe  string  `json:"probe_error,omitempty"`
 }
 
 // outerOf: Kharej's outer address to show; GRE has no port.
@@ -1677,6 +1716,13 @@ func touStatusNow() ([]touPairStatus, string) {
 		}
 		if s := m.stat[key]; s != nil {
 			x.State, x.RTT, x.Loss = s.State, s.RTTMs, max(s.TxLossPct, m.peerLoss[key])
+			x.Down, x.Up = s.TxLossPct, m.peerLoss[key]
+			if p.Proto == "gre" {
+				x.DownTo = p.I
+			}
+			if x.UpVia = m.peerVia[key]; m.edge {
+				x.Down, x.Up, x.UpVia = s.RxLossPct, s.TxLossPct, s.UpVia
+			}
 			if s.State == "up" && !s.MTUOK {
 				x.State = "mtu"
 			}
@@ -1779,6 +1825,12 @@ func touLines(s lbStatus) []string {
 		}
 		if p.State == "up" || p.State == "mtu" {
 			l += fmt.Sprintf(tr(" · loss %.1f%% · ping %.0f ms", " · افت %.1f%% · پینگ %.0f ms"), p.Loss, p.RTT)
+		}
+		if p.Proto == "gre" && (p.State == "up" || p.State == "mtu") {
+			l += fmt.Sprintf(tr(" (down %.1f%%, up %.1f%%)", " (پایین %.1f%%، بالا %.1f%%)"), p.Down, p.Up)
+			if p.UpVia != "" {
+				l += fmt.Sprintf(tr(" · down %s · up via %s", " · پایین %s · بالا از %s"), p.DownTo, upWord(p.UpVia))
+			}
 		}
 		if p.TCP != "" {
 			l += fmt.Sprintf(tr(" · TCP loss %s%%", " · افت TCP %s%%"), p.TCP)

@@ -78,9 +78,12 @@ func (b *LB) report() LBReport {
 		if !b.auto {
 			pp.EffPct = s.SharePct
 		}
+		if b.p61.on() && b.p61.held(p.Name()) { // HS2_P61_PROVE
+			pp.Cut, pp.Reason = true, "unproven"
+		}
 		if b.judge != nil {
 			if q := b.judge.p[p.Name()]; q != nil {
-				pp.Cut = q.cut
+				pp.Cut = pp.Cut || q.cut
 				pp.OK = cutReadsClean(q) // b340 (lb_b340_skipcut.go)
 				if q.lastRead.Equal(b.judgeAt) {
 					pp.RawPct, pp.raw = 100*q.raw, true

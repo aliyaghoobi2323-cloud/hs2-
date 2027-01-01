@@ -35,7 +35,12 @@ type counters struct {
 	RxCalls     atomic.Uint64 // batches received (counted on the socket's first path)
 	Renewed     atomic.Uint64 // sessions given up because every packet looked too old
 	Moved       atomic.Uint64 // the peer's new port, taken once it answered there
+	Split       atomic.Uint64 // from another registered address of the peer (split.go)
+	Other       atomic.Uint64 // another pair's, by its tag
+	RxRaw       atomic.Uint64 // segments of the raw way
+	RxTCP       atomic.Uint64 // delivered from the TCP relay
 	Rekeys      atomic.Uint64 // key changes inside a session (GRE)
+	Revived     atomic.Uint64 // segments sent again when the peer answered again (revive.go)
 	Skew        atomic.Uint64 // hellos refused for a far-off clock (in Stale too)
 }
 
@@ -90,8 +95,17 @@ type link struct {
 	cand  atomic.Pointer[move]
 	skew  atomic.Pointer[skewSeen]
 
+	// split.go, GRE only
+	tag    tagKey
+	beats  atomic.Uint64
+	tagged bool                   // the peer marks its packets (receivers only)
+	ways   atomic.Pointer[ways]   // initiator: nil without up_via
+	alts   atomic.Pointer[[]From] // the other side
+
 	oldSince, oldLast, renewAt time.Time // run of too old packets
 	oldTop                     uint64    // its highest counter
+
+	sendMTU atomic.Int32 // innerMTU, less when the way in use takes less
 
 	win    window
 	age    ageGate
@@ -99,7 +113,10 @@ type link struct {
 	order  []uint64
 	small  [helloMax]byte
 
-	h health
+	h   health
+	rev revive // revive.go
+
+	again func([]*pkt) // the runner: queue these packets
 }
 
 const (
@@ -134,10 +151,15 @@ func newLink(p *PathConfig, shared []byte) (*link, error) {
 	}
 	l := &link{p: p, k: k, start: time.Now(), hellos: map[uint64]taken{}}
 	l.sess.Store(newSess())
+	l.sendMTU.Store(int32(p.innerMTU))
 	if p.Proto == protoGRE {
 		if l.g, err = newGREState(shared, p); err != nil {
 			return nil, err
 		}
+		if l.tag, err = newTagKey(shared, p); err != nil {
+			return nil, err
+		}
+		l.setAlts(p.upVia)
 	}
 	if p.Initiate {
 		r := p.remote
@@ -159,8 +181,26 @@ func (l *link) ms(now time.Time) uint32 { return uint32(now.Sub(l.start) / time.
 func (l *link) control(k cipher.AEAD, typ byte, body []byte, pad int, aad []byte, now time.Time) []byte {
 	b := make([]byte, overhead+len(body)+pad)
 	crand.Read(b[:nonceLen])
+	l.mark(b)
 	copy(b[nonceLen+hdrLen:], body)
 	return seal(k, b, typ, len(body), pad, l.ctr.Add(1), l.ms(now), aad)
+}
+
+// mark puts the pair's tag into a nonce when it may go another way.
+func (l *link) mark(nonce []byte) {
+	if l.ways.Load() != nil {
+		l.tag.put(nonce)
+	}
+}
+
+// sealOwn is control for what no session counts: its number is its own, else
+// the session would call it lost.
+func (l *link) sealOwn(k cipher.AEAD, typ byte, body []byte, pad int, aad []byte, now time.Time) []byte {
+	b := make([]byte, overhead+len(body)+pad)
+	crand.Read(b[:nonceLen])
+	l.mark(b)
+	copy(b[nonceLen+hdrLen:], body)
+	return seal(k, b, typ, len(body), pad, l.beats.Add(1), l.ms(now), aad)
 }
 
 // hello echoes the peer session echo (0: none known).
@@ -197,7 +237,7 @@ func (l *link) ping(full bool, now time.Time) []byte {
 // pingPad: small mostly, now and then of any size.
 func (l *link) pingPad() int {
 	if mrand.IntN(6) == 0 {
-		return mrand.IntN(l.p.innerMTU - 8)
+		return mrand.IntN(int(l.sendMTU.Load()) - 8)
 	}
 	return padFor(0, helloPad)
 }
@@ -211,7 +251,14 @@ func (l *link) pingSized(full bool, pad int, now time.Time) []byte {
 	id := uint64(now.Sub(l.start)) << 1
 	if full {
 		id |= 1
-		pad = l.p.innerMTU - len(b)
+		pad = int(l.sendMTU.Load()) - len(b)
+	}
+	if w := l.ways.Load(); w != nil {
+		w.mu.Lock()
+		i := w.cur
+		w.mu.Unlock()
+		id |= uint64(i) << wayShift
+		w.sent(i, now.Sub(l.start))
 	}
 	binary.BigEndian.PutUint64(b[:], id)
 	l.h.sent(now)
@@ -221,7 +268,8 @@ func (l *link) pingSized(full bool, pad int, now time.Time) []byte {
 // sealData frames the inner packet of p; nonce is 24 fresh random bytes.
 func (l *link) sealData(p *pkt, e *epoch, nonce []byte, ms uint32) []byte {
 	copy(p.buf[:nonceLen], nonce)
-	return seal(e.tx, p.buf[:], tData, p.n, padFor(p.n, l.p.innerMTU-p.n), l.ctr.Add(1), ms, e.txAAD)
+	l.mark(p.buf[:])
+	return seal(e.tx, p.buf[:], tData, p.n, padFor(p.n, max(0, int(l.sendMTU.Load())-p.n)), l.ctr.Add(1), ms, e.txAAD)
 }
 
 // handle takes one datagram (b is decrypted in place). It returns the inner
@@ -230,10 +278,20 @@ func (l *link) sealData(p *pkt, e *epoch, nonce []byte, ms uint32) []byte {
 func (l *link) handle(b []byte, from netip.AddrPort, now time.Time) (inner, reply []byte) {
 	from = netip.AddrPortFrom(from.Addr().Unmap().WithZone(""), from.Port())
 	if from.Addr() != l.p.remote.Addr().WithZone("") {
-		l.c.Source.Add(1)
-		return nil, nil
+		if !l.fromAlt(from.Addr()) {
+			l.c.Source.Add(1)
+			return nil, nil
+		}
+		l.c.Split.Add(1)
+		from = l.p.remote // never the address to answer to
 	}
 	size := len(b)
+	tagged := l.g != nil && l.tag.has(b)
+	if l.tagged && !tagged && !l.h.quiet(now, l.start, time.Second) {
+		// another pair's, whose way is this pair's address
+		l.c.Other.Add(1)
+		return nil, nil
+	}
 	var cp []byte
 	if size <= helloMax {
 		cp = l.small[:copy(l.small[:], b)]
@@ -242,6 +300,7 @@ func (l *link) handle(b []byte, from netip.AddrPort, now time.Time) (inner, repl
 	if e != nil {
 		if f, e, err := l.openData(b, e, now); err == nil {
 			l.valid++
+			l.tagged = tagged
 			return l.session(f, from, now, e, size)
 		}
 	}
@@ -268,7 +327,7 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 	}
 	l.c.RxBytes.Add(uint64(size + l.p.outerIPUDPSize))
 	l.good++
-	l.h.received(now)
+	l.h.received(now, l.win.top)
 	if newest {
 		l.cameFrom(from, now)
 	}
@@ -301,8 +360,22 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 				l.c.Moved.Add(1)
 				break
 			}
+			if w := l.ways.Load(); w != nil {
+				i := int(id >> wayShift)
+				id &= 1<<wayShift - 1
+				if !w.answered(i, time.Duration(id>>1), now.Sub(l.start)) {
+					break // it says nothing of the way in use
+				}
+				l.h.spare(w.lostElse())
+			}
 			l.h.pong(now, now.Sub(l.start)-time.Duration(id>>1), id&1 == 1,
 				binary.BigEndian.Uint64(f.body[8:]), binary.BigEndian.Uint64(f.body[16:]), l.c.TxPkts.Load())
+			if l.rev.on.Load() {
+				if ps := l.rev.answered(now); len(ps) > 0 && l.again != nil {
+					l.c.Revived.Add(uint64(len(ps)))
+					l.again(ps)
+				}
+			}
 		}
 	}
 	return nil, nil
@@ -457,6 +530,19 @@ type health struct {
 	txAt                 uint64    // data packets sent as of lastPong
 	unans                int       // pings since lastPong
 	unansAt              time.Time // the first of them
+	elsewhere            uint64    // pings lost on ways not in use (split.go), not the path's loss
+	// what the peer sent: its counters against what came
+	rxTop0, rxGot0 uint64
+	rxAt           time.Time
+	rxLoss         float64
+}
+
+func (h *health) spare(n uint64) {
+	if n > 0 {
+		h.mu.Lock()
+		h.elsewhere += n
+		h.mu.Unlock()
+	}
 }
 
 // FastDown (HS2_TOU_FASTDOWN, ms, default 1500, 0 off): a carrier that has
@@ -539,10 +625,16 @@ func (h *health) sent(now time.Time) {
 	h.mu.Unlock()
 }
 
-func (h *health) received(now time.Time) {
-	h.rxCount.Add(1)
+func (h *health) received(now time.Time, top uint64) {
+	n := h.rxCount.Add(1)
 	h.mu.Lock()
 	h.lastRx = now
+	if h.rxAt.IsZero() {
+		h.rxTop0, h.rxGot0, h.rxAt = top, n, now
+	} else if now.Sub(h.rxAt) >= 5*time.Second && top > h.rxTop0 {
+		h.rxLoss = max(0, 100*(1-float64(n-h.rxGot0)/float64(top-h.rxTop0)))
+		h.rxTop0, h.rxGot0, h.rxAt = top, n, now
+	}
 	h.mu.Unlock()
 }
 
@@ -553,6 +645,7 @@ func (h *health) reset() {
 	h.lastPong, h.lastFull = time.Time{}, time.Time{}
 	h.rtt, h.minRTT, h.txLoss, h.unans = 0, 0, 0, 0
 	h.top0, h.got0, h.top, h.got, h.lossAt = 0, 0, 0, 0, time.Time{}
+	h.elsewhere, h.rxLoss, h.rxAt = 0, 0, time.Time{}
 	h.mu.Unlock()
 }
 
@@ -580,10 +673,12 @@ func (h *health) pong(now time.Time, rtt time.Duration, full bool, top, got, tx 
 	if h.lossAt.IsZero() {
 		h.top0, h.got0, h.lossAt = top, got, now
 	} else if now.Sub(h.lossAt) >= 5*time.Second && top > h.top0 {
+		n := min(h.elsewhere, (top-h.top0)-min(got-h.got0, top-h.top0))
+		got, h.elsewhere = got+n, 0
 		h.txLoss = max(0, 100*(1-float64(got-h.got0)/float64(top-h.top0)))
 		h.sentN += top - h.top0
 		h.sentBad += (top - h.top0) - min(got-h.got0, top-h.top0)
-		h.top0, h.got0, h.lossAt = top, got, now
+		h.top0, h.got0, h.lossAt = top, got-n, now
 	}
 }
 

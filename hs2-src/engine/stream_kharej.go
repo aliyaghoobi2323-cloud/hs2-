@@ -235,7 +235,7 @@ func serveStream(ctx context.Context, st *smux.Stream, cfg KharejConfig, l3 *l3S
 	}
 	st.SetReadDeadline(time.Time{})
 	switch kind[0] {
-	case kindCtrl, kindPool, kindStats, kindInfo, kindLBAdvert:
+	case kindCtrl, kindPool, kindStats, kindInfo, kindLBAdvert, kindProve:
 		st.SetAutoWindowBackground() // no light neighbour (HS2_SMUX_AUTOWIN, smux_autowin.go)
 	}
 	switch kind[0] {
@@ -263,6 +263,8 @@ func serveStream(ctx context.Context, st *smux.Stream, cfg KharejConfig, l3 *l3S
 			return
 		}
 		cfg.Advert.serve(st)
+	case kindProve:
+		cfg.RevLB.p61Stream(st, mtr) // HS2_P61_PROVE (lb_p61_prove.go)
 	case kindTCP, kindTCPPort, kindUDP, kindUDPPort:
 		if !zduWaitGO(ctx) { // HS2_ZDU: a new exit serves no user before GO (zdu_gate.go)
 			st.Close()

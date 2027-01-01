@@ -53,6 +53,15 @@ type PathConfig struct {
 	MaxSkewSec int      `json:"max_skew_sec,omitempty"`
 	DownMs     int      `json:"down_ms,omitempty"` // no pong for this long: down (default 4000)
 
+	// UpVia (proto gre, split.go): the other addresses of the initiating side.
+	// That side may send from them, the other one takes its packets from them.
+	UpVia []string `json:"up_via,omitempty"`
+	// UpTo: the other side's address of the other kind (IPv6 for an IPv4 pair),
+	// for those of up_via that are of that kind.
+	UpTo string `json:"up_to,omitempty"`
+
+	upVia          []From
+	upTo           netip.Addr
 	local, remote  netip.AddrPort
 	inLoc, inPeer  netip.Addr
 	innerMTU       int
@@ -162,6 +171,32 @@ func (p *PathConfig) check() (err error) {
 	}
 	if p.local.Addr().Is4() != p.remote.Addr().Is4() {
 		return errors.New("local and remote must both be IPv4 or both IPv6")
+	}
+	if len(p.UpVia) > 0 && p.Proto != protoGRE || len(p.UpVia) >= maxWays {
+		return fmt.Errorf("up_via: with proto gre only, at most %d", maxWays-1)
+	}
+	own := p.remote.Addr()
+	if p.Initiate {
+		own = p.local.Addr()
+	}
+	p.upVia = nil
+	for _, s := range p.UpVia {
+		a, err := parseFrom(s)
+		if err != nil {
+			return fmt.Errorf("up_via: %q is no address and no way", s)
+		}
+		if a.A.IsValid() && a.A.Is4() != own.Is4() && p.UpTo == "" || a.A == own || slices.Contains(p.upVia, a) {
+			continue
+		}
+		p.upVia = append(p.upVia, a)
+	}
+	p.upTo = netip.Addr{}
+	if p.UpTo != "" {
+		a, err := parseFrom(p.UpTo)
+		if err != nil || !a.A.IsValid() || a.A.Is4() == own.Is4() {
+			return errors.New("up_to: an address of the other kind than local and remote")
+		}
+		p.upTo = a.A
 	}
 	if p.inLoc, err = netip.ParseAddr(p.InnerLocal); err != nil {
 		return fmt.Errorf("inner_local: %w", err)

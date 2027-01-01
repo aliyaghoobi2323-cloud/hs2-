@@ -46,6 +46,12 @@ func listenGRE(local, remote netip.Addr) (*greConn, error) {
 	return &greConn{c, &net.IPAddr{IP: remote.AsSlice()}}, nil
 }
 
+// sendTo: the same from a socket of another local address (split_linux.go).
+func (g *greConn) sendTo(b []byte, to *net.IPAddr) error {
+	_, err := g.WriteToIP(append(greHead(make([]byte, 0, greLen+len(b))), b...), to)
+	return err
+}
+
 func greFilter(rc syscall.RawConn, remote netip.Addr) error {
 	f := greFilter6(remote)
 	if remote.Is4() {
@@ -91,8 +97,7 @@ func greFilter6(remote netip.Addr) []unix.SockFilter {
 
 // send is one datagram outside the batches (hellos, pings).
 func (g *greConn) send(b []byte) error {
-	_, err := g.WriteToIP(append(greHead(make([]byte, 0, greLen+len(b))), b...), g.to)
-	return err
+	return g.sendTo(b, g.to)
 }
 
 // greWrap copies datagrams behind GRE headers into room, which it returns.

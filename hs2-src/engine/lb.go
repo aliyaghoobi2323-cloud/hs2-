@@ -135,6 +135,7 @@ type LB struct {
 	// goroutine touches it, and only when the detector is on.
 	censorSamp []censor.PathSample
 
+	p61      p61Exit // HS2_P61_PROVE (lb_p61_prove.go)
 	mu       sync.Mutex
 	paths    []LBPath
 	links    []int // live links + dials in flight
@@ -543,7 +544,7 @@ func (b *LB) resultLocked(i int, probe bool, link any, err error) {
 		}
 		if !p.Primary && (probe || b.fails[i] >= lbFailMax && b.startedLocked()) {
 			wasCool := !b.until[i].IsZero()
-			cd := silentCooldown(b.cooldownLocked(), err) // HS2_LB_SILENT: a dark path is probed every lbSilentProbe (lb_silent.go)
+			cd := b.p61Cooldown(silentCooldown(b.cooldownLocked(), err), err) // HS2_LB_SILENT: a dark path is probed every lbSilentProbe (lb_silent.go)
 			b.until[i] = b.now().Add(cd)
 			if !wasCool {
 				b.log("lb: path %s cooled for %s after %d failed dial(s): %v — its share goes to the other paths", p.Name(), fmtDur(cd), b.fails[i], err)
@@ -577,6 +578,7 @@ func (b *LB) resultLocked(i int, probe bool, link any, err error) {
 		return
 	}
 	if !b.until[i].IsZero() {
+		b.p61.mark(p.Name(), b.now()) // HS2_P61_PROVE: a handshake proves no data
 		b.log("lb: path %s is back (probe link up after %d failed dial(s))", p.Name(), b.fails[i])
 	}
 	b.fails[i] = 0

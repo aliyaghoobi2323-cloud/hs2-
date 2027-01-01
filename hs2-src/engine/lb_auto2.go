@@ -169,6 +169,8 @@ type q2Judge struct {
 	uncutAt time.Time
 	// rise: stepEdge's step up per path (nil: lb2RiseStep; lb_uploss.go)
 	rise func(k string) float64
+	// p61: path k waits for a data proof (HS2_P61_PROVE, lb_p61_prove.go)
+	p61 func(k string) bool
 }
 
 func newQ2Judge(floor float64, localN, remN string, logf func(string, ...any)) *q2Judge {
@@ -346,6 +348,9 @@ func (j *q2Judge) update(now time.Time, dt time.Duration, rs map[string]q2Readin
 		if lbRecConfirm && confirmOK && q.ewma > q.raw {
 			q.ewma = q.raw // a lone spike does not hold the recovered path's weight down
 		}
+		if j.p61Hold(k, q) {
+			continue // HS2_P61_PROVE: silent until data passes both ways (lb_p61_prove.go)
+		}
 		if edgeSyncHolds(q) {
 			continue // HS2_LB_EDGE_SYNC: the dialing side still cuts it (lb_edgesync.go)
 		}
@@ -504,6 +509,7 @@ func (b *LB) adapt2(rs map[int]q2Reading) {
 			ln, rn = "local", "remote"
 		}
 		b.judge = newQ2Judge(lb2Floor, ln, rn, b.log)
+		b.judge.p61 = b.p61.held
 	}
 	keep := map[string]bool{}
 	in := map[string]q2Reading{}
@@ -534,7 +540,9 @@ func (b *LB) adapt2(rs map[int]q2Reading) {
 			target[j] = 1 // HS2_LB_SILENT: back from a cooldown, judged afresh (lb_silent.go)
 		}
 	}
+	b.p61AdaptLocked(now, target) // HS2_P61_PROVE (lb_p61_prove.go)
 	target = lb2Cap(b.paths, target, keep)
+	b.p61AdaptLocked(now, target)
 	byCap := map[int]string{}
 	// No path over lb2ShareMax of the links while another is mediocre at
 	// worst (lb2Mediocre): the cap on the effective weights.
@@ -838,6 +846,8 @@ type lbSteerState struct {
 	up              *lbUpState            // HS2_LB_UPLOSS: the upload judge (lb_uploss.go)
 	fl              *fastLowerDet         // HS2_B335_FASTLOWER (lb_fastlower335.go)
 	flRTO           []flStallEv           // b336: this tick's links in RTO backoff (lb_flstall336.go)
+	p61             *p61Edge              // HS2_P61_PROVE (lb_p61_prove.go)
+	p61Out          map[string]bool       // ... the unproven paths left out of new connections now
 	hfBases         map[string][]float64  // l508f HS2_L508_HEDGEFAST: this tick's min_rtt per path
 }
 
@@ -846,6 +856,7 @@ func newSteerState() *lbSteerState {
 	st.judge = newQ2Judge(lb2SteerFloor, "Iran", "Kharej", func(f string, a ...any) {
 		st.logs = append(st.logs, fmt.Sprintf(f, a...))
 	})
+	st.judge.p61 = func(k string) bool { return st.p61 != nil && st.p61.p[k] != nil && st.p61.p[k].sus }
 	return st
 }
 
@@ -1072,7 +1083,8 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			st.up.fold(st.repSet, st.repShare, st.repFactor, st.repLoss, st.repCut)
 		}
 	}
-	m.steerRescueLocked(byPath) // HS2_LB_RESCUE (lb_rescue.go)
+	m.p61TickLocked(now, byPath) // HS2_P61_PROVE (lb_p61_prove.go)
+	m.steerRescueLocked(byPath)  // HS2_LB_RESCUE (lb_rescue.go)
 	for p, ls := range byPath {
 		cut := st.active && st.repCut[p]
 		// The keepers: the lb2Keep serving links that take new connections on
@@ -1098,6 +1110,7 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			ml.steer.off = cut
 		}
 	}
+	m.p61MarkLocked(byPath)   // HS2_P61_PROVE
 	m.stripeSteerMarkLocked() // HS2_LB_STRIPE_STEER (mconn_stripe_steer.go)
 }
 
@@ -1458,7 +1471,11 @@ func (j *q2Judge) okBar() float64 {
 	if math.IsInf(best, 1) {
 		return lb2OKLoss
 	}
-	return math.Max(lb2OKLoss, 0.75*math.Max(lb2CutLoss, 2*best+0.01))
+	bar := math.Max(lb2OKLoss, 0.75*math.Max(lb2CutLoss, 2*best+0.01))
+	if lbP61 {
+		bar = math.Min(bar, p61OKBarMax) // with every path dead "under 150 %" lifted cuts (lb_p61_prove.go)
+	}
+	return bar
 }
 
 // lb2Mediocre: a path at or under this smoothed loss (and not cut) is

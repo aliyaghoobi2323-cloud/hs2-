@@ -28,7 +28,6 @@ package tlscarrier
 // FallbackRateBps; FallbackMaxSeconds caps the duration).
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/aes"
@@ -1578,7 +1577,7 @@ func (r *RealityServer) serveTunnel(ctx context.Context, raw net.Conn, pre []byt
 	realityStats.authed.Add(1)
 	r.Counters.Reality.Add(1)
 	r.Peers.Learn(raw.RemoteAddr())
-	onTunnel(&Carrier{conn: tconn, probe: !bytes.Equal(key, shared)})
+	onTunnel((&Carrier{conn: tconn}).kindOf(key, shared))
 }
 
 // fallback splices client <-> target byte for byte (pending = client bytes

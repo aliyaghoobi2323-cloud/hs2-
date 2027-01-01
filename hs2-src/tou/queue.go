@@ -114,6 +114,13 @@ func (q *fairQ) push(ps ...*pkt) {
 	}
 }
 
+// bound sets how much the queue may hold.
+func (q *fairQ) bound(n int) {
+	q.mu.Lock()
+	q.maxBytes = n
+	q.mu.Unlock()
+}
+
 // close empties the queue for good (its memory counts for the other paths).
 func (q *fairQ) close() {
 	q.mu.Lock()

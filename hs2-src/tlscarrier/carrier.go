@@ -24,6 +24,7 @@ import (
 // (no second encryption layer). Frame inside TLS: [ftype:1][len:3][payload].
 type Carrier struct {
 	probe  bool     // see probe.go
+	up     bool     // the same
 	conn   net.Conn // *tls.Conn (server) or *utls.UConn (client)
 	sendMu sync.Mutex
 	rbuf   []byte // body buffer reused by ReadFrameReuse

@@ -35,7 +35,8 @@ import (
 // "lbdir" (l689): `hs2 lb dir` / `direct-listen`; the menu shows the items by it.
 // "lbvia": `hs2 lb via` / `udp-listen` (lb_tou.go).
 // "lbgre": `hs2 lb via ... gre` / `udp-listen --gre`.
-var zduFeatures = []string{"zdu", "zduwin", "lbdir", "lbvia", "lbgre"}
+// "gresplit": GRE whose two directions take different ways (lb_split.go).
+var zduFeatures = []string{"zdu", "zduwin", "lbdir", "lbvia", "lbgre", "gresplit"}
 
 // featuresLine is the second line of `hs2 version --features`.
 func featuresLine() string { return "features: " + strings.Join(zduFeatures, " ") }

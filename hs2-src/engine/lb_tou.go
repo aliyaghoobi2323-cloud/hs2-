@@ -57,11 +57,31 @@ type TouBlock struct {
 	UpID int64                `json:"up_id,omitempty"`
 	// Sent: path -> packets Iran's carrier sent and lost since its start
 	Sent map[string][2]uint64 `json:"sent,omitempty"`
+	// Split: this side knows GRE whose two directions take different ways
+	// (tou/split.go), and allows it. UpVia: path -> the way Iran's packets go.
+	// UpTo: Kharej's addresses that take them, one IPv4 and one IPv6.
+	Split bool              `json:"split,omitempty"`
+	UpVia map[string]string `json:"up_via,omitempty"`
+	UpTo  []string          `json:"up_to,omitempty"`
 	// Kharej
 	Dirs   map[string]string `json:"dirs,omitempty"`   // "iranIP>exitIP" -> dir=auto: the numbers and why
 	Listen bool              `json:"listen,omitempty"` // it has a UDP port open
 	Pairs  []TouPair         `json:"pairs,omitempty"`
 }
+
+// ConnSegs: data segments c sent so far, and how many of them again.
+func ConnSegs(c *net.TCPConn) (segs, resent uint64) {
+	if c != nil {
+		if st, ok := tcpStats(c); ok {
+			return uint64(st.segsOut), st.retrans
+		}
+	}
+	return
+}
+
+// LBUpRelay takes an up relay's connection from Kharej (cmd/hs2/lb_split.go)
+// and returns when it ends.
+var LBUpRelay atomic.Pointer[func(*tlscarrier.Carrier)]
 
 // TouPair is one path's carrier.
 type TouPair struct {

@@ -22,6 +22,15 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p36 — GitHub release 2027-01-01: GRE works on a route that is open one way only; paths come back in seconds after a cut
+
+All changes since rel69r-rc15p35 (`c91bfacd`). No wire change on the links. Build stamp `rel69r-rc15p36`.
+
+- GRE paths survive a route that is open from Kharej to Iran only: Iran then sends the same sealed packets another way (TCP-form packets on the same address, GRE from another of its addresses over IPv4 or IPv6, or a TCP relay over two other paths), measured apart and changed in about a second. Kharej never learns an address from a packet. Both sides must run this version, and both GRE services must be restarted; `HS2_GRE_SPLIT=0` turns it off.
+- Downloads survive a dead UDP or GRE carrier better: the links inside it go on the moment it is back (before, they waited for TCP's timer, and after 20 s many were cut just then). `HS2_TOU_REVIVE=0` turns it off. A raw flow given up keeps its port silent longer than Iran may still send to it: no RST from the kernel.
+- After such a cut some links stood still for 20 s more and were then closed, although the carrier was back: the segment sent again had an old ack number, and the kernel took the loss for a false alarm. `HS2_TOU_REVIVE_FRESH=0` is the old way.
+- A path that went silent is proven before it gets users again: a small echo test over its newest link. In the lab paths came back 1.5 to 9 s after the cut ended (before, often 27 to 57 s or not within the run), and new connections no longer went to a path that only lets the first packets of a flow through. `HS2_P61_PROVE=0` turns it off.
+
 ## rel69r-rc15p35 — GitHub release 2027-01-01: auto chooses between TCP, UDP and GRE, also on IPv6; a new classic menu
 
 All changes since rel69r-rc15p33 (`108a9d60`); rc15p34 was not published. No wire change on the links. Build stamp `rel69r-rc15p35`.

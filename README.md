@@ -866,7 +866,7 @@ systemctl daemon-reload
 
 ```bash
 cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p35 && chmod 755 /usr/local/bin/hs2-rel69r15p35
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p35 c91bfacd
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p36 9f21c73c
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -1018,6 +1018,10 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p36** (no wire change on the links, a mixed rc15p35/rc15p36 pair works; upgrade Kharej first, then Iran; go back Iran
+  first): a GRE path whose way from Iran is closed keeps working, paths come back in seconds after a cut. **on**, off with `=0`:
+  `HS2_GRE_SPLIT`, `HS2_TOU_REVIVE`, `HS2_TOU_REVIVE_FRESH`, `HS2_P61_PROVE`. The GRE part starts only after `hs2` (the command) is this version and
+  `hs2-tougre@NAME` was restarted on **both** servers. Before going back set every `gre` address to `tcp` on Iran and wait one minute;
 - **before rel69r-rc15p35** (no wire change on the links; upgrade Kharej first, then Iran; go back Iran first): `via: auto` chooses between TCP,
   UDP and GRE, on IPv6 too. **on**, off with `=0`: `HS2_VIA_AUTO3`, `HS2_VIA_GRE6`, `HS2_VIA_SIDE`, `HS2_VIA_FLAP`. Before going back to
   rc15p33 take IPv6 addresses off `gre` and `auto` (`udp` or `tcp`) and IPv4 ones off `auto`, then `systemctl disable --now hs2-tougre6@NAME`;
@@ -1561,6 +1565,12 @@ older behaviour.
 | `HS2_VIA_AUTO3` (p33gre2) | on (`=0` off) | both | `"via": "auto"`, with GRE allowed on Kharej: a UDP and a GRE carrier are kept ready and the healthier one is used while TCP is bad or does not get through; off, or towards an older hs2: TCP and UDP only, as before. Needs `HS2_VIA_SCORE` |
 | `HS2_VIA_GRE6` (p34) | on (`=0` off) | both | the same on IPv6 addresses, when both sides have it; off: auto knows GRE on IPv4 only |
 | `HS2_VIA_SIDE` (p35) | on (`=0` off) | Kharej | auto between UDP and GRE: also changes when the carrier in use loses 5 % or more one way only and the other one is at least twice better and no worse either way; `=0`: only the loss weighed by bytes counts |
+| `HS2_P61_PROVE` (p61) | on (`=0` off) | both | a path that went silent, lost all its links or comes back from a cool-down gets new connections only after a small echo test (64 KB, no user data) passed over its newest link; the first pass brings it back at once on both sides. An older peer refuses the test and nothing changes |
+| `HS2_GRE_SPLIT` (p69) | on (`=0` off) | both | GRE whose two directions take different ways: Kharej to Iran on the path's own address, Iran to Kharej by the first that is open of: packets of TCP's form on the same address, GRE from another Iran address (IPv4, then IPv6), a TCP relay over two other paths. Needs both sides; `hs2 lb status` shows `down ... up via ...` |
+| `HS2_GRE_SPLIT_BACK` (p69) | `60` s | Iran, GRE service | the path's own address is used again after being open this long without a break |
+| `HS2_TOU_REVIVE` (p69b) | on (`=0` off) | each side alone | a UDP or GRE carrier that comes back wakes the TCP links inside it at once: while no answer comes the first segment missing of each is kept (one each) and sent again with the first answer, instead of waiting for TCP's own timer (up to 25 s, or never: 20 s is TCP's limit). Counter `revived` |
+| `HS2_TOU_REVIVE_FRESH` (p74) | on (`=0` off) | each side alone | what `HS2_TOU_REVIVE` sends again carries the connection's newest ack and clock, and no timestamp echo. With the old ack the peer's kernel echoed a time from before the cut; the sender's kernel then took the loss for a false alarm and waited with a 21 s timer, and the link (with the only copy of a download) was closed by its 20 s / 24 s limits |
+| `HS2_GRE_RAW_MBIT` (p69) | `100` | Iran, GRE service | cap of one path's TCP-form packets |
 | `HS2_VIA_FLAP` (p34) | on (`=0` off) | Kharej | a carrier that opens for less than 5 minutes again and again: each such opening from the second on doubles the wait before its next use (fixed 30 s to 4 min, auto 60 s to 8 min), also over an upgrade |
 | `HS2_VIA_DIAL2` (rc15p31) | on (`=0` off) | both | carrier `auto`: it takes two failed dials in a row inside a live UDP carrier to go back to TCP; `=0`: one |
 | `HS2_RESCUE_LATE` (rc15p30) | on (`=0` off) | Kharej | a RESCUE or RREC that arrives after its own retry was answered: the join the user is on is not closed; both stay until new bytes tell which one leads. Counters `late kept / moved / first / retry` on the rescue line. No wire change |
