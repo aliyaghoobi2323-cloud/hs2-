@@ -56,6 +56,6 @@ func (s *Stream) updKeep() {
 			return
 		}
 		s.updSent = seq
-		s.sendUPD(consumed, window, time.After(openCloseTimeout), func() { <-s.updSem })
+		s.sendUPD(consumed, window, time.After(openCloseTimeout), nil, func() { <-s.updSem })
 	}()
 }

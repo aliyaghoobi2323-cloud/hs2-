@@ -182,7 +182,7 @@ func (a *LBAdvert) peerNone() {
 }
 
 // DirectOnly is the paths ("exitIP>iranIP") the Iran side wants to dial
-// itself, always ("dir": "direct").
+// itself, always ("dir": "direct"), or to have split.
 func (h *DirectHub) DirectOnly() map[string]bool {
 	if h == nil {
 		return nil
@@ -191,7 +191,7 @@ func (h *DirectHub) DirectOnly() map[string]bool {
 	defer h.mu.Unlock()
 	m := map[string]bool{}
 	for k, p := range h.m {
-		if p.want == DirDirect {
+		if p.want == DirDirect || p.want == DirSplit {
 			m[k] = true
 		}
 	}

@@ -68,7 +68,7 @@ func jitterDur(d time.Duration) time.Duration {
 // exitPool keeps a dynamic set of reverse dial slots.
 type exitPool struct {
 	turnKeep func(want int) bool // set before start (lb_l83_turn.go)
-	dial func() (dialedLink, error)
+	dial     func() (dialedLink, error)
 	// scoutDial, if set, is dial with a short connect timeout, for the outage
 	// scout (see KharejConfig.RevDialScout).
 	scoutDial func() (dialedLink, error)

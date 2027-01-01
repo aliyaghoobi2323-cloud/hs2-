@@ -90,11 +90,13 @@ func (m *mConn) l604ActiveLocked(got uint64, now time.Time) bool {
 // l604RawKeep (writeRaw با wmu؛ n بایت تازه نوشته شد و هنوز در حلقه نیست).
 func (m *mConn) l604RawKeep(n int) {
 	r := &m.ring
-	if m.iran || !l604On.Load() || !l543On.Load() {
+	// mconn_l109_rawkeep.go
+	full := l109On.Load() && r.n+n > rescueRingCap() && r.n+n > len(r.buf)
+	if m.iran || !full && !l604On.Load() && !m.splitHsLink() || !l543On.Load() { // splitHsLink: mconn_splithalf.go
 		return
 	}
 	t := monoNano(time.Now())
-	if t-r.kAt < int64(l543Every) && r.kAt != 0 {
+	if !full && t-r.kAt < int64(l543Every) && r.kAt != 0 {
 		return
 	}
 	r.kAt = t
@@ -104,6 +106,9 @@ func (m *mConn) l604RawKeep(n int) {
 	}
 	if need := int(w-c) + n; need > rescueRingCap()/2 {
 		r.kWant = max(r.kWant, min((need*3/2+64<<10-1)&^(64<<10-1), l604ConnMax))
+		if full {
+			r.l109Grow(n)
+		}
 	}
 }
 

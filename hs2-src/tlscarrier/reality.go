@@ -568,7 +568,7 @@ func (RealityFront) DialFront(_ context.Context, p DialPath) (*Carrier, error) {
 	if err != nil {
 		return fail(err)
 	}
-	rec, nonce := makeClientAuth(p.Key, ekm)
+	rec, nonce := p.clientAuth(ekm)
 	if _, err := u.Write(rec); err != nil {
 		return fail(err)
 	}
@@ -1577,7 +1577,7 @@ func (r *RealityServer) serveTunnel(ctx context.Context, raw net.Conn, pre []byt
 	realityStats.authed.Add(1)
 	r.Counters.Reality.Add(1)
 	r.Peers.Learn(raw.RemoteAddr())
-	onTunnel((&Carrier{conn: tconn}).kindOf(key, shared))
+	onTunnel((&Carrier{conn: tconn}).kindOf(key, shared, nonce))
 }
 
 // fallback splices client <-> target byte for byte (pending = client bytes

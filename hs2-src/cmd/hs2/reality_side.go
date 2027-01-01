@@ -552,7 +552,11 @@ func frontSideFinding(fc fileConfig, target, area string) []finding {
 	if err != nil {
 		return nil
 	}
-	s := sideOfConfig(fc)
+	return sideFinding(sideOfConfig(fc), host, target, area,
+		tr("pick a target of the listener's side: hs2 reality targets -u U; then hs2 reality front -u U --ip IP reality --target NEW", "هدفی از سمت شنونده انتخاب کنید: hs2 reality targets -u U؛ سپس hs2 reality front -u U --ip IP reality --target NEW"))
+}
+
+func sideFinding(s realitySide, host, target, area, do string) []finding {
 	var r targetCheck
 	applySide(&r, s, frontTargetGeo(host), nil)
 	switch r.SideMatch {
@@ -560,7 +564,7 @@ func frontSideFinding(fc fileConfig, target, area string) []finding {
 		why := strings.Join(append(r.Bad, r.Warn...), "; ")
 		return []finding{{Sev: "WARN", Area: area, What: fmt.Sprintf(tr("reality target %s does not match the listener side", "هدف Reality %s با سمت شنونده همخوان نیست"), target),
 			Why: why,
-			Do:  tr("pick a target of the listener's side: hs2 reality targets -u U; then hs2 reality front -u U --ip IP reality --target NEW", "هدفی از سمت شنونده انتخاب کنید: hs2 reality targets -u U؛ سپس hs2 reality front -u U --ip IP reality --target NEW")}}
+			Do:  do}}
 	case sideMatch:
 		return []finding{{Sev: "OK", Area: area, What: fmt.Sprintf(tr("reality target %s matches the listener side (%s)", "هدف Reality %s با سمت شنونده (%s) همخوان است"), target, r.Listener)}}
 	}

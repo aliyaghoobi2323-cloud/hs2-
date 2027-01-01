@@ -117,3 +117,79 @@ func TestReadDeadlineWithUPDBlocked(t *testing.T) {
 		t.Fatal("Read blocked 3 s past its 300 ms deadline (waiting for the UPD lock)")
 	}
 }
+
+// p102: the deadline set WHILE the Read already waits to send its UPD (a
+// RESCUE that takes the raw reader off a link whose socket write is stuck):
+// the Read returned only at the link's end, 20 s later.
+func TestReadCutWhileUPDBlocked(t *testing.T) {
+	a, b := delayPair(t, 0)
+	g := &gateConn{Conn: b, release: make(chan struct{})}
+	cli, err := Client(a, awConfig(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Server(g, awConfig(newAW(1<<20, 1<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relOnce sync.Once
+	release := func() { relOnce.Do(func() { close(g.release) }) }
+	t.Cleanup(func() { release(); cli.Close(); srv.Close() })
+	cs, err := cli.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Write(make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := srv.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.Read(make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.shut = make(chan struct{})
+	g.mu.Unlock()
+	const size = 32 << 10
+	if _, err := cs.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		rs.bufferLock.Lock()
+		defer rs.bufferLock.Unlock()
+		n := 0
+		for _, x := range rs.buffers {
+			n += len(x)
+		}
+		return n >= size
+	}, "the data at the receiver")
+	got := make(chan int, 1)
+	go func() {
+		sum, buf := 0, make([]byte, size)
+		for sum < size {
+			n, err := rs.Read(buf)
+			sum += n
+			if err != nil {
+				break
+			}
+		}
+		got <- sum
+	}()
+	time.Sleep(200 * time.Millisecond) // it has its bytes and waits to send the UPD
+	select {
+	case <-got:
+		t.Fatal("the Read did not wait for its UPD: not the state the test is about")
+	default:
+	}
+	rs.SetReadDeadline(time.Unix(1, 0))
+	select {
+	case n := <-got:
+		if n == 0 {
+			t.Fatal("the bytes it had taken were not reported")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the Read still waits for the stuck link")
+	}
+}

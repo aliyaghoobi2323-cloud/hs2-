@@ -154,6 +154,23 @@ type Switch struct {
 	opened time.Time // it gets through since
 
 	heal heal // heal83.go
+
+	// switch_fine.go
+	fine, ftcp fineRec // of this carrier, of TCP
+	rtt        float64 // ms, smoothed
+	trial      bool    // in use by the fine rule
+	quietAt    time.Time
+	probeAt    time.Time // the last failed probe began
+
+	shelter bool // on TCP only because no carrier was open (shelter.go)
+	outs    int  // times the path left that shelter ...
+	outAt   time.Time
+
+	// switch_full.go
+	line           fullLine
+	rttNow         float64 // of this carrier, as last told; 0: nothing told
+	rawUp, rawDown float64 // before repair, percent; rawUp -1: not known
+	rawDownAt      time.Time
 }
 
 // viaFlap: HS2_VIA_FLAP=0: a carrier that opens for seconds again and again
@@ -220,6 +237,7 @@ func (s *Switch) Moved(now time.Time, d time.Duration, down, up uint64) {
 // UDPSent notes packets a side (0 Kharej) sent through the carrier and lost.
 func (s *Switch) UDPSent(now time.Time, c AutoConf, side int, n, bad uint64) {
 	s.uw[side&1].Add(now, time.Duration(c.WindowS)*time.Second, float64(n), float64(bad))
+	s.fine.add(now, side&1, float64(n), float64(bad))
 }
 
 // UpFor is how long the carrier has been usable without a break.
@@ -231,7 +249,9 @@ func (s *Switch) UpFor(now time.Time) time.Duration {
 }
 
 // DropTCP forgets what plain TCP lost: its links run the other way now.
-func (s *Switch) DropTCP() { s.tcp, s.tw, s.burst.side = [2]lossWin{}, [2]Win{}, [2]burstSide{} }
+func (s *Switch) DropTCP() {
+	s.tcp, s.tw, s.burst.side, s.ftcp = [2]lossWin{}, [2]Win{}, [2]burstSide{}, fineRec{}
+}
 
 // Sides is each side's loss of TCP and of UDP in percent, -1 unknown.
 func (s *Switch) Sides(now time.Time, c AutoConf) (tcp, udp [2]float64) {
@@ -262,6 +282,11 @@ func (s *Switch) weighed(p [2]float64) float64 {
 func (s *Switch) TCP(now time.Time, dir int, segs, resent uint64) {
 	s.tcp[dir&1].add(now, float64(segs), float64(resent))
 	s.burst.tcp(now, dir&1, float64(segs), float64(resent))
+	s.ftcp.add(now, dir&1, float64(segs), float64(resent))
+	if viaFull {
+		s.line.pend.segs[dir&1] += float64(segs)
+		s.line.pend.bad[dir&1] += min(float64(resent), float64(segs))
+	}
 	if s.Score {
 		s.tw[dir&1].Add(now, s.win, float64(segs), float64(resent))
 	}
@@ -349,6 +374,7 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 			return set(false, "hs2 does not answer inside %s", s.wordOf(via))
 		}
 		s.died = true
+		defer func() { s.shelter = via == "auto" }()
 		if via == protoGRE || s.GRE {
 			return set(false, "GRE does not get through")
 		}
@@ -374,6 +400,9 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 		}
 		return false
 	}
+	if to := s.leaveShelter(now, c, loss, false, s); to != nil {
+		return set(true, shelterWhy, to.word())
+	}
 	if !s.Since.IsZero() && now.Sub(s.Since) < time.Duration(c.HoldS)*time.Second {
 		return false
 	}
@@ -387,7 +416,7 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 		}
 		return false
 	}
-	if !s.good.IsZero() && now.Sub(s.good) >= time.Duration(c.BackS)*time.Second {
+	if !s.good.IsZero() && now.Sub(s.good) >= time.Duration(c.BackS)*time.Second && s.tcpNoWorse(now, s) {
 		return set(false, "TCP healthy for %ds (loss %.1f%%)", c.BackS, loss)
 	}
 	if s.burstLeaves(now, win) {
@@ -414,7 +443,7 @@ func (s *Switch) word() string {
 }
 
 func (s *Switch) set(now time.Time, on bool, why string) bool {
-	s.On, s.Since, s.Why = on, now, why
+	s.On, s.Since, s.Why, s.trial, s.shelter = on, now, why, false, false
 	s.good, s.firstBad = time.Time{}, time.Time{}
 	if on {
 		s.heal.byDial, s.heal.proved, s.heal.refAt, s.heal.refN = false, false, time.Time{}, 0
@@ -454,6 +483,7 @@ func (s *Switch) health(now time.Time, via string, c AutoConf, usable bool, udpL
 	}
 	if !usable {
 		s.upSince, s.udp, s.uw = time.Time{}, lossWin{}, [2]Win{}
+		s.fine.drop()
 	} else {
 		if s.upSince.IsZero() {
 			s.upSince = now

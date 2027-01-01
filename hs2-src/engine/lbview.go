@@ -45,11 +45,13 @@ type LBPathView struct {
 	Target   int      `json:"target"`                  // links its share asks for now
 	Links    int      `json:"links"`                   // live links on it (dials in flight excluded)
 	Direct   int      `json:"direct_links,omitempty"`  // ... of them dialed by the Iran side (l689)
+	Split    int      `json:"split_links,omitempty"`   // ... of them one connection each way (lb_split.go)
 	Dir      string   `json:"dir,omitempty"`           // configured direction, when this side knows it (l689)
 	UDP      int      `json:"udp_links,omitempty"`     // ... of them inside a TCP-over-UDP carrier (lb_tou.go)
 	GRE      int      `json:"gre_links,omitempty"`     // ... of those: the carrier is GRE
 	Via      string   `json:"via,omitempty"`           // configured carrier, when this side knows it: tcp | udp | auto
 	Serving  int      `json:"serving"`                 // ... taking new connections
+	OldWay   int      `json:"old_way,omitempty"`       // edge, a path on split: ... of these not split (lb_l105_way.go)
 	Users    int      `json:"users"`                   // user connections on it
 	DownMbit float64  `json:"down_mbit"`               // Kharej → Iran, last lbViewWindow
 	UpMbit   float64  `json:"up_mbit"`                 // Iran → Kharej
@@ -103,6 +105,7 @@ type pathLink struct {
 	rx, tx        uint64 // payload bytes this side received / sent
 	users         int
 	direct        bool // l689: the Iran side dialed it
+	split         bool // one connection each way (lb_split.go)
 	gre           bool // ... of GRE
 	udp           bool // inside a TCP-over-UDP carrier (lb_tou.go)
 	ts            tcpStat
@@ -110,6 +113,7 @@ type pathLink struct {
 	peerRt        uint64 // edge: the exit's cumulative retransmits (this side's rx loss)
 	peerOK        bool
 	serving       bool
+	oldWay        bool
 	degraded      bool
 	draining      bool
 	suspect       bool
@@ -258,6 +262,9 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		if l.direct {
 			r.Direct++
 		}
+		if l.split {
+			r.Split++
+		}
 		if l.udp {
 			r.UDP++
 		}
@@ -267,6 +274,9 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		r.Users += l.users
 		if l.serving {
 			r.Serving++
+		}
+		if l.oldWay {
+			r.OldWay++
 		}
 		if l.degraded {
 			r.Degraded++
@@ -351,6 +361,7 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		tot.Target += r.Target
 		tot.Links += r.Links
 		tot.Direct += r.Direct
+		tot.Split += r.Split
 		tot.Serving += r.Serving
 		tot.Users += r.Users
 		tot.Degraded += r.Degraded
@@ -517,7 +528,7 @@ func meterLinks(ms []*linkMeter, keyOf func(*linkMeter) string) []pathLink {
 		}
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: m, path: k, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp, gre: m.gre}
+			users: int(m.users.Load()), serving: true, direct: m.direct, split: m.split, udp: m.udp, gre: m.gre}
 		if m.tcp != nil {
 			pl.ts, pl.tsOK = tcpStats(m.tcp)
 		}
@@ -593,7 +604,7 @@ func (b *LB) viewLinks() []pathLink {
 		m := x.h.mtr
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: x.key, path: x.path, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp, gre: m.gre}
+			users: int(m.users.Load()), serving: true, direct: m.direct, split: m.split, udp: m.udp, gre: m.gre}
 		if x.h.stats != nil {
 			pl.ts, pl.tsOK = x.h.stats()
 		}
@@ -627,13 +638,13 @@ func (m *LinkManager) viewLinks(keyOf func(ml *managedLink) string) []pathLink {
 		if !ml.link.Alive() {
 			continue
 		}
-		pl := pathLink{key: ml, users: int(ml.users.Load()), serving: ml.serving(), degraded: ml.degraded,
+		pl := pathLink{key: ml, users: int(ml.users.Load()), serving: ml.serving(), oldWay: ml.serving() && !ml.steer.off && m.oldSplitLocked(ml), degraded: ml.degraded,
 			draining: ml.draining, suspect: ml.suspect, retiring: ml.retiring && !ml.degraded && !ml.draining,
 			picks: ml.steer.picksAll + uint64(ml.fpPicks.Load()), stripeDl: ml.steer.stripeDl}
 		if ml.mtr != nil {
 			pl.local, pl.remote = pathIPs(ml.mtr.path)
 			pl.path = ml.mtr.path
-			pl.direct = ml.mtr.direct
+			pl.direct, pl.split = ml.mtr.direct, ml.mtr.split
 			pl.udp, pl.gre = ml.mtr.udp, ml.mtr.gre
 			pl.rx, pl.tx = ml.mtr.rdBytes.Load(), ml.mtr.wrBytes.Load()
 			pl.peerOK = ml.mtr.peerSeen.Load()

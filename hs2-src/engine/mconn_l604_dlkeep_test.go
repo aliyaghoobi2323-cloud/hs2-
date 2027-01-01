@@ -187,9 +187,10 @@ func TestL604RawRescue(t *testing.T) {
 			l597Keys(t, false, true)
 			ok, o5 := l604On.Load(), l543On.Load()
 			l604On.Store(on)
+			o9 := l109On.Swap(false) // آن هم همین بایت‌ها را نگه می‌دارد
 			l543On.Store(true)
 			om := *darkcallMarksP.Load()
-			t.Cleanup(func() { l604On.Store(ok); l543On.Store(o5); darkcallMarksSet(om) })
+			t.Cleanup(func() { l109On.Store(o9); l604On.Store(ok); l543On.Store(o5); darkcallMarksSet(om) })
 			n, iran, exit := newRescuePair(t)
 			a := randBytes(300, 1)
 			both(t, func() error { return xfer(iran, a, 1000, 0) }, func() error { return readN(exit, a) })

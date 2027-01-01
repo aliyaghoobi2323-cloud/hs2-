@@ -8,8 +8,10 @@ package main
 //	hs2 lb history -u U [--hours 24]              cut / recovery / flap events per path
 //	hs2 lb suggest -u U [--peer IP]               ping the peer(s) from every local IP, rank, suggest the primary
 //	hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tls]
-//	hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT]]  who dials this path (Iran; lb_direct.go)
+//	hs2 lb dir     -u U --ip X reverse|direct|auto|split [--host DOMAIN[:PORT]]  who dials this path (Iran; lb_direct.go)
 //	hs2 lb direct-listen -u U --cert F --key F [--port N] | off            Kharej: accept direct paths
+//	hs2 lb direct-listen -u U --front reality --site HOST[:443] [--port N] ... without domain or certificate (lb_directfront.go)
+//	hs2 lb direct-code -u U [CODE]                                         its public key by hand (Kharej prints, Iran takes)
 //	hs2 lb remove-ip -u U --ip X
 //	hs2 lb mode    -u U fixed|auto
 //	hs2 lb weights -u U ip=w,ip=w… | --equal
@@ -37,6 +39,7 @@ import (
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/engine"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
 )
 
 var (
@@ -71,6 +74,8 @@ func lbCmd(args []string) {
 		lbSuggestCmd(rest)
 	case "parks":
 		lbParksCmd(rest)
+	case "direct-code":
+		os.Exit(lbDirectCodeCmd(rest))
 	case "status": // the same as show: paths, direction, carrier
 		lbShowCmd(rest)
 	case "add-ip", "remove-ip", "mode", "weights", "park", "unpark", "dir", "direct-listen", "via", "udp-listen":
@@ -268,7 +273,7 @@ func lbShowCmd(args []string) {
 		}
 		return
 	}
-	_, fc, _ := loadUnit(*unit)
+	path, fc, _ := loadUnit(*unit)
 	ls, ok := lbStatusOf(*unit)
 	fmt.Println(lbLiveSummary(fc, ls, ok))
 	if !ok {
@@ -280,6 +285,9 @@ func lbShowCmd(args []string) {
 	}
 	fmt.Print(renderLBTable(ls, h))
 	for _, l := range touLines(ls.lbStatus) {
+		fmt.Println(l)
+	}
+	if l := directFrontLine(fc, readDirectFront(directFrontPath(path), lbPeerKey(fc))); l != "" {
 		fmt.Println(l)
 	}
 	if ps := loadParks(*unit); len(ps) > 0 {
@@ -1081,9 +1089,13 @@ func lbChangeCmd(sub string, args []string) int {
 	sni := fs.String("sni", "", "add-ip: SNI on this IP (TLS)")
 	cert := fs.String("cert", "", "add-ip: certificate on this IP (listening side)")
 	key := fs.String("key", "", "add-ip: key on this IP")
-	front := fs.String("front", "tls", "add-ip: front on this IP (tls; then hs2 reality front … for reality / both)")
-	host := fs.String("host", "", "dir / add-ip --dir: the Kharej server's domain[:port], several comma separated (direct and auto need it)")
-	dirF := fs.String("dir", "", "add-ip: direction of this IP (Iran server): reverse | direct | auto")
+	front := fs.String("front", "tls", "add-ip: front on this IP (tls; then hs2 reality front … for reality / both); direct-listen: tls (--cert, --key) or reality (--site)")
+	site := fs.String("site", "", "direct-listen --front reality: the real site strangers are shown, HOST[:443]")
+	newKey := fs.Bool("new-key", false, "direct-listen --front reality: make a new key pair and short id")
+	force := fs.Bool("force-target", false, "direct-listen --front reality: accept a site the check rejects (not recommended)")
+	skip := fs.Bool("skip-check", false, "direct-listen --front reality: do not check the site (offline)")
+	host := fs.String("host", "", "dir / add-ip --dir: the Kharej server's domain[:port], several comma separated (needed when its direct listener has a certificate; with the REALITY front there: an IP address[:port], or nothing for all its addresses)")
+	dirF := fs.String("dir", "", "add-ip: direction of this IP (Iran server): reverse | direct | auto | split")
 	ports := portList{}
 	fs.Var(&ports, "port", "direct-listen, udp-listen: port (default: the tunnel's port); udp-listen takes several, comma separated: each path uses the one that loses least")
 	tf := touFlags(fs)
@@ -1171,14 +1183,16 @@ func lbChangeCmd(sub string, args []string) int {
 		nb, err = withOwnList(cur, rfc, func(l []lbIP) ([]lbIP, error) { return removeIP(l, *ip) })
 	case "dir": // l689: who dials this path (lb_direct.go)
 		if len(pos) != 1 {
-			fmt.Println("usage: hs2 lb dir -u U --ip IP reverse|direct|auto [--host DOMAIN[:PORT]]")
+			fmt.Println("usage: hs2 lb dir -u U --ip IP reverse|direct|auto|split [--host DOMAIN|IP[:PORT]]")
 			return 2
 		}
 		if fc.Mode != "dial" {
 			fmt.Println(tr("ERROR: the direction is set on the Iran server, for its own addresses", "خطا: جهت مسیر روی سرور ایران و برای نشانی‌های همان سرور تنظیم می‌شود"))
 			return 1
 		}
-		nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) { return setDirIP(fc, l, *ip, pos[0], *host) })
+		nb, err = withOwnList(cur, fc, func(l []lbIP) ([]lbIP, error) {
+			return setDirIP(fc, l, *ip, pos[0], *host, realityOnly(readDirectFront(directFrontPath(path), lbPeerKey(fc))) != nil)
+		})
 	case "via": // what carries this path (lb_tou.go)
 		nb, err = viaChange(cur, fc, *ip, pos, tf)
 		after = func() { touUnit(path) }
@@ -1186,41 +1200,31 @@ func lbChangeCmd(sub string, args []string) int {
 		nb, err = udpListenChange(cur, fc, *ip, ports, pos, tf)
 		after = func() { touUnit(path) }
 	case "direct-listen": // l689: Kharej's listener for the direct paths
-		off := len(pos) == 1 && pos[0] == "off"
-		if !off && (*cert == "" || *key == "") {
-			fmt.Println("usage: hs2 lb direct-listen -u U --cert FILE --key FILE [--port N] | off")
+		o := directListenOpts{off: len(pos) == 1 && pos[0] == "off", front: *front, site: *site, cert: *cert, key: *key, port: ports.first(), newKey: *newKey, force: *force}
+		real := o.front == tlscarrier.FrontReality
+		if !o.off && (!real && (o.front != tlscarrier.FrontTLS || *cert == "" || *key == "" || *site != "") || real && (*cert != "" || *key != "")) {
+			fmt.Println("usage: hs2 lb direct-listen -u U --cert FILE --key FILE [--port N]\n       hs2 lb direct-listen -u U --front reality --site HOST[:443] [--port N] [--new-key]\n       hs2 lb direct-listen -u U off")
 			return 2
 		}
-		m, e := loadConfigMap(cur)
-		if e != nil || !lbOn(fc) {
-			fmt.Println(tr("ERROR: lb is off — add a local IP first", "خطا: lb خاموش است — اول یک IP محلی اضافه کنید"))
-			return 1
+		if len(ports) > 1 {
+			fmt.Println("ERROR: direct-listen takes one port")
+			return 2
 		}
-		if !off {
+		if !o.off && !real {
 			if _, e := newCertReloader(*cert, *key); e != nil {
 				fmt.Printf(tr("ERROR: certificate: %v\n", "خطا: گواهی: %v\n"), e)
 				return 1
 			}
 		}
-		lb := *fc.LB
-		lb.Direct = nil
-		if !off {
-			if len(ports) > 1 {
-				fmt.Println("ERROR: direct-listen takes one port")
-				return 2
+		if nb, err = directListenChange(cur, fc, o); err == nil && real && !o.off {
+			if !*skip && !checkDirectSite(nb, *force) {
+				return 1
 			}
-			lb.Direct = &lbDirectListen{Port: ports.first(), CertFile: *cert, KeyFile: *key}
-		}
-		nfc := fc
-		nfc.LB = &lb
-		if e := validateLB(nfc); e != nil {
-			fmt.Println("ERROR: " + e.Error())
-			return 1
-		}
-		m["lb"] = lb
-		nb, err = marshalConfig(m)
-		if err == nil {
-			nb = keepPrivateKeys(cur, nb)
+			after = func() {
+				fmt.Println("The Iran server learns the key, the port and this server's addresses by itself over a running link (within about 10 s). There: hs2 lb dir -u U --ip IP direct|auto|split (no --host needed).")
+				fmt.Println("Only if no link comes up at all: run `hs2 lb direct-code` here and the command it prints there.")
+				fmt.Println("Before going back to an older hs2 on this server: hs2 lb direct-listen with --cert/--key, or off.")
+			}
 		}
 	case "mode":
 		if len(pos) != 1 || (pos[0] != "fixed" && pos[0] != "auto") {

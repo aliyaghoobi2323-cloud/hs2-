@@ -33,6 +33,9 @@ var viaSide = os.Getenv("HS2_VIA_SIDE") != "0"
 
 // Probed notes a probe of plain TCP begun at start: ok, its data arrived.
 func (s *Switch) Probed(start time.Time, ok bool) {
+	if !ok {
+		s.probeAt = maxTime(s.probeAt, start)
+	}
 	switch {
 	case ok:
 		s.TCPAlive()
@@ -44,10 +47,10 @@ func (s *Switch) Probed(start time.Time, ok bool) {
 }
 
 // TCPAlive: something arrived over plain TCP.
-func (s *Switch) TCPAlive() { s.fails, s.failAt = 0, time.Time{} }
+func (s *Switch) TCPAlive() { s.fails, s.failAt, s.quietAt = 0, time.Time{}, time.Time{} }
 
 func (s *Switch) tcpDead(now time.Time) bool {
-	return s.fails >= deadProbe && now.Sub(s.failAt) >= deadFor
+	return s.fails >= deadProbe && now.Sub(s.failAt) >= deadFor || s.quietDead(now)
 }
 
 // tcpFresh: enough of what each side sent over TCP lately arrived.
@@ -104,6 +107,9 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 	win := time.Duration(c.WindowS) * time.Second
 	uOK, loss, full := u.health(now, "auto", c, uOK, uLoss)
 	gOK, _, _ = g.health(now, "auto", c, gOK, gLoss)
+	if viaFull {
+		u.line.note(now, u, g)
+	}
 	dead := u.tcpDead(now)
 	if dead {
 		loss, full = 100, true
@@ -127,7 +133,11 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		if !ok(x) || now.Sub(x.upSince) < up {
 			return -1
 		}
-		return x.carried(now, win, pkts)
+		p := x.carriedBy(now, win, pkts)
+		if f := x.fine.floorNow(now); !urgent && min(p[0], p[1]) >= 0 {
+			p[0], p[1] = max(p[0], f[0]), max(p[1], f[1])
+		}
+		return x.weighed(p)
 	}
 	// soon: UDP works but has not run long enough to be judged. GRE does not
 	// overtake it by the seconds it came up earlier.
@@ -172,7 +182,13 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 	case g.On && !u.On:
 		cur, other = g, u
 	case !u.On:
+		if to := u.leaveShelter(now, c, loss, false, u, g); to != nil {
+			return to.set(now, true, fmt.Sprintf(shelterWhy, to.word()))
+		}
 		if held && !dead {
+			return false
+		}
+		if viaFull && !dead && u.line.full(now) {
 			return false
 		}
 		var xs, ys []*Switch
@@ -190,7 +206,15 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		if to, l := best(c.LossPct, false, ys...); to != nil {
 			return to.set(now, true, fmt.Sprintf("%s, %s %.1f%%", burstWhy, to.word(), l))
 		}
-		return false
+		if dead {
+			return false
+		}
+		to, why, yes := fineMove(now, last, nil, u, g, ok, soon(), win, time.Duration(c.HoldS)*time.Second)
+		if yes {
+			to.set(now, true, why)
+			to.trial = true
+		}
+		return yes
 	case g.On: // never both
 		g.set(now, false, "UDP is in use")
 	}
@@ -199,7 +223,17 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		if to != nil {
 			to.set(now, true, why)
 		}
+		u.shelter = to == nil && !ok(cur)
 		return true
+	}
+	fine := func() bool {
+		to, why, yes := fineMove(now, last, cur, u, g, ok, false, win, time.Duration(c.HoldS)*time.Second)
+		if yes {
+			if move(why, to); to != nil {
+				to.trial = true
+			}
+		}
+		return yes
 	}
 	if !ok(cur) {
 		why := cur.word() + " does not get through"
@@ -209,6 +243,11 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 			cur.died, cur.deaths, cur.diedAt = true, cur.deaths+1, now
 		}
 		if loss >= 0 && loss < c.LossPct && u.tcpFresh(now, win) {
+			if viaFine && (loss >= fineLow || u.fails > 0) { // the other one may be better than such a TCP
+				if to, l := best(c.LossPct, true, other); to != nil && (u.fails > 0 || l <= loss-fineGain) {
+					return move(fmt.Sprintf("%s, %s %.1f%%", why, to.word(), l), to)
+				}
+			}
 			return move(why, nil)
 		}
 		limit := c.LossPct // TCP not known: the other one must be well by itself
@@ -218,13 +257,17 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		to, l := best(limit, true, other)
 		if to != nil {
 			why = fmt.Sprintf("%s, %s %.1f%%", why, to.word(), l)
+		} else if u.shelter = true; viaShelter { // not by way of a bad TCP when the other one would leave it at once
+			if to = u.leaveShelter(now, c, loss, true, other); to != nil {
+				why = fmt.Sprintf("%s and TCP is bad, %s is open", why, to.word())
+			}
 		}
 		return move(why, to)
 	}
 	if held {
-		return false
+		return fine()
 	}
-	if !u.good.IsZero() && now.Sub(u.good) >= time.Duration(c.BackS)*time.Second {
+	if !u.good.IsZero() && now.Sub(u.good) >= time.Duration(c.BackS)*time.Second && cur.tcpNoWorse(now, u) {
 		return move(fmt.Sprintf("TCP healthy for %ds (loss %.1f%%)", c.BackS, loss), nil)
 	}
 	l := cur.carried(now, win, switchMinSegs)
@@ -239,13 +282,17 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 		}
 		if !viaSide || !u.good.IsZero() || lossOf(other, false) < 0 ||
 			other.left > 0 && now.Sub(other.leftAt) < time.Duration(c.HoldS)*time.Second<<min(other.left, 3) {
-			return false
+			return fine()
 		}
 		a, b := cur.carriedBy(now, win, switchMinSegs), other.carriedBy(now, win, switchMinSegs)
+		if f := other.fine.floorNow(now); min(b[0], b[1]) >= 0 {
+			b[0], b[1] = max(b[0], f[0]), max(b[1], f[1])
+		}
 		if !oneSided(a, b, c.LossPct, c.Better) {
-			return false
+			return fine()
 		}
 		cur.left, cur.leftAt = cur.left+1, now
+		cur.fine.left(now, now.Add(-win), false)
 		return move(fmt.Sprintf("%s loses %.1f%% one way, %s %.1f%%", cur.word(), max(a[0], a[1]), other.word(), max(b[0], b[1])), other)
 	}
 	tcpOK := full && loss >= 0 && loss <= l*c.Better
@@ -255,5 +302,5 @@ func Tick3(now time.Time, c AutoConf, u, g *Switch, uOK bool, uLoss float64, gOK
 	if tcpOK {
 		return move(fmt.Sprintf("%s loses %.1f%%, TCP %.1f%%", cur.word(), l, loss), nil)
 	}
-	return false
+	return fine()
 }

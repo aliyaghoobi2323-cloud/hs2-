@@ -405,12 +405,15 @@ type rescueState struct {
 	rscAband   []*msub       // Iran: rescue joins a retry replaced (rs169: their answer still counts; closed at the end)
 	rscSrv     rescueServed  // Kharej: the answer given (rs169: a repeated RESCUE gets it again)
 	rscFreshI  bool          // Iran: the RESCUE went on a role-4 join (rs169: so does its retry)
+	splitHs    bool          // Iran: a rescue in the upgrade began (mconn_splithalf.go)
 	lateState                // HS2_RESCUE_LATE (mconn_rescue_late.go)
 	rrState                  // er97: records-mode rescue (mconn_rescue_rec.go)
 	rstState                 // rr155: unclean sub death (mconn_rescue_rst.go)
 	l627State                // l627 (mconn_l627_keeprec.go)
 	l637State                // l637 (mconn_l637_hcwake.go)
 	l620State                // l620 (mconn_l620_softhc.go, mconn_l620_keepans.go)
+	l102HoldSt               // mconn_l102_hold.go
+	l102RstSt                // mconn_l102_rst.go
 	l580State                // l580: a raw call watched by its own link (mconn_l580_callsoon.go)
 }
 
@@ -526,7 +529,7 @@ func rescueLogLine() string {
 		s.rings.Load(), s.mem.Load()>>10, s.trigger.Load(), s.started.Load(), s.acked.Load(), s.served.Load(),
 		s.noCover.Load(), s.failed.Load(), s.limited.Load(), s.overCap.Load(), s.resent.Load()>>10, s.joins.Load(), s.sameP.Load(), s.silentJ.Load(),
 		s.joinEnded.Load(), mconnStat.joinMissed.Load(), s.lostJoin.Load(), s.refused.Load(), s.cutSlow.Load(), s.endWait.Load(), s.fresh.Load(), s.freshNew.Load(), s.nak.Load(), s.nakd.Load(),
-		jm271Stat.sent.Load(), jm271Stat.limited.Load())
+		jm271Stat.sent.Load(), jm271Stat.limited.Load()) + l109LogPart()
 }
 
 // rescueSweep frees rings idle for rescueKeep and those of connections that
@@ -546,7 +549,7 @@ func rescueSweep(now time.Time) {
 		// er94: a rescue is under way (Iran resends from the ring on the ACK;
 		// the ACK/NAK handlers and the end hook free it). Atomic: the sweeper
 		// holds wmu here and must not wait for mu.
-		waiting := m.rscCut.Load()
+		waiting := m.rscCut.Load() || !ended && m.splitHsKeep(now)
 		switch {
 		case waiting && !ended:
 			// keep it (er94 lab B95: 24-29 per run "nocover" on the ACK, the
@@ -773,6 +776,7 @@ func (m *mConn) rescueSwitched(next uint64) {
 	m.rmu.Unlock()
 	close(m.rscDone)
 	m.l597RawWake() // l597: an exit's reader and writer wait for this
+	m.l102RstWake()
 }
 
 // abandonRawLocked (under mu): the first sub carries nothing more.
@@ -823,6 +827,7 @@ func (m *mConn) rescueStart() (gave bool) {
 			}
 		}
 	}
+	avoid = l102Avoid(avoid)
 	p := callPathOf(m.raw1.key)
 	if l, ok := m.raw1.key.(Link); ok && p == "" {
 		if mtr := linkMeterOf(l); mtr != nil {
@@ -955,6 +960,11 @@ func (m *mConn) onRescue(s *msub, bi, ri uint64) bool {
 	if !m.iran && m.rscPhase == 2 && m.rscSrv.set && m.rscSub != nil && s != m.rscSub && bi == m.rscSrv.bi && ri == m.rscSrv.ri {
 		return m.rescueRepeatLocked(s) // rs169 (H1): Iran's retry of a RESCUE served here
 	}
+	if m.splitHsServeOKLocked(s, bi) { // the upgrade runs or ran: mconn_splithalf.go
+		m.mu.Unlock()
+		m.splitHsServe(s, bi, ri)
+		return true
+	}
 	if m.l620Data != nil { // HS2_L620_KEEPANS (mconn_l620_keepans.go)
 		ok := m.l620ServeLocked(s, bi, ri)
 		m.mu.Unlock()
@@ -1069,6 +1079,10 @@ func (m *mConn) onRescueAck(s *msub, bk, rk uint64) bool {
 	m.wmu.Unlock()
 	rescueStat.acked.Add(1)
 	rtrace("%x iran ACK(%d,%d) after %v%s", m.id, bk, rk, time.Since(m.rscT0).Round(time.Millisecond), tg)
+	if m.splitHs { // its writer runs already (mconn_splithalf.go)
+		go m.subDied(old, errSplitHsLeft)
+		return true
+	}
 	go old.close()
 	return true
 }

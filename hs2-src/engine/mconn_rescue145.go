@@ -234,7 +234,7 @@ func (m *mConn) rescueRetry(s *msub) {
 			avoid = append(avoid, avoidKey(l))
 		}
 	}
-	avoid = rescueJoinAvoid(avoid, []any{dead, m.rscOld.key}, silent)
+	avoid = l102Avoid(rescueJoinAvoid(avoid, []any{dead, m.rscOld.key}, silent))
 	if p := callPathOf(dead); p != "" {
 		avoid = append(avoid, callStuckMark{path: p})
 	} else if l, ok := dead.(Link); ok {

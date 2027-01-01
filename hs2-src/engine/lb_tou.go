@@ -65,6 +65,11 @@ type TouBlock struct {
 	// Fall: this side knows lb_dirfall.go. Kharej: "domain:port" of its direct
 	// listener; Iran: "1"
 	Fall string `json:"fall,omitempty"`
+	// FallSplit (Kharej): it may ask for split in an emergency (lb_l105_fallsplit.go)
+	FallSplit bool `json:"fall_split,omitempty"`
+
+	// Direct (Kharej): its listener for the links Iran dials (cmd/hs2/lb_directfront.go).
+	Direct *DirectSay `json:"direct,omitempty"`
 
 	// Iran
 	Want map[string]string `json:"want,omitempty"` // its address -> udp | auto | gre
@@ -80,6 +85,8 @@ type TouBlock struct {
 	UpID int64                `json:"up_id,omitempty"`
 	// Sent: path -> packets Iran's carrier sent and lost since its start
 	Sent map[string][2]uint64 `json:"sent,omitempty"`
+	// Raw: path -> what Iran misses of Kharej's packets there before repair, %
+	Raw map[string]float64 `json:"raw,omitempty"`
 	// Split: this side knows GRE whose two directions take different ways
 	// (tou/split.go), and allows it. UpVia: path -> the way Iran's packets go.
 	// UpTo: Kharej's addresses that take them, one IPv4 and one IPv6.
@@ -90,6 +97,16 @@ type TouBlock struct {
 	Dirs   map[string]string `json:"dirs,omitempty"`   // "iranIP>exitIP" -> dir=auto: the numbers and why
 	Listen bool              `json:"listen,omitempty"` // it has a UDP port open
 	Pairs  []TouPair         `json:"pairs,omitempty"`
+	// TCPBad: paths whose plain TCP loses much of what Iran sends, or is shut
+	TCPBad map[string]bool `json:"tcp_bad,omitempty"`
+}
+
+// DirectSay is what Iran needs to dial Kharej's direct listener: its port, its
+// front (the public parts) and, with the reality front, its addresses.
+type DirectSay struct {
+	Port  int                      `json:"port"`
+	Front *tlscarrier.FrontProfile `json:"front"`
+	IPs   []string                 `json:"ips,omitempty"`
 }
 
 // ConnSegs: data segments c sent so far, and how many of them again.
@@ -407,7 +424,7 @@ func (b *LB) afreshLocked(name string) {
 
 // onCarrierLocked: a link runs over what carries its path's new links.
 func (b *LB) onCarrierLocked(name string, m *linkMeter) bool {
-	if d, ok := b.turnedDir[name]; ok && !m.udp && m.direct != d {
+	if d, ok := b.turnedDir[name]; ok && !m.udp && linkWay(m) != d {
 		return false // lb_dirfall.go: a link of the direction that was left
 	}
 	return m.udp == b.carrier[name] && (!m.udp || m.gre == b.carrierGRE[name])

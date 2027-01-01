@@ -1,9 +1,12 @@
 package tou
 
 import (
+	"fmt"
 	"math/rand"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +25,12 @@ type portNet struct {
 	shut   []uint16
 	down   bool // the limit counts on the way back too
 	load   int  // data packets a second from i
+	why    []string
+	burst  int // so many at once from r every second
+	lose   float64
+	bad    uint16 // this port loses badP of what goes to it, at random
+	badP   float64
+	badD   float64 // and so much of what comes from it
 	rtt    time.Duration
 	wire   []flying
 	from   uint16 // where r sends from
@@ -51,6 +60,9 @@ func newPortNet(t *testing.T, alts ...uint16) *portNet {
 
 func (n *portNet) put(b []byte, port uint16, back bool) {
 	if b == nil || slices.Contains(n.shut, port) {
+		return
+	}
+	if n.rnd.Float64() < n.lose || !back && port == n.bad && n.rnd.Float64() < n.badP || back && port == n.bad && n.rnd.Float64() < n.badD {
 		return
 	}
 	if (!back || n.down) && !slices.Contains(n.free, port) {
@@ -95,6 +107,11 @@ func (n *portNet) run(d time.Duration) {
 			n.i.c.TxPkts.Add(1)
 			n.put(dataMsg(n.r, tcpPkt("10.77.0.2", "10.77.0.1", 443, 50000, 100), n.now), n.from, true)
 		}
+		if n.burst > 0 && n.now.Add(-step).Second() != n.now.Second() {
+			for range n.burst {
+				n.put(dataMsg(n.r, tcpPkt("10.77.0.2", "10.77.0.1", 443, 50000, 1200), n.now), n.from, true)
+			}
+		}
 		if n.now.UnixMilli()/5%8 != 0 {
 			continue
 		}
@@ -109,6 +126,7 @@ func (n *portNet) run(d time.Duration) {
 		}
 		if moved {
 			n.moves = append(n.moves, w.port())
+			n.why = append(n.why, fmt.Sprintf("%.1fs to %d: %s, tr %+v", n.now.Sub(n.i.start).Seconds(), w.port(), w.why, n.i.trouble(n.now)))
 			n.i.toPort(w.port())
 		}
 	}
@@ -134,7 +152,7 @@ func TestPortsLimitShowsUnderLoad(t *testing.T) {
 	}
 	ps, _, _ := n.i.ports.Load().status(n.now.Sub(n.i.start))
 	s := PortsText(ps)
-	if !strings.HasPrefix(s, "UDP port 7004 in use (loss 0%), 7001 (loss ") || !strings.Contains(s, "left for its loss, not again for") {
+	if !strings.HasPrefix(s, "UDP port 7004 in use (loss 0% now), 7001 (loss ") || !strings.Contains(s, "left for its loss, not again for") {
 		t.Fatal(s)
 	}
 	// that one is limited in turn and another is free: it goes there, not back
@@ -251,5 +269,204 @@ func TestPortsPeerWithoutTests(t *testing.T) {
 	}
 	if ps, _, _ := w.status(9 * time.Minute); ps[0].Loss != -1 {
 		t.Fatalf("%+v", ps)
+	}
+}
+
+// A limited port under little traffic: pages and small downloads come in
+// bursts, which it drops, while the even test packets get through.
+func TestPortsOwnLoss(t *testing.T) {
+	for _, x := range []struct{ load, burst int }{{15, 50}, {5, 120}, {1500, 0}} {
+		slow, worst := 0, time.Duration(0)
+		for seed := range 10 {
+			n := newPortNet(t, 7002, 7003, 7004, 7005)
+			n.rnd = rand.New(rand.NewSource(int64(seed)))
+			n.down, n.free = true, []uint16{7001, 7002, 7003, 7004, 7005}
+			n.load, n.burst = x.load, x.burst
+			n.rate = []float64{250e3, 180e3}[seed%2]
+			n.run(30*time.Second + time.Duration(seed)*430*time.Millisecond)
+			if len(n.moves) != 0 {
+				t.Fatal("moved with nothing lost", n.moves)
+			}
+			n.free = []uint16{7004}
+			d := time.Duration(0)
+			for ; d < time.Minute && n.i.dst.Load().Port() != 7004; d += 250 * time.Millisecond {
+				n.run(250 * time.Millisecond)
+			}
+			took := n.moves
+			if worst = max(worst, d); d > 15*time.Second {
+				slow++
+				t.Log(x, seed, d, took, n.i.ports.Load().why)
+			}
+			n.run(2 * time.Minute)
+			if n.i.dst.Load().Port() != 7004 || len(n.moves) > 2 {
+				t.Error(x, seed, strings.Join(n.why, "\n"))
+			}
+		}
+		t.Log(x, "slowest", worst, "over 15 s:", slow)
+		if slow > 0 {
+			t.Errorf("%v: %d of 10 took over 15 s", x, slow)
+		}
+	}
+}
+
+// Loss of the whole route, the same on every port, moves nothing.
+func TestPortsRouteLoss(t *testing.T) {
+	for _, x := range []struct{ load, burst int }{{15, 50}, {300, 50}} {
+		for seed, lose := range []float64{0.01, 0.02, 0.03, 0.03, 0.03} {
+			n := newPortNet(t, 7002, 7003, 7004, 7005)
+			n.rnd = rand.New(rand.NewSource(int64(seed)))
+			n.free = []uint16{7001, 7002, 7003, 7004, 7005}
+			n.load, n.burst, n.lose = x.load, x.burst, lose
+			n.run(10 * time.Minute)
+			t.Log(x, lose, n.moves, n.probes)
+			if len(n.moves) != 0 {
+				t.Error(x, seed, lose, n.moves, n.i.ports.Load().why)
+			}
+		}
+	}
+}
+
+// Every burst is cut by a queue of the route, whatever the port: some ports are
+// tried for it, not one after the other for ever.
+func TestPortsOwnLossOfRoute(t *testing.T) {
+	a, b := [2]tally{}, [2]tally{{1000, 200}}
+	if s := ownLoss(a, b); s.n == 0 || s.sure() < 15 || s.sure() > 20 {
+		t.Fatal(s)
+	}
+	if s := ownLoss(b, a); s.n != 0 || s.sure() != 0 {
+		t.Fatal("another session", s)
+	}
+	w := newPorts(7001)
+	w.set([]uint16{7002, 7003, 7004}, 0)
+	var own [2]tally
+	moves := 0
+	for now := time.Duration(0); now < 20*time.Minute; now += 40 * time.Millisecond {
+		own[1].n += 10
+		own[1].lost += 2
+		out, moved := w.tend(now, trouble{rtt: 76 * time.Millisecond, own: own})
+		for _, i := range out {
+			w.answered(i, now)
+		}
+		if moved {
+			moves++
+		}
+	}
+	if moves > portOwnTry+1 {
+		t.Fatal(moves)
+	}
+}
+
+// portSeeds: runs of each case (HS2_TEST_SEEDS: more, to count rare ones).
+func portSeeds(least int) int {
+	n, _ := strconv.Atoi(os.Getenv("HS2_TEST_SEEDS"))
+	return max(n, least)
+}
+
+// Seen in use: the port in use turns bad at once. It is left within 30 s
+// whatever the traffic is and whatever was lost on the whole route before.
+func TestPortsSuddenLoss(t *testing.T) {
+	type load struct {
+		name        string
+		load, burst int
+	}
+	for _, x := range []load{{"idle", 0, 0}, {"few", 5, 20}, {"heavy", 400, 50}} {
+		for _, before := range []float64{0, 0.03, 0.08, 0.2} {
+			for _, how := range []string{"up", "down", "shut"} {
+				t.Run(fmt.Sprintf("%s/%.0f%%/%s", x.name, 100*before, how), func(t *testing.T) {
+					t.Parallel()
+					var took []float64
+					over := 0
+					for seed := range portSeeds(10) {
+						n := newPortNet(t, 7002, 7003, 7004, 7005)
+						n.rnd = rand.New(rand.NewSource(int64(seed)))
+						n.free = []uint16{7001, 7002, 7003, 7004, 7005}
+						n.load, n.burst = x.load, x.burst
+						n.run(20 * time.Second)
+						if before > 0 {
+							n.lose, n.load = before, min(x.load, 100) // less work: what counts is the loss
+							n.run(4*time.Minute + time.Duration(seed)*7*time.Second)
+							n.lose, n.load = 0, x.load
+						}
+						n.run(time.Duration(seed%10) * 3430 * time.Millisecond) // from at once to half a minute after
+						was := n.i.dst.Load().Port()
+						switch n.bad = was; how {
+						case "up":
+							n.badP = 0.55
+						case "down":
+							n.badD = 0.55
+						case "shut":
+							n.shut = []uint16{was}
+						}
+						d := time.Duration(0)
+						for ; d < 3*time.Minute && n.i.dst.Load().Port() == was; d += 250 * time.Millisecond {
+							n.run(250 * time.Millisecond)
+						}
+						if took = append(took, d.Seconds()); d > 30*time.Second {
+							over++
+						}
+					}
+					slices.Sort(took)
+					t.Logf("median %.1f s, slowest %.1f s, over 30 s: %d of %d", took[len(took)/2], took[len(took)-1], over, len(took))
+					if over > 0 {
+						t.Errorf("over 30 s: %d of %d", over, len(took))
+					}
+				})
+			}
+		}
+	}
+}
+
+// A tenth lost on every port, or bad moments of the whole route again and
+// again: no going round the ports, and few test packets.
+func TestPortsRouteWorse(t *testing.T) {
+	for _, x := range []struct {
+		name        string
+		load, burst int
+		waves       bool
+	}{{"idle", 0, 0, false}, {"few", 15, 50, false}, {"heavy", 300, 50, false}, {"idle waves", 0, 0, true}, {"few waves", 15, 50, true}} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			all, most, probes := 0, 0, 0
+			for seed := range portSeeds(5) {
+				n := newPortNet(t, 7002, 7003, 7004, 7005)
+				n.rnd = rand.New(rand.NewSource(int64(seed)))
+				n.free = []uint16{7001, 7002, 7003, 7004, 7005}
+				n.load, n.burst, n.lose = x.load, x.burst, 0.1
+				for k := range 20 {
+					if x.waves {
+						n.lose = []float64{0, 0.3, 0.02, 0.6}[k%4]
+					}
+					n.run(time.Minute / 2)
+				}
+				all, most, probes = all+len(n.moves), max(most, len(n.moves)), max(probes, n.probes)
+				if len(n.moves) > 0 {
+					t.Log(seed, strings.Join(n.why, "\n"))
+				}
+			}
+			t.Logf("moves in 10 min: %d in %d runs, most %d; test packets at most %d", all, portSeeds(5), most, probes)
+			if most > 1 || probes > 9000 {
+				t.Error("moves", most, "test packets", probes)
+			}
+		})
+	}
+}
+
+// What is shown for the port in use is what it loses now, not an old test.
+func TestPortsShowLive(t *testing.T) {
+	n := newPortNet(t, 7002)
+	n.free = []uint16{7001, 7002}
+	n.run(30 * time.Second)
+	w := n.i.ports.Load()
+	n.shut, n.bad, n.badP = []uint16{7002}, 7001, 0.55 // nowhere to go
+	n.run(3 * time.Minute)
+	ps, _, _ := w.status(n.now.Sub(n.i.start))
+	if !ps[0].Used || ps[0].Loss < 30 || ps[0].Ago > 15 || ps[1].Loss != 100 {
+		t.Fatalf("%+v", ps)
+	}
+	n.badP = 0
+	n.run(15 * time.Second)
+	ps, _, _ = w.status(n.now.Sub(n.i.start))
+	if ps[0].Loss != 0 || ps[0].Ago > 0 || !strings.HasPrefix(PortsText(ps), "UDP port 7001 in use (loss 0% now), 7002 (loss 100%") {
+		t.Fatal(PortsText(ps))
 	}
 }

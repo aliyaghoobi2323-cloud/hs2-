@@ -124,6 +124,9 @@ func BatcherOf(c net.Conn) Batcher {
 		if b, ok := c.(*batchConn); ok {
 			return b
 		}
+		if s, ok := c.(*splitConn); ok { // split.go
+			return s.batcher()
+		}
 		nc, ok := c.(netConner)
 		if !ok {
 			return nil

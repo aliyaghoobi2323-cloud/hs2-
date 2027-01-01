@@ -64,6 +64,15 @@ func (m *LinkManager) rescueWatch(ctx context.Context) {
 		if smp != nil {
 			set = ul268Merge(set, smp) // ul268: data-dark links (TCP_INFO)
 		}
+		if half := m.splitHalfDead(); half != nil { // lb_splithalf.go
+			if set == nil {
+				set = map[any]bool{}
+			}
+			for k := range half {
+				set[k] = true
+			}
+			splitHsRescues(half)
+		}
 		rescueSilentLinks(set)
 	}
 }
@@ -81,7 +90,7 @@ func (m *LinkManager) rescueSilentSetLocked(now int64) map[any]bool {
 		if idle {
 			continue
 		}
-		view = append(view, psLink{path: mlPath(ml), silent: silent})
+		view = append(view, psLink{path: m.wayPathLocked(ml), silent: silent})
 		mls = append(mls, ml)
 	}
 	dead := pathSilentPaths(view)

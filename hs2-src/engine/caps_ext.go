@@ -30,7 +30,8 @@ package engine
 //	bit 19  capExtL559Probe       l559_probe.go (l559)
 //	bit 20  capExtIdleGo          mconn_l587_idleclose.go (l587)
 //	bit 21  capExtZDUHeld         zdu_l592.go (l592)
-//	bit 22+ free
+//	bit 22  capExtUpgMove         mconn_l102_upgmove.go (p102)
+//	bit 23+ free
 type capExtOwner struct {
 	Bit   uint
 	Name  string
@@ -61,4 +62,5 @@ var capExtOwners = []capExtOwner{
 	{19, "capExtL559Probe", "l559_probe.go", true},
 	{20, "capExtIdleGo", "mconn_l587_idleclose.go", true},
 	{21, "capExtZDUHeld", "zdu_l592.go", true},
+	{22, "capExtUpgMove", "mconn_l102_upgmove.go", true},
 }

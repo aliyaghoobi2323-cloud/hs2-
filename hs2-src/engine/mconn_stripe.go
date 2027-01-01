@@ -151,6 +151,7 @@ func infoExt() uint32 {
 	}
 	e |= l559InfoExt() // l559 (l559_probe.go): the exit answers probes
 	e |= zduInfoExt()  // zdu350 (zdu.go): HS2_ZDU=1 only
+	e |= l102InfoExt() // p102 (mconn_l102_upgmove.go): takes RESCUE in the upgrade
 	e |= l587InfoExt() // l587 (mconn_l587_idleclose.go): reads statsFlagGoing
 	return e
 }

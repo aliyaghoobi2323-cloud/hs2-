@@ -137,6 +137,7 @@ func TestTick3UDPFirst(t *testing.T) {
 // TCP loses less than asks for a carrier but enough for the load balancer to
 // leave the path: a carrier that repairs takes it, and TCP gets it back once well.
 func TestTick3Repair(t *testing.T) {
+	coarseOnly(t)
 	m := newSim3(t, AutoConf{})
 	m.tcp, m.ul, m.gl = 4, 4, 0
 	if m.run(600); m.u.On || m.g.On {
@@ -174,8 +175,8 @@ func TestTick3Failover(t *testing.T) {
 	m.uOK = false // nothing left
 	m.want(t, "TCP", 1, m.run(1))
 	m.gOK = true
-	m.want(t, "TCP", 0, m.run(14)) // open is not enough
-	m.want(t, "GRE", 1, m.run(3))
+	m.want(t, "TCP", 0, m.run(6)) // open is not enough
+	m.want(t, "GRE", 1, m.run(6))
 	m = newSim3(t, AutoConf{}) // lossy TCP the same; healthy TCP takes it
 	m.tcp = 12
 	m.run(120)
@@ -241,6 +242,7 @@ func TestTick3NoFlap(t *testing.T) {
 
 // GRE down for good: Tick3 does what Tick does with UDP alone.
 func TestTick3SameAsTickWithoutGRE(t *testing.T) {
+	coarseOnly(t)
 	for _, c := range [][2]float64{{0, 0}, {10, 0}, {25, 5}, {4, 0}, {12, 11}, {1, 30}} {
 		m := newSim3(t, AutoConf{})
 		m.gOK = false

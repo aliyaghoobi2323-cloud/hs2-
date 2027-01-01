@@ -575,7 +575,7 @@ func l597Dark(s *msub, key any, nowc int64) bool {
 		return false
 	}
 	if l, ok := key.(Link); ok {
-		if ts, ok := linkTCPStatsOf(l); ok && ts.lastAckOK && ts.lastAck < max(l589Fresh, 2*time.Duration(ts.rttUs)*time.Microsecond) {
+		if ts, ok := linkTCPStatsOf(l); ok && ts.lastAckOK && ts.heardAge() < max(l589Fresh, 2*time.Duration(ts.rttUs)*time.Microsecond) {
 			l597Stat.acked.Add(1)
 			return false
 		}

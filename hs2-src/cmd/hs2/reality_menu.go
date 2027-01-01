@@ -513,6 +513,11 @@ func keepPrivateKeys(oldRaw []byte, nb []byte) []byte {
 				}
 			}
 		}
+		d, _ := lb["direct"].(map[string]any) // lb_directfront.go
+		f, _ := d["front"].(map[string]any)
+		if pk, _ := f["private_key"].(string); pk != "" {
+			keys["direct"] = pk
+		}
 	}
 	if len(keys) == 0 {
 		return nb
@@ -539,6 +544,12 @@ func keepPrivateKeys(oldRaw []byte, nb []byte) []byte {
 					f["private_key"] = pk
 				}
 			}
+		}
+	}
+	d, _ := lb["direct"].(map[string]any)
+	if f, _ := d["front"].(map[string]any); f != nil && keys["direct"] != "" {
+		if cur, _ := f["private_key"].(string); cur == "" {
+			f["private_key"] = keys["direct"]
 		}
 	}
 	out, err := marshalConfig(nm)
@@ -1010,6 +1021,7 @@ func checkFronts(statuses []namedStatus, cfgOf func(unit string) (fileConfig, bo
 			continue
 		}
 		area := "front " + u
+		out = append(out, checkDirectFront(lbCur(fc), area, dial)...) // lb_directfront.go
 		if tunnelListens(fc) {
 			seen := map[string]bool{}
 			nRealityIPs := 0

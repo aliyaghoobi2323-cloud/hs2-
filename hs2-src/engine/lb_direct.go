@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
@@ -45,10 +46,10 @@ func NormDir(s string) (string, error) {
 	switch s {
 	case "", DirReverse:
 		return DirReverse, nil
-	case DirDirect, DirAuto:
+	case DirDirect, DirAuto, DirSplit:
 		return s, nil
 	}
-	return "", fmt.Errorf(`"dir" %q: must be "reverse", "direct" or "auto"`, s)
+	return "", fmt.Errorf(`"dir" %q: must be "reverse", "direct", "auto" or "split"`, s)
 }
 
 const (
@@ -102,6 +103,7 @@ type parkedConn struct {
 	car   *tlscarrier.Carrier
 	at    time.Time
 	probe bool // it takes directProbe
+	ask   bool // ... and splitAsk
 }
 
 type directPath struct {
@@ -112,6 +114,14 @@ type directPath struct {
 	since  time.Time
 	a      *dirAuto // auto: its numbers (lb_dirauto.go)
 	udp    bool     // its links run inside a UDP carrier (SetUDP)
+
+	// lb_l105_fallsplit.go
+	askable bool   // its last parked connection takes splitAsk
+	fell    bool   // want is split for an emergency only
+	was     string // ... and what it was before
+
+	pairs, noPair int // split: links made, and not
+	pairErr       string
 }
 
 // DirectHub is the exit's store of parked connections.
@@ -130,6 +140,11 @@ type DirectHub struct {
 	upAt time.Time
 	kept map[string]bool // auto paths' directions of the process before (Restore)
 	fall map[string]bool // paths in an emergency, true: direct (lb_dirfall.go)
+
+	wish   map[string]string // of the process before (lb_hand103.go)
+	wishAt time.Time
+
+	ended map[string]time.Time // lb_l105_fallsplit.go: EndSplit
 }
 
 func NewDirectHub(logf func(string, ...any)) *DirectHub {
@@ -142,14 +157,19 @@ func NewDirectHub(logf func(string, ...any)) *DirectHub {
 // Serve accepts on ln until ctx ends or a handover drains this process.
 func (h *DirectHub) Serve(ctx context.Context, ln net.Listener, srv tlscarrier.Acceptor) {
 	go func() {
-		t := time.NewTicker(time.Second)
+		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
-		for {
+		for i := 0; ; i++ {
 			select {
 			case <-ctx.Done():
 			case <-t.C:
 				if !ZDUDraining() {
-					h.sweep()
+					if zduLinksMoved() { // lb_hand103.go
+						h.Release()
+					}
+					if i%5 == 0 {
+						h.sweep()
+					}
 					continue
 				}
 			}
@@ -179,15 +199,43 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 	var b [6]byte
 	_, err := io.ReadFull(c, b[:])
 	c.SetReadDeadline(time.Time{})
-	if err != nil || string(b[:4]) != directMagic || b[4] != directVer {
+	split := b[4] == splitHelloVer && (b[5] == splitWish || b[5] == splitWishFall) // lb_split.go
+	fell := split && b[5] == splitWishFall                                         // lb_l105_fallsplit.go
+	ask := !split && b[5]&helloSplit != 0
+	if !split {
+		b[5] &^= helloSplit
+	}
+	if fell {
+		lo, re := pathIPs(connPathKey(c))
+		h.mu.Lock()
+		at, over := h.ended[lo+">"+re]
+		over = over && h.now().Sub(at) < splitKeep
+		h.mu.Unlock()
+		if over {
+			c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			c.Write([]byte{splitEnd})
+			car.Close()
+			return
+		}
+	}
+	if err != nil || string(b[:4]) != directMagic || b[4] != directVer && !split {
 		car.Close()
 		return
 	}
 	want := DirDirect
-	switch b[5] &^ helloProbe {
-	case 1:
+	switch {
+	case split:
+		want = DirSplit
+		c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		_, err = c.Write([]byte{splitTaken})
+		c.SetWriteDeadline(time.Time{})
+		if err != nil {
+			car.Close()
+			return
+		}
+	case b[5]&^helloProbe == 1:
 		want = DirAuto
-	case helloFall:
+	case b[5]&^helloProbe == helloFall:
 		want = dirFall
 	}
 	lo, re := pathIPs(connPathKey(c))
@@ -214,8 +262,11 @@ func (h *DirectHub) park(car *tlscarrier.Carrier) {
 	} else if p.want != want {
 		h.logf("lb direct: path %s: wish %s -> %s", k, p.want, want)
 	}
-	p.want, p.last = want, now
-	p.q = append(p.q, parkedConn{car, now, b[5]&helloProbe != 0})
+	if fell && !p.fell && p.want != DirSplit {
+		p.was = p.want
+	}
+	p.want, p.last, p.fell, p.askable = want, now, fell, ask
+	p.q = append(p.q, parkedConn{car, now, !split && b[5]&helloProbe != 0, ask})
 	h.n++
 	close(h.wake)
 	h.wake = make(chan struct{})
@@ -298,12 +349,15 @@ func (h *DirectHub) use(local, remote string, cut, dial bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k, p := h.pathLocked(local, remote)
-	if p == nil || p.want != DirAuto { // without a parked one too: Iran parks as soon as it sees its carrier closed
+	if p == nil || p.want != DirAuto && p.want != DirSplit { // without a parked one too: Iran parks as soon as it sees its carrier closed
 		if d, on := h.fallLocked(local, remote); on {
 			return d
 		}
 	}
-	if p == nil || p.want == dirFall {
+	if p == nil {
+		return h.keptWishLocked(local, remote) == DirDirect
+	}
+	if p.want == dirFall {
 		return false
 	}
 	now := h.now()
@@ -312,6 +366,9 @@ func (h *DirectHub) use(local, remote string, cut, dial bool) bool {
 	}
 	if p.want == DirDirect {
 		return true
+	}
+	if p.want == DirSplit { // Split says it
+		return false
 	}
 	if p.udp { // nothing to compare: lb_dirauto.go
 		return p.direct
@@ -363,10 +420,11 @@ var errNoParked = errors.New("lb direct: no connection from the Iran side is wai
 
 // Take returns a parked connection of the path, started, waiting up to wait.
 func (h *DirectHub) Take(ctx context.Context, local, remote string, wait time.Duration) (*tlscarrier.Carrier, error) {
-	return h.take(ctx, local, remote, wait, directStart)
+	return h.take(ctx, local, remote, wait, []byte{directStart})
 }
 
-func (h *DirectHub) take(ctx context.Context, local, remote string, wait time.Duration, start byte) (*tlscarrier.Carrier, error) {
+// take writes start, whose first byte says what the connection is for.
+func (h *DirectHub) take(ctx context.Context, local, remote string, wait time.Duration, start []byte) (*tlscarrier.Carrier, error) {
 	tm := time.NewTimer(wait)
 	defer tm.Stop()
 	for {
@@ -377,13 +435,19 @@ func (h *DirectHub) take(ctx context.Context, local, remote string, wait time.Du
 		if _, p := h.pathLocked(local, remote); p != nil {
 			for len(p.q) > 0 && car == nil { // the newest first
 				x := p.q[len(p.q)-1]
-				if start == directProbe && !x.probe {
+				if start[0] == directProbe && !x.probe {
 					break // an older Iran side
+				}
+				if start[0] == splitAsk && !x.ask {
+					break
 				}
 				p.q = p.q[:len(p.q)-1]
 				h.n--
 				if h.now().Sub(x.at) < directFresh && connUp(x.car) {
 					car = x.car
+					// It was waiting until now: the other dials of the same moment
+					// wait for the next one, they do not go back to reverse.
+					p.last = h.now()
 				} else {
 					dead = append(dead, x.car)
 				}
@@ -397,7 +461,7 @@ func (h *DirectHub) take(ctx context.Context, local, remote string, wait time.Du
 		if car != nil {
 			c := car.RawConn()
 			c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-			_, err := c.Write([]byte{start})
+			_, err := c.Write(start)
 			c.SetWriteDeadline(time.Time{})
 			if err == nil {
 				return car, nil
@@ -428,6 +492,12 @@ type DirectTarget struct {
 	Auto  bool
 	Fall  bool // for an emergency only (lb_dirfall.go)
 	Probe bool // the exit knows directProbe
+	Split bool // lb_split.go
+	// AskSplit: the exit may ask for split on it (lb_l105_fallsplit.go)
+	AskSplit bool
+	// Front: the listener's, nil = its certificate (the same pointer as long as
+	// it does not change: a new one replaces the parked connections)
+	Front *tlscarrier.FrontProfile
 }
 
 // DirectKeeper keeps the edge's parked connections. Targets is read again
@@ -441,13 +511,19 @@ type DirectKeeper struct {
 	wanted map[string]time.Time // Local: when a target last asked for it
 	auto   map[string]bool      // Local: its targets are auto (the exit decides)
 	works  map[string]time.Time // Local>exit IP: when a parked connection was last seen accepted
+	splits map[string]bool      // Local: its targets are split (lb_split.go)
+	split  map[string]splitNote
+	// splitNow: the split targets of the last round (SplitInfo).
+	splitNow map[string]DirectTarget
+	ask      map[string]bool // Local>Addr: split for an emergency (lb_l105_fallsplit.go)
+	askN     atomic.Int64    // changes of it
 }
 
 // WantTurn reports whether a link of this path and direction should give way
 // to one the other way: to direct only while the exit accepts connections
 // from here, to reverse once it has seen that none are offered any more.
 func (k *DirectKeeper) WantTurn(path string, direct bool) bool {
-	if ZDUDraining() {
+	if zduLinksMoved() {
 		return false // the new process does it
 	}
 	lo, re := pathIPs(path)
@@ -460,6 +536,9 @@ func (k *DirectKeeper) WantTurn(path string, direct bool) bool {
 	if time.Since(at) > 5*time.Second { // not a target now
 		return direct && time.Since(at) > directGrace+5*time.Second
 	}
+	if k.splits[lo] {
+		return direct
+	}
 	return !k.auto[lo] && !direct && time.Since(k.works[lo+">"+re]) < directGrace
 }
 
@@ -467,13 +546,24 @@ func (k *DirectKeeper) note(want map[string]DirectTarget) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.wanted == nil {
-		k.wanted, k.auto, k.works = map[string]time.Time{}, map[string]bool{}, map[string]time.Time{}
+		k.wanted, k.auto = map[string]time.Time{}, map[string]bool{}
+		k.splits = map[string]bool{}
+	}
+	if k.works == nil {
+		k.works = map[string]time.Time{}
 	}
 	now := time.Now()
+	k.splitNow = map[string]DirectTarget{}
 	for _, t := range want {
-		k.wanted[t.Local], k.auto[t.Local] = now, t.Auto || t.Fall
+		if t.Split {
+			k.splitNow[t.Local+">"+t.Addr] = t
+			tlscarrier.AcceptSplit.Store(true)
+		}
+		k.wanted[t.Local], k.auto[t.Local], k.splits[t.Local] = now, t.Auto || t.Fall, t.Split
 		if ap, err := netip.ParseAddrPort(t.Addr); t.Fall && err == nil {
 			fallParked.Store(t.Local+">"+ap.Addr().Unmap().String(), now)
+		} else if (t.Auto || t.Split) && err == nil {
+			turnParked.Store(t.Local+">"+ap.Addr().Unmap().String(), now) // lb_l105_way.go
 		}
 	}
 }
@@ -513,10 +603,12 @@ func (k *DirectKeeper) run(ctx context.Context, serve func(car *tlscarrier.Carri
 	}()
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
+	began := time.Now()
 	for {
 		want := map[string]DirectTarget{}
-		if !ZDUDraining() { // the new process parks its own
-			for _, x := range k.Targets() {
+		moved, asks := zduLinksMoved(), k.askN.Load()
+		if !moved { // the new process parks its own
+			for _, x := range k.emergencySplit(k.Targets()) {
 				for i := 0; i < directPark; i++ {
 					want[fmt.Sprintf("%v#%d", x, i)] = x
 				}
@@ -536,11 +628,25 @@ func (k *DirectKeeper) run(ctx context.Context, serve func(car *tlscarrier.Carri
 				go k.slot(c, ctx, x, serve)
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
+		var soon <-chan time.Time
+		if len(want) == 0 && time.Since(began) < 5*time.Second {
+			soon = time.After(100 * time.Millisecond) // the domain is being resolved: a split path has no link until then
 		}
+		look := time.NewTicker(100 * time.Millisecond)
+		for again := false; !again; {
+			select {
+			case <-ctx.Done():
+				look.Stop()
+				return
+			case <-t.C:
+				again = true
+			case <-soon:
+				again = true
+			case <-look.C:
+				again = zduLinksMoved() != moved || k.askN.Load() != asks // lb_hand103.go, lb_l105_fallsplit.go
+			}
+		}
+		look.Stop()
 	}
 }
 
@@ -549,7 +655,7 @@ func (k *DirectKeeper) slot(ctx, run context.Context, t DirectTarget, serve func
 	back := directBackMin
 	var lastLog time.Time
 	for ctx.Err() == nil {
-		started, err := k.parkOnce(ctx, t, serve)
+		started, err := k.parkOnce(ctx, run, t, serve)
 		if started || err == nil {
 			back = directBackMin
 			continue
@@ -571,27 +677,42 @@ func (k *DirectKeeper) slot(ctx, run context.Context, t DirectTarget, serve func
 
 // parkOnce dials, says hello and waits for the start byte. nil error with
 // started false: it reached its age and is to be replaced.
-func (k *DirectKeeper) parkOnce(ctx context.Context, t DirectTarget, serve func(*tlscarrier.Carrier, string)) (started bool, err error) {
+func (k *DirectKeeper) parkOnce(ctx, run context.Context, t DirectTarget, serve func(*tlscarrier.Carrier, string)) (started bool, err error) {
 	car, err := k.Dial(ctx, t)
 	if err != nil {
+		if t.Split {
+			k.noteSplit(t, false, "cannot reach its direct listener (there: hs2 lb direct-listen): "+err.Error())
+		}
 		return false, err
 	}
 	c := car.RawConn()
-	auto := byte(0)
+	ver, wish := byte(directVer), byte(0)
 	if t.Auto {
-		auto = 1
+		wish = 1
 	} else if t.Fall {
-		auto = helloFall
+		wish = helloFall
 	}
 	if t.Probe {
-		auto |= helloProbe
+		wish |= helloProbe
+	}
+	if t.AskSplit {
+		wish |= helloSplit
+	}
+	if t.Split { // no directProbe on it: the other half would be missing
+		ver, wish = splitHelloVer, splitWish
+		if t.Fall {
+			wish = splitWishFall
+		}
 	}
 	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err = c.Write(append([]byte(directMagic), directVer, auto))
+	_, err = c.Write(append([]byte(directMagic), ver, wish))
 	c.SetWriteDeadline(time.Time{})
 	if err != nil {
 		car.Close()
 		return false, err
+	}
+	if t.Split {
+		return k.parkSplit(ctx, run, t, car, serve)
 	}
 	parked := time.Now()
 	life := directLife + jitterDur(20*time.Second)/2
@@ -631,6 +752,12 @@ func (k *DirectKeeper) parkOnce(ctx context.Context, t DirectTarget, serve func(
 	if b[0] == directProbe && t.Probe {
 		k.accepted(t)
 		go servePathProbe(car)
+		return true, nil
+	}
+	if b[0] == splitAsk && t.AskSplit {
+		car.Close()
+		k.accepted(t)
+		k.asked(t, true)
 		return true, nil
 	}
 	if b[0] != directStart {

@@ -134,7 +134,7 @@ func peerListOfStatus(cfgPath string, fc fileConfig, now time.Time) *peerList {
 	}
 	l := &peerList{Ver: peerListVer, Peer: lbPeerKey(fc), Saved: s.Updated, Addrs: s.PeerList, Direct: map[string]bool{}}
 	for _, p := range s.LBPaths {
-		if p.Dir == engine.DirDirect {
+		if p.Dir == engine.DirDirect || p.Dir == engine.DirSplit {
 			l.Direct[p.Local+">"+p.Remote] = true
 		}
 	}

@@ -113,7 +113,7 @@ func l666KeysLoop() {
 		if !l675Up.Load() {
 			continue
 		}
-		if s := l663LogPart() + l666LogPart() + l668LogPart() + l655LogPart() + l650LogPart() + l664LogPart() + l677LogPart() + l676LogPart(); s != last {
+		if s := l663LogPart() + l666LogPart() + l668LogPart() + l655LogPart() + l650LogPart() + l664LogPart() + l677LogPart() + l676LogPart() + splitHalfLogPart() + l102LogPart(); s != last {
 			last = s
 			log.Printf("rc15p27 keys:%s", s)
 		}

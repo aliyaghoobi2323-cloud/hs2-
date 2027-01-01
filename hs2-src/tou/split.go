@@ -175,6 +175,11 @@ type way struct {
 	rtt   time.Duration
 	next  time.Duration
 	rank  uint32 // spreads the pairs over equal ways
+
+	// split_loss.go
+	pings, data wayLog // outcomes; what the peer counted while it was in use
+	till        time.Duration
+	lefts       int
 }
 
 // ways of a pair; 0 is its own address. Times are since the link's start.
@@ -188,7 +193,10 @@ type ways struct {
 	lost   uint64        // pings lost on other ways than the one in use
 	Moves  uint64
 	reason string
-	shut   bool // no way answers: it is the other leg, or all
+	shut   bool          // no way answers: it is the other leg, or all
+	now    time.Duration // of the last due
+	look   time.Duration // the next look at who loses (split_loss.go)
+	heard  wayHeard
 }
 
 func newWays(own netip.Addr) *ways {
@@ -199,10 +207,14 @@ func newWays(own netip.Addr) *ways {
 func (w *ways) set(pair string, alts []From) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	lost := false
 	for i, x := range w.l[1:] {
 		if x.gone = !slices.Contains(alts, x.addr); x.gone && w.cur == i+1 {
-			w.cur = 0
+			w.cur, lost = 0, true
 		}
+	}
+	if lost {
+		w.cur, w.at = w.instead(w.now), w.now
 	}
 	for _, a := range alts {
 		if slices.ContainsFunc(w.l, func(x *way) bool { return x.addr == a }) {
@@ -219,7 +231,10 @@ func (w *ways) set(pair string, alts []From) {
 	}
 }
 
-func (w *ways) outcome(x *way, lost float64) {
+func (w *ways) outcome(x *way, lost float64, now time.Duration) {
+	if wayLoss {
+		x.pings.add(now, 1, lost)
+	}
 	x.n++
 	x.loss += (lost - x.loss) * max(1.0/24, 1/float64(x.n))
 }
@@ -249,7 +264,7 @@ func (w *ways) answered(i int, at, now time.Duration) bool {
 	x := w.l[i]
 	if k := slices.Index(x.pend, at); k >= 0 {
 		x.pend = slices.Delete(x.pend, k, k+1)
-		w.outcome(x, 0)
+		w.outcome(x, 0, now)
 	} else if at > now || now-at > time.Minute {
 		return i == w.cur
 	}
@@ -275,6 +290,8 @@ func (w *ways) due(now time.Duration, young bool) (out []int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	cur := w.l[w.cur]
+	w.now = now
+	doubt := w.doubt(now)
 	urgent := cur.late(now) && now-cur.first < 3*time.Second
 	for i, x := range w.l {
 		if x.gone {
@@ -282,7 +299,7 @@ func (w *ways) due(now time.Duration, young bool) (out []int) {
 		}
 		for len(x.pend) > 0 && now-x.pend[0] > max(wayWait, 3*x.rtt) {
 			x.pend = x.pend[1:]
-			w.outcome(x, 1)
+			w.outcome(x, 1, now)
 			if i != w.cur {
 				w.lost++
 			}
@@ -304,6 +321,8 @@ func (w *ways) due(now time.Duration, young bool) (out []int) {
 			gap = between(60*time.Millisecond, 120*time.Millisecond)
 		case x.open() && x.unans > 0: // lost, or gone?
 			gap = between(300*time.Millisecond, 500*time.Millisecond)
+		case x.open() && doubt && !x.rests(now):
+			gap = time.Duration(max(1, len(w.l)/8)) * between(100*time.Millisecond, 180*time.Millisecond)
 		case x.open() && (x.n < 24 || w.cur != 0 && i == 0):
 			gap = between(700*time.Millisecond, 1200*time.Millisecond)
 		case x.open():
@@ -320,6 +339,7 @@ func (w *ways) due(now time.Duration, young bool) (out []int) {
 		w.shut = true
 	} else if w.shut { // what was lost meanwhile says nothing of one way
 		w.shut = false
+		w.forget(now)
 		for _, x := range w.l {
 			if x.n, x.loss = 0, 0; cur.pong > 0 {
 				x.pend = nil
@@ -361,16 +381,24 @@ func (w *ways) choose(now time.Duration) (addr From, idx int, moved bool) {
 			}
 			return x.pong-x.rtt >= cur.first && miss >= 2
 		}), "no answer"
-	case cur.n >= 24 && cur.loss > wayLossy && now-w.at > wayHold:
+	case wayLoss && now >= w.look && w.doubt(now):
+		w.look = now + time.Second
+		if to = best(func(i int, x *way) bool {
+			return now-x.since > wayOpen && !x.rests(now) && w.clearly(x, now)
+		}); to >= 0 {
+			why = "it loses more"
+			cur.leaveLossy(now)
+		}
+	case !wayLoss && cur.n >= 24 && cur.loss > wayLossy && now-w.at > wayHold:
 		to, why = best(func(i int, x *way) bool {
 			return x.n >= 12 && x.loss < cur.loss/3 && (i != 0 || now-x.since > w.back)
 		}), "loss"
 	case w.cur != 0:
-		if x := w.l[0]; x.open() && now-x.since > w.back && x.unans == 0 && x.loss < wayLossy/2 {
+		if x := w.l[0]; x.open() && now-x.since > w.back && x.unans == 0 && x.loss < wayLossy/2 && w.noWorse(x, now) {
 			to, why = 0, "open again"
 		} else if c := cur.addr.class(w.l[0].addr.A); c > 0 && now-w.at > wayHold {
 			to, why = best(func(i int, x *way) bool {
-				return i != 0 && x.addr.class(w.l[0].addr.A) < c && now-x.since > w.back/2 && x.loss < wayLossy/2
+				return i != 0 && x.addr.class(w.l[0].addr.A) < c && now-x.since > w.back/2 && x.loss < wayLossy/2 && w.noWorse(x, now)
 			}), "a better way is open"
 		}
 	}
@@ -397,6 +425,9 @@ func (w *ways) score(x *way, now time.Duration) uint64 {
 	}
 	if x.loss > wayLossy {
 		s |= 1 << 41
+	}
+	if x.rests(now) {
+		s |= 1 << 42
 	}
 	return s | uint64(x.rank)
 }

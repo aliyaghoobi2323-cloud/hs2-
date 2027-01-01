@@ -2627,7 +2627,7 @@ remove_tunnel(){ # unit
   # the live status file, and the warm-start record next to it (same name, .warm)
   rm -f "$UNIT_DIR/$u.service" "$cfg" "$cfg.prev" "$cfg.pre-replace" "$sp" "${sp%.status.json}.warm"
   # the authenticated peer IPs the daemon saved next to the config (b411)
-  [ -n "$cfg" ] && rm -f "${cfg%.json}.peer-ips"
+  [ -n "$cfg" ] && rm -f "${cfg%.json}.peer-ips" "${cfg%.json}.direct-front.json"
   # Its systemd drop-ins (systemctl edit / set-property make them): useless
   # without the unit, and they would silently apply to a new tunnel of the
   # same name.
@@ -7461,17 +7461,23 @@ nm_lb(){
          [ -n "$ip" ] && nm_lock && { nm_lbx unpark -u "$NM_U" --ip "$ip"; nm_unlock; nm_pause; } ;;
       d|D) nm_has_dir || continue
          nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
-         nm_ask w "$(nm_t "Direction (reverse/direct/auto): " "جهت (reverse/direct/auto): ")"
+         nm_ask w "$(nm_t "Direction (reverse/direct/auto/split): " "جهت (reverse/direct/auto/split): ")"
          ex=()
          case "$w" in
-           direct|auto) nm_ask h "$(nm_t "Domain(s) of the Kharej server, comma separated, [:port] optional (Enter = the one already set): " "دامنه(های) سرور خارج با ویرگول انگلیسی، پورت اختیاری (Enter = همان دامنهٔ تنظیم‌شده): ")"
+           direct|auto|split) nm_ask h "$(nm_t "Domain(s) of the Kharej server, comma separated, [:port] optional (Enter = the one already set; none needed when its direct listener has the REALITY front): " "دامنه(های) سرور خارج با ویرگول انگلیسی، پورت اختیاری (Enter = همان دامنهٔ تنظیم‌شده): ")"
              [ -n "$h" ] && ex+=(--host "$h") ;;
            reverse) ;;
            *) continue ;;
          esac
          nm_lock && { nm_lbx dir -u "$NM_U" --ip "$ip" ${ex[@]+"${ex[@]}"} "$w"; nm_unlock; nm_pause; } ;;
       a|A) nm_has_dir || continue
-         nm_ask w "$(nm_t "Certificate file of the domain (or off): " "فایل گواهی دامنه (یا off برای خاموش): ")"; [ -n "$w" ] || continue
+         nm_ask w "$(nm_t "Certificate file of the domain, or reality (no domain or certificate), or off: " "فایل گواهی دامنه، یا reality (بی دامنه و گواهی)، یا off برای خاموش: ")"; [ -n "$w" ] || continue
+         if [ "$w" = reality ]; then
+           nm_ask h "$(nm_t "Real site to show strangers, HOST[:443] (Enter = the one already set): " "سایت واقعی برای نشان دادن به غریبه‌ها، HOST[:443] (Enter = همان قبلی): ")"
+           nm_ask ip "$(nm_t "Port (Enter = the tunnel's): " "پورت (Enter = پورت تونل): ")"
+           ex=(); [ -n "$h" ] && ex+=(--site "$h"); [ -n "$ip" ] && ex+=(--port "$ip")
+           nm_lock && { nm_lbx direct-listen -u "$NM_U" --front reality ${ex[@]+"${ex[@]}"}; nm_unlock; nm_pause; }; continue
+         fi
          if [ "$w" = off ]; then nm_lock && { nm_lbx direct-listen -u "$NM_U" off; nm_unlock; nm_pause; }; continue; fi
          nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
          nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;

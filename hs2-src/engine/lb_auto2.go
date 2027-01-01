@@ -1126,6 +1126,7 @@ func (m *LinkManager) steerTickLocked(now time.Time, dt time.Duration) {
 			ml.steer.off = cut
 		}
 	}
+	m.splitOffLocked(byPath)  // lb_l105_way.go
 	m.p61MarkLocked(byPath)   // HS2_P61_PROVE
 	m.stripeSteerMarkLocked() // HS2_LB_STRIPE_STEER (mconn_stripe_steer.go)
 }

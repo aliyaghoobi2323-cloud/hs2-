@@ -135,6 +135,11 @@ func (fc *fileConfig) UnmarshalJSON(b []byte) error {
 					PrivateKey string `json:"private_key"`
 				} `json:"front"`
 			}
+			Direct *struct {
+				Front *struct {
+					PrivateKey string `json:"private_key"`
+				} `json:"front"`
+			} `json:"direct"`
 		} `json:"lb"`
 	}
 	_ = json.Unmarshal(b, &probe) // the full decode above already validated b
@@ -160,6 +165,9 @@ func (fc *fileConfig) UnmarshalJSON(b []byte) error {
 		}
 		cp(fc.LB.Iran, probe.LB.Iran)
 		cp(fc.LB.Kharej, probe.LB.Kharej)
+		if a, b := fc.LB.Direct, probe.LB.Direct; a != nil && b != nil && a.Front != nil && b.Front != nil {
+			a.Front.PrivateKey = b.Front.PrivateKey // lb_directfront.go
+		}
 	}
 	return nil
 }
@@ -688,20 +696,29 @@ func runStream(ctx context.Context, fc fileConfig, withTUN bool, links int) {
 			cfg.LB = true
 			cfg.RevLB = newLB(fc, logf)
 			cfg.Advert = setupLB(fc, cfg.RevLB, nil, logf)
-			cfg.RevDialPath = func(p engine.LBPath, scout bool) (*tlscarrier.Carrier, error) {
+			dialRev := func(p engine.LBPath, scout bool, splitID []byte) (*tlscarrier.Carrier, error) {
 				dp := tlscarrier.DialPath{Addr: p.Addr, SNI: lbSNIFor(lbCur(fc), p.Remote), BindIP: p.Local, Key: key, Profile: pathFront(fc, p.Front), PeerTargetNames: lbPeerTargetNames}
 				if scout {
 					dp.Connect = 2 * time.Second
+				}
+				if splitID != nil { // engine/lb_split.go
+					dp.Key, dp.Nonce, dp.Tight = tlscarrier.SplitKey(key), splitID, true
+					if !scout {
+						dp.Connect = 4 * time.Second
+					}
 				}
 				c, err := tlscarrier.DialPathFront(ctx, dp)
 				lbDialFailed(err) // b333: a gone source address re-resolves auto6 at once
 				return c, err
 			}
+			cfg.RevDialPath = func(p engine.LBPath, scout bool) (*tlscarrier.Carrier, error) { return dialRev(p, scout, nil) }
 			dx := &directExit{}                                       // l689 (lb_direct.go)
 			tm := startTou(ctx, fc, key, cfg.RevLB, cfg.Advert, logf) // lb_tou.go
-			cfg.RevDialPath = tm.dialPath(ctx, dx.dialPath(ctx, cfg.RevLB, cfg.RevDialPath))
+			cfg.RevDialPath = tm.dialPath(ctx, dx.dialPath(ctx, cfg.RevLB, cfg.RevDialPath, dialRev))
 			engine.LBDirOf = lbDirSet(fc, dx)
 			go dx.run(ctx, fc, cfg.RevLB, key, logf)
+			go dx.fastLoop(ctx, fc, cfg.RevLB, key, logf) // lb_dirfast.go
+			go dx.fillLoop(ctx, cfg.RevLB, logf)          // lb_l105_fill.go
 		}
 		logf("stream exit (reverse): dynamic link pool %d–%d to edge %s (edge drives the count)", min, max, fc.Addr)
 		cfg.Ready = func() { notifyReady("stream exit (reverse), link pool started") }

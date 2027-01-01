@@ -22,6 +22,73 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p40 (`9df12899`), after rc15p38
+
+The stages p99 to p116 below are all in it.
+
+## p111 acceptance of rc15p39 — restart of the UDP carrier service
+
+- The UDP port judgement (p108) and the counting of late packets (p110) act only after `hs2-tou@NAME` runs the new binary. Order that cut nobody in the lab: hs2 on both sides first, wait until the old process has drained (`lb_drain` gone from the status), then for each address on UDP `hs2 lb via ... gre` and confirm, wait until few or no links are left over UDP, `systemctl restart hs2-tou@NAME` on Kharej and about 3 s later on Iran, then `via ... udp`, confirm, `via ... auto`, confirm. `auto` alone keeps the GRE carrier the path is on. `hs2-tougre@` and `hs2-tougre6@` are not restarted by any of these commands.
+- `HS2_L109_RAWKEEP` costs Kharej about 1.1 MB for each download whose reader is slow (150 of them: 292 and 312 MB RSS, 145 in rc15p38), with the same throughput. Its own bytes are bounded by half of `HS2_L543_BUDGET_MB`.
+
+## p109 candidate — downloads that start in the second their path is cut
+
+- **on** `HS2_L109_RAWKEEP` (`=0` off, Kharej): a download keeps, until Iran has read them, all bytes it sent over its first link, not the last 128 KB. Until now a download under way or born within about half a second of a cut of the Kharej -> Iran direction could not be moved (RESCUE answered with NAK) and ended 20 s later with the dead link; rc15p38 and older do the same. At most half of `HS2_L543_BUDGET_MB` (README).
+
+## p105 candidate — a path that changes its way is filled at once; split as an emergency way
+
+- **on** `HS2_L105_TURNFILL` (`=0` off, each side for itself): `dir` auto that left a dead direction, and a path set to `split` under load, get their new links beside the dead or busy ones within seconds (README).
+- **off**, with `HS2_L95_DIRFALL=1` on both sides: a path with no carrier open and plain TCP dead in both directions goes to split by itself and comes back like the other fallback.
+- Status on Iran: `old_way` on a path set to split.
+
+## p103 candidate — split and direct paths through an upgrade; auto leaves a dead reverse direction sooner
+
+- **on** `HS2_L103_HAND` (`=0` off, each side for itself): during a zero-downtime upgrade a split or direct path keeps its links. Until now a path whose plain reverse direction is dead had no working link in the new process for 25 to 45 s.
+- **on** `HS2_L103_FASTDIR` (`=0` off, Kharej): `dir` auto leaves a dead reverse direction about 6 s after the cut instead of 8 to 30 s (README).
+
+## p99 candidate — the direct listener without domain or certificate
+
+- `hs2 lb direct-listen --front reality --site HOST[:443]` (Kharej): links Iran dials (`dir` direct, auto, split) use the existing REALITY front. Iran learns key, port and addresses in the lb exchange (one optional field in the carrier block, an older peer ignores it and stays reverse) or with `hs2 lb direct-code`; `direct_host` may be an IP or absent. Nothing changes for a listener with `--cert/--key` (README).
+- `hs2 tunnel join --update` keeps the REALITY private keys of the lb section; the config it wrote lacked them before.
+## p108 candidate — a UDP port that turns bad is left within 30 s
+
+- **on** `HS2_L108_PORTJUDGE` (Iran, nothing new on the wire): the loss of a UDP path's own traffic and pings counts when its port is judged, and clearly more loss than the last test knew of breaks the rest after it (up to 5 min before). Port results must be more than chance. A moment without any answer on the whole route no longer stops the tests for 10 min. `hs2 lb status` shows the live loss of the port in use and the age of the other tests.
+## p113 candidate — loss that is booked on the wrong carrier
+
+- **on** `HS2_GRE_WAYLOSS`, `HS2_GRE_RAWREST` (`=0` off, Iran): a split GRE leaves a way that loses (often `rawtcp` on a path with bad TCP); the second one does it from hs2 for carrier processes of an older build. Since p116 it leaves `rawtcp` alone, or puts it back at once, where it is the only way that works: the relays over TCP do not count as another way while TCP is bad.
+- **off** `HS2_VIA_FULL` (`=1` on, Kharej, not proven): what TCP loses in the queue of a full line does not move a `via: auto` path to a carrier. New optional fields `raw` and `tcp_bad` in the exchange.
+- **on** `HS2_VIA_YOUNG` (`=0` off, Kharej): an unused carrier gets probes for its first 150 s, so a lossy one is left within a minute for it.
+
+## p110 candidate — auto: TCP as a shelter only
+
+- **on** `HS2_VIA_SHELTER` (`=0` off, Kharej, nothing new on the wire): when both carriers of a `via: auto` path die, new links go to TCP for want of anything else; where TCP is bad (5 % or more, or its probes fail) they stayed there for the hold time (300 s) after a carrier was open again. Now the first carrier that stays open for 7 s (doubled for one that flaps) and is seen to work takes the path back. Healthy TCP keeps it as before. Independent of `HS2_VIA_FINE`.
+- A probe of a silent TCP path ends after its 4.5 s; it waited 10 s for hs2's proof where a filter lets only a connection's first packets through, and the path left TCP that much later.
+- A carrier's packet that comes just after the count is no longer told as lost (both sides, needs the carriers restarted).
+
+## p106 candidate — auto leaves a protocol that loses 1 to 5 %
+
+- **on** `HS2_VIA_FINE` (`=0` off, Kharej, nothing new on the wire): a path on `via: auto` stayed on a GRE that lost 1.7 % beside a UDP that lost nothing, because auto moved at 5 % while the load balancer lowers a path from about 1 %. Now it moves on steady loss from 0.9 % on when another protocol is better beyond chance, remembers what a carrier lost under load, does not go back to a TCP that loses more, and finds a closed TCP in about 8 s (README). Simulation: `HS2_FINE_SIM=200 go test ./tou -run TestFineSim -v`.
+
+- **off** `HS2_L95_DIRFALL` (`=1` on, both sides; one optional field in the carrier block, an older peer sees nothing): when the carrier of a path with `via` udp, gre or auto closes and plain TCP in the set direction does not get through, new links go the other way until the carrier or the set direction works (README). Lab, one of three paths, reverse TCP dead after 4 KB, GRE closed for 55 s: that path carries nothing without it; with it the decision comes after 7 to 8 s and data flows again after about 10 s (see `HS2_L95_FALLFILL`).
+- **on** `HS2_L95_FALLFILL` (`=0` off; nothing without `HS2_L95_DIRFALL`): links of a closed carrier held the places of Kharej's pool for about 20 s, so the other direction got hardly a link until they timed out; now one is dialed beside each that stands, at most the path's share, nothing is closed for them, and Iran takes the first into use at once. Lab, same fault: data again after 9.8 to 10.1 s in 8 runs of three paths and 13.1 s in a ninth (before: 13 to 22 s) and 9.9 to 10.5 s in 3 runs of a single path (before: about 21 s in 3 of 4 runs); light p99 on the healthy paths unchanged in 4 pairs; one switch under a flapping GRE. `HS2_L95_DIRFALL` itself stays off until it is decided.
+- **off** `HS2_L95_WARMDIR` (`=1` on; Kharej): the warm plain link beside a carrier is dialed in the path's direction. On a path set to direct it was dialed in reverse, closed by both servers and dialed again, every 2 s.
+## p102 candidate — a link that freezes during the upgrade
+
+- **off** `HS2_L102_UPGMOVE` (`=1` on, both sides; one capability bit, an older peer sees nothing): a connection caught between raw bytes and records, or still raw, leaves a frozen link for a live one with its unacknowledged data. The link is not closed. Lab, links frozen at random under load: 8 pairs on reverse TCP 83 -> 0 broken messages, 20 -> 2 unfinished downloads; 3 pairs on GRE 26 -> 2 and 3 -> 2; no moves in 3 healthy and 3 pairs with 2 % loss, 1 in 2 pairs with path pauses. A link that dies at once (RST) during the upgrade is covered too: Iran sends the RESCUE on another link, the exit waits for it. The smux stream's read deadline now also wakes a read that waits to send its window update: on a link whose socket write was stuck every rescue of such a connection waited up to 20 s for it (with or without the key).
+- Fix in the move of `HS2_L97_HALFDEAD` (p97b) as well: records only the first sub had carried were lost when the connection left it (the other side waited for them for good, one unit run in 5 to 20). They are held until the other side read them, at most 8 MB a connection and 128 MB in the process.
+## p107 candidate — bytes left on a frozen sub-connection
+
+- fixed (also in rc15p38 and before; no wire change, each side alone): a download that was records from its start (hedged) and lost its first link in its first second could stand for 30 s and end ("missing bytes never arrived"). Once a fresh sub-connection carried it past 64 KB, the sender let go of what still lay on the frozen one, 300 ms old, as delivered, so no later resend had it. A kept chunk's age now ends at the link's last evidence (an ack at Kharej, a read in Iran). Turn off with `HS2_L613_KEEPACK=0` (the rule it extends).
+- fixed (split links, `HS2_L97_HALFDEAD`; not in rc15p38): when Iran's half of a link died in the middle of an upgrade and Iran had all of Kharej's raw bytes, no RESCUE was sent and Iran's own last raw bytes were lost for good.
+
+## p97 candidate — split links: each side sends on the connection the other one opened
+
+- **off** until an address is set to it: `hs2 lb dir --ip X split --host DOMAIN` (README). A link of the path is two TCP connections, one opened by each server, for networks that drop what the opener sends after a few packets. An older Kharej closes the new hello and the path stays reverse, with the reason in the status.
+- Direct and split: when many links were dialed at once after 30 s of calm, only the first ones took the parked connections and the rest went to reverse. They now wait for the next parked one. After a restart Iran parks as soon as the domain is resolved instead of at the next 2 s tick.
+
+- **on** `HS2_L97_HALFDEAD` (`=0` off; split links only, both sides): a half that stops delivering is found by its sender about 1 s after the last ack, its connections leave it, the other side is told and the pair is replaced. Until now the link stood until a write timed out, and a connection that was moving from raw bytes to records at that moment could not be rescued and was reset. Lab, a third of the Kharej-to-Iran halves frozen at random, 10 pairs against plain reverse links with the same freezing: broken connections 0 against 130, broken downloads and uploads 10 against 16, message p99 (median of the runs) 118 against 131 ms, first answer of new connections 94 against 94 ms; the first lost packet to the verdict 1.1 s at p50, 1.9 s at most. Single messages caught by a freeze still wait 1.5 to 4 s, and a download may still be reset with its link (8 in about 600). Nothing changes without freezing at 0 and 2% loss, 3 pairs each. The split hello is now version 3: an unreleased build of the split link and this one fall back to reverse links.
+
+
 ## rel69r-rc15p38 — GitHub release 2027-01-01: loss repair in the carriers; the UDP port finds itself; fewer broken transfers when a link dies
 
 All changes since rel69r-rc15p37 (`973d9d44`). Build stamp `rel69r-rc15p38`. The menu (`install.sh`) takes several UDP ports.

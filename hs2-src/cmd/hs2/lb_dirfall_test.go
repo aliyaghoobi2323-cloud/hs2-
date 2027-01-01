@@ -40,8 +40,13 @@ func TestFallTargets(t *testing.T) {
 	if len(get()) != 1 {
 		t.Fatal("parked no more before the links are in the carrier")
 	}
+	m.st.FallSplit = true // l105: a Kharej that may ask for split
+	if l := get(); len(l) != 1 || !l[0].AskSplit {
+		t.Fatalf("%+v", l)
+	}
+	m.st.FallSplit = false
 	m.st.Pairs[0].I, m.st.Pairs[0].On = "192.0.2.3", false
-	if l := m.fallTargets(fc, r, []engine.DirectTarget{{Local: "192.0.2.3"}}); len(l) != 1 || !l[0].Probe {
+	if l := m.fallTargets(fc, r, []engine.DirectTarget{{Local: "192.0.2.3"}}); len(l) != 1 || !l[0].Probe || l[0].AskSplit {
 		t.Fatalf("a direct path parks by itself: %+v", l)
 	}
 	fallOn = false
@@ -67,6 +72,7 @@ func TestFallWords(t *testing.T) {
 		"emergency: no carrier open; reverse TCP does not get through; new links go over direct TCP until the carrier or reverse TCP works",
 		"no carrier open; reverse TCP loses 20%; direct TCP passes only downloads: not used",
 		"no carrier open; direct TCP is not measured yet",
+		"emergency: no carrier open; reverse TCP does not get through, direct TCP passes only downloads; new links are split ones until the carrier or reverse TCP works",
 		"no carrier open; reverse TCP works (loss 0%)",
 		"no carrier open; reverse TCP does not get through; no other direction to use: no direct listener here (hs2 lb direct-listen)",
 		"no carrier open; reverse TCP does not get through; direct TCP: no connection from the Iran side",

@@ -222,7 +222,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, onTunnel func(*Carrie
 	}
 	tconn.SetDeadline(time.Time{})
 	s.peers().Learn(raw.RemoteAddr())
-	onTunnel((&Carrier{conn: tconn}).kindOf(key, s.SharedKey))
+	onTunnel((&Carrier{conn: tconn}).kindOf(key, s.SharedKey, nonce))
 }
 
 // peers: the allowlist an authenticated link's IP is learned into (b388).

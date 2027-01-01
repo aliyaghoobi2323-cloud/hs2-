@@ -269,9 +269,13 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 				proof, age = l613Proof(x, la, now, age) // l613: as of the link's last read
 			case now.Sub(monoTime(x.lastRecv.Load())) > subResendFresh:
 				continue
+			default: // no TCP_INFO
+				proof = subWriteProof(x, now)
 			}
 		} else if now.Sub(monoTime(x.lastRecv.Load())) > subResendFresh {
 			continue
+		} else {
+			proof = subWriteProof(x, now) // p107
 		}
 		k := 0
 		keep := age
@@ -303,6 +307,28 @@ func (m *mConn) subAgeTrimLookLocked(now time.Time, sys bool, look func(*msub) (
 		}
 	}
 }
+
+// subWriteProof (the write path's age trim): up to when a chunk's age on x may
+// be counted. "x read a record within a second" says nothing of a link that
+// froze since: a download moved off it to a fresh sub, that sub's writes took
+// the connection over the keep floor, and the trim let go of what lay on the
+// frozen one, 300 ms old, as delivered (p107: 4 of 4 broken downloads traced).
+// Every later resend (l596, l595, the sub's death) found nothing to send and the
+// peer waited 30 s behind the hole. So the age ends at the link's last evidence
+// (an ack at the exit, a read in Iran) once that is older than a healthy link's.
+func subWriteProof(x *msub, now time.Time) time.Time {
+	if !l613KeepAck.Load() {
+		return now
+	}
+	if d, ok := l613RdAge(x); ok && d > subProofSlack {
+		return now.Add(-d)
+	}
+	return now
+}
+
+// subProofSlack: l676 looks every 100 ms, so a healthy link's evidence is up to
+// that old. Well under subKeepAgeMin.
+const subProofSlack = 150 * time.Millisecond
 
 // subKeptAdd: the sub-resend-only kept gauge (and its max).
 func subKeptAdd(n int64) {

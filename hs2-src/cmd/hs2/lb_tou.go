@@ -209,7 +209,9 @@ type touState struct {
 	Split bool              `json:"split,omitempty"` // the other side knows lb_split.go
 	UpTo  []string          `json:"up_to,omitempty"` // Kharej's addresses for it
 	Fall  string            `json:"fall,omitempty"`  // the other side's TouBlock.Fall
-	Ports []int             `json:"ports,omitempty"` // Kharej's UDP ports, when both sides know several
+	// FallSplit: Iran: Kharej's TouBlock.FallSplit
+	FallSplit bool  `json:"fall_split,omitempty"`
+	Ports     []int `json:"ports,omitempty"` // Kharej's UDP ports, when both sides know several
 }
 
 // auto3: Iran can have a GRE carrier beside the UDP one on its address ip.
@@ -355,8 +357,10 @@ type touMgr struct {
 	dirs         map[string]string // Iran: what Kharej says of its dir=auto paths
 	dirAsked     int               // Iran: lb_menuopen.go
 	dirAskAt     time.Time
+	directAskAt  time.Time          // askDirect (lb_directfront.go)
 	run          map[string]*touRun // by pairKey
 	count        map[any]engine.LinkCount
+	born         map[any]time.Time // of count: first seen
 	lastErr      string
 	note         string
 	lnErr        map[string]string
@@ -369,6 +373,10 @@ type touMgr struct {
 	canSplit [2]atomic.Bool // the running GRE process knows up_via: IPv4, IPv6
 	peerVia  map[string]string
 	relays   [2]upRelay
+	// lb_stage113.go
+	raw      map[string]*rawWatch // Iran, by interface
+	peerRaw  map[string]float64   // Kharej: TouBlock.Raw
+	tcpUpBad map[string]bool      // Iran: what Kharej says, by pathKey
 
 	falls map[string]*fallPath // Kharej, by pathKey (lb_dirfall.go)
 	// lb_ports.go
@@ -395,6 +403,10 @@ type touRun struct {
 	warm     map[any]time.Time // lb_warm100.go: those dialed, and when
 	warmBad  int
 	proving  bool // a probe inside the carrier runs (Switch.ProofDue)
+	talk     tou.Talk
+	asked    time.Time // the silence talk found was asked about
+	young    bool      // a probe of lb_stage113.go runs in the carrier
+	youngAt  time.Time // none before this
 }
 
 // warmDial: this dial of a path on UDP is for one of its few links kept on
@@ -419,10 +431,11 @@ func (m *touMgr) warmDial(x engine.TouPair, p engine.LBPath) (done func(err erro
 }
 
 var (
-	curTou    atomic.Pointer[touMgr]
-	touInner  atomic.Pointer[[]string] // Iran: the inner addresses to listen on
-	touTick   = time.Second
-	touProbeT = 15 * time.Second
+	curTou        atomic.Pointer[touMgr]
+	touInner      atomic.Pointer[[]string] // Iran: the inner addresses to listen on
+	touTick       = time.Second
+	touProbeT     = 15 * time.Second
+	touQuietProbe = 4500 * time.Millisecond
 )
 
 // startTou starts the carrier manager of a reverse tunnel with lb on. lb is
@@ -530,7 +543,7 @@ func (m *touMgr) save(cfg fileConfig) {
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	sort.Slice(m.st.Pairs, func(i, j int) bool { return pairKey(m.st.Pairs[i]) < pairKey(m.st.Pairs[j]) })
-	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs), Split: m.st.Split, UpTo: m.st.UpTo, Fall: m.st.Fall, Ports: slices.Clone(m.st.Ports)}
+	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs), Split: m.st.Split, UpTo: m.st.UpTo, Fall: m.st.Fall, FallSplit: m.st.FallSplit, Ports: slices.Clone(m.st.Ports)}
 	if st.Auto != nil {
 		a := *st.Auto
 		st.Auto = &a
@@ -767,7 +780,7 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	auto := false // Kharej weighs what this side's links lose too
 	if cfg.LB != nil && lbOn(cfg) {
 		for _, e := range cfg.LB.Iran {
-			auto = auto || e.Dir == engine.DirAuto || e.Via == "auto"
+			auto = auto || e.Dir == engine.DirAuto || e.Dir == engine.DirSplit || e.Via == "auto"
 		}
 	}
 	if len(w) == 0 && len(m.st.Pairs) == 0 && !auto {
@@ -798,6 +811,12 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 				b.PortUse[pairKey(p)] = s.UDPPorts
 			}
 			b.Loss[pairKey(p)] = s.TxLossPct
+			if s.Fec != nil {
+				if b.Raw == nil {
+					b.Raw = map[string]float64{}
+				}
+				b.Raw[pairKey(p)] = s.RxRawPct
+			}
 			if s.UpVia != "" {
 				if b.UpVia == nil {
 					b.UpVia = map[string]string{}
@@ -817,13 +836,16 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 
 func (m *touMgr) edgeGot(b *engine.TouBlock) {
 	cfg := lbCur(m.fc)
+	if b != nil {
+		m.gotDirect(cfg, b.Direct)
+	}
 	w := edgeWishes(cfg)
 	m.mu.Lock()
 	m.peerKnown, m.peerListen = true, b != nil && b.Listen
 	m.dirs = nil
 	if b != nil {
-		m.dirs = b.Dirs
-		m.st.Split, m.st.UpTo, m.st.Fall = b.Split, b.UpTo, b.Fall
+		m.dirs, m.tcpUpBad = b.Dirs, b.TCPBad
+		m.st.Split, m.st.UpTo, m.st.Fall, m.st.FallSplit = b.Split, b.UpTo, b.Fall, b.FallSplit
 		m.st.Ports = goodPorts(b.UDPPorts)
 	}
 	var next []engine.TouPair
@@ -929,6 +951,9 @@ func (m *touMgr) edgeTick(cfg fileConfig, now time.Time) {
 	m.listenInner(cfg)
 	m.relaysEdge()
 	m.askDirs(cfg, now) // lb_menuopen.go
+	if m.rawRests(now) {
+		m.save(cfg)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.note = ""
@@ -1100,6 +1125,7 @@ func (m *touMgr) edgeDeadIn(path string, gre bool) bool {
 
 func (m *touMgr) exitBlock() *engine.TouBlock {
 	cfg := lbCur(m.fc)
+	say := directSay(cfg, m.lb) // not under m.mu: it asks the balancer
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := lbOn(cfg) && cfg.LB.UDPListen != nil
@@ -1110,12 +1136,12 @@ func (m *touMgr) exitBlock() *engine.TouBlock {
 		}
 		dirs[k] = joinText(v, dirs[k])
 	}
-	if !l && len(m.st.Pairs) == 0 && len(dirs) == 0 {
+	if !l && len(m.st.Pairs) == 0 && len(dirs) == 0 && say == nil {
 		return nil
 	}
 	ps := slices.Clone(m.st.Pairs)                                                               // save sorts ours in place
 	ps = slices.DeleteFunc(ps, func(p engine.TouPair) bool { return p.Alt && !m.st.auto3(p.I) }) // it knows one carrier on that path
-	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps, Split: splitOn, UpTo: m.st.UpTo, Fall: fallSay(), UDPPorts: slices.Clone(m.st.Ports)}
+	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps, Split: splitOn, UpTo: m.st.UpTo, Fall: fallSay(), FallSplit: fallSay() != "", UDPPorts: slices.Clone(m.st.Ports), Direct: say, TCPBad: m.tcpUpBadLocked(time.Now())}
 }
 
 func (m *touMgr) exitGot(b *engine.TouBlock) {
@@ -1130,7 +1156,7 @@ func (m *touMgr) exitGot(b *engine.TouBlock) {
 	m.st.Auto3, m.st.GRE6, m.st.Split, m.peerVia, m.st.Fall = b.Auto3, b.GRE6, b.Split, b.UpVia, b.Fall
 	curDirect.Load().get().PeerUp(b.Up, b.UpID)
 	m.peerUpLocked(b.Up, b.UpID)
-	m.peerSent = b.Sent
+	m.peerSent, m.peerRaw = b.Sent, b.Raw
 	m.peerLoss = b.Loss
 	m.st.PeerPairs = b.MaxPairs
 	m.peerPorts, m.portUse = b.Ports, b.PortUse
@@ -1267,7 +1293,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			continue
 		}
 		plain[c.Path]++
-		if o, ok := m.count[c.Link]; ok && c.Up > o.Up {
+		if o, ok := m.count[c.Link]; ok && c.Up > o.Up && (!tou.ViaFine() || m.oldLink(now, c.Link)) {
 			heard[c.Path] = true
 		}
 		if d, known := hub.Current(pathCut(c.Key)); viaScore && known && d != c.Direct {
@@ -1280,6 +1306,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		}
 	}
 	m.count = next
+	m.forgetBorn(next)
 	m.warmLook(now, next)
 	m.beside81(want, u, func(p engine.TouPair) bool { // lb_menuopen.go
 		s := m.stat[pairKey(p)]
@@ -1375,7 +1402,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	spares += beside
 	waits = cmp.Or(m.fullNote(full), waits, swapNote)
 	// decide
-	var probe, prove []engine.TouPair
+	var probe, prove, feed []engine.TouPair
 	at := map[string]int{} // pairKey -> its place in keep
 	for i, p := range keep {
 		at[pairKey(p)] = i
@@ -1408,7 +1435,17 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		if heard[r.path] {
 			r.sw.TCPAlive()
 		}
+		if at := r.talk.Note(now, heard[r.path], tcp[r.path][0] > 0); !at.IsZero() && !r.direct {
+			r.sw.PlainQuiet(at)
+			if tou.ViaFine() && r.asked != at && u != nil && m.st.Want[p.I] == "auto" && !p.Alt && p.Proto == "" { // ask at once, also beside a probe begun while it still worked
+				r.asked, r.probing, r.probeAt = at, true, now.Add(touProbeT)
+				probe = append(probe, *p)
+			}
+		}
 		r.sw.Carrier(now, s)
+		if l, ok := m.peerRaw[key]; ok && s != nil {
+			r.sw.RawDown(now, l)
+		}
 		usable, loss := false, 0.0
 		if s != nil {
 			usable, loss = s.Usable, max(s.TxLossPct, m.peerLoss[key])
@@ -1506,6 +1543,9 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			r.proving = true
 			prove = append(prove, *p)
 		}
+		if want == "auto" && u != nil && m.run[pathKey(*p)+altKey] != nil && p.Spare == "" && r.youngDue(now, usable) {
+			feed = append(feed, *p)
+		}
 	}
 	m.st.Pairs = keep
 	m.setGone(gone)
@@ -1551,6 +1591,9 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	for _, p := range prove {
 		go m.prove(ctx, cfg, p, name[pairKey(p)], paths)
 	}
+	for _, p := range feed {
+		go m.feed(ctx, cfg, p, name[pairKey(p)], paths)
+	}
 	if now.Unix()%2 == 0 {
 		if len(gone) > 0 {
 			m.lb.TurnGone()
@@ -1559,6 +1602,28 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			m.mu.Lock()
 			m.turned++
 			m.mu.Unlock()
+		}
+	}
+}
+
+// oldLink: the link was there some seconds ago already. What a new one hears
+// proves nothing: a filter that drops a connection after its first packets lets
+// each new one say hello.
+func (m *touMgr) oldLink(now time.Time, l any) bool {
+	t, ok := m.born[l]
+	if !ok {
+		if m.born == nil {
+			m.born = map[any]time.Time{}
+		}
+		m.born[l] = now
+	}
+	return ok && now.Sub(t) >= 5*time.Second
+}
+
+func (m *touMgr) forgetBorn(next map[any]engine.LinkCount) {
+	for l := range m.born {
+		if _, ok := next[l]; !ok {
+			delete(m.born, l)
 		}
 	}
 }
@@ -1679,14 +1744,21 @@ func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, pa
 	var res engine.PathProbe
 	var err error
 	start := time.Now()
+	m.mu.Lock()
+	if r := m.run[pairKey(p)]; r != nil && r.sw.PlainIsQuiet() { // every link is silent: no need to wait out its data
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, touQuietProbe)
+		defer stop()
+	}
+	m.mu.Unlock()
 	for _, x := range paths {
 		if x.Name() != path {
 			continue
 		}
-		res, err = engine.ProbePath(ctx, func() (*tlscarrier.Carrier, error) {
+		res, err = engine.ProbePath(ctx, dialWithin(ctx, func() (*tlscarrier.Carrier, error) {
 			return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: x.Addr, SNI: lbSNIFor(cfg, x.Remote), BindIP: x.Local,
 				Key: tlscarrier.ProbeKey(m.key), Connect: 4 * time.Second, Profile: pathFront(m.fc, x.Front), PeerTargetNames: lbPeerTargetNames})
-		})
+		}))
 		break
 	}
 	now := time.Now()
@@ -1706,6 +1778,9 @@ func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, pa
 		return // it measured the reverse direction
 	}
 	r.sw.Probed(start, err == nil)
+	if err != nil && tou.DialAnswered(err) {
+		r.sw.ProbeAnswered()
+	}
 	if err != nil {
 		r.probeErr = err.Error()
 		if alt != nil && udp == 0 {
@@ -1720,20 +1795,37 @@ func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, pa
 	}
 }
 
+// dialWithin ends the wait for dial with ctx: a dial waits 10 s for hs2's proof
+// whatever its context says, and a filter that lets a connection's first packets
+// through is met just there.
+func dialWithin(ctx context.Context, dial func() (*tlscarrier.Carrier, error)) func() (*tlscarrier.Carrier, error) {
+	return func() (*tlscarrier.Carrier, error) {
+		type got struct {
+			c   *tlscarrier.Carrier
+			err error
+		}
+		ch := make(chan got, 1)
+		go func() {
+			c, err := dial()
+			ch <- got{c, err}
+		}()
+		select {
+		case g := <-ch:
+			return g.c, g.err
+		case <-ctx.Done():
+			go func() {
+				if g := <-ch; g.err == nil {
+					g.c.Close()
+				}
+			}()
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // prove asks hs2 itself through a carrier that was left for failed dials.
 func (m *touMgr) prove(ctx context.Context, cfg fileConfig, x engine.TouPair, path string, paths []engine.LBPath) {
-	err := errors.New("no such path")
-	for _, p := range paths {
-		if p.Name() != path {
-			continue
-		}
-		_, port, _ := net.SplitHostPort(p.Addr)
-		_, err = engine.ProbePath(ctx, func() (*tlscarrier.Carrier, error) {
-			return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: net.JoinHostPort(x.IIn, port), SNI: lbSNIFor(cfg, p.Remote), BindIP: x.KIn,
-				Key: tlscarrier.ProbeKey(m.key), Connect: 2 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
-		})
-		break
-	}
+	err := m.within(ctx, cfg, x, path, paths)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if r := m.run[pairKey(x)]; r != nil {
@@ -1768,8 +1860,14 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 		if done, ok := m.warmDial(x, p); ok {
 			// its own short dial: a TCP path that is shut is why UDP is in use,
 			// and must not count against the path
-			c, err := tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: p.Addr, SNI: lbSNIFor(lbCur(m.fc), p.Remote), BindIP: p.Local,
-				Key: m.key, Connect: 4 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
+			rev := func() (*tlscarrier.Carrier, error) {
+				if curDirect.Load().get().Split(p.Local, p.Remote) { // the TCP link of a split path is split (engine/lb_split.go)
+					return next(p, scout)
+				}
+				return tlscarrier.DialPathFront(ctx, tlscarrier.DialPath{Addr: p.Addr, SNI: lbSNIFor(lbCur(m.fc), p.Remote), BindIP: p.Local,
+					Key: m.key, Connect: 4 * time.Second, Profile: pathFront(m.fc, p.Front), PeerTargetNames: lbPeerTargetNames})
+			}
+			c, err := warmLink(ctx, curDirect.Load().get(), p, rev)
 			done(err)
 			if err == nil {
 				m.warmDialed(x, c, time.Now())
@@ -1808,6 +1906,20 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 		m.mu.Unlock()
 		return next(p, scout)
 	}
+}
+
+// warmDir: HS2_L95_WARMDIR=1 (off by default; Kharej) dials the warm link of a
+// path in a carrier in the path's direction. Without it that link is always
+// dialed in reverse: on a path set to direct both servers then close it, as one
+// that runs the wrong way, and it is dialed again, every 2 s.
+var warmDir = os.Getenv("HS2_L95_WARMDIR") == "1"
+
+// warmLink dials the plain link beside a carrier, in the path's direction.
+func warmLink(ctx context.Context, hub *engine.DirectHub, p engine.LBPath, rev func() (*tlscarrier.Carrier, error)) (*tlscarrier.Carrier, error) {
+	if direct, _ := hub.Current(p.Local, p.Remote); warmDir && direct {
+		return hub.Take(ctx, p.Local, p.Remote, 4*time.Second)
+	}
+	return rev()
 }
 
 // ---- status, doctor ----------------------------------------------------------------

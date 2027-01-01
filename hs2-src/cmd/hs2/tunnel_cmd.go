@@ -628,6 +628,7 @@ func joinUpdate(s tunnelSpec, within time.Duration, yes, dry bool) int {
 		fmt.Println("ERROR: " + err.Error())
 		return 1
 	}
+	nb = keepPrivateKeys(cur, nb) // sideLB's fronts never marshal theirs
 	return safeApplyNew(s.Name, path, cur, nb, "join-update", within, yes, dry)
 }
 
@@ -1174,6 +1175,7 @@ func removeUnitFiles(unit, cfgPath string) {
 	os.Remove(filepath.Join(systemdDir, "hs2-alert-"+unit+".timer"))
 	os.Remove(filepath.Join(systemdDir, "hs2-alert-"+unit+".service"))
 	os.Remove(cfgPath)
+	os.Remove(directFrontPath(cfgPath))
 	os.Remove(peerIPsPath(cfgPath))  // b411 save file of authenticated peer IPs (rel69r-rc6)
 	conf, state := touFiles(cfgPath) // lb_tou.go: conf holds the tunnel's key
 	os.Remove(conf)

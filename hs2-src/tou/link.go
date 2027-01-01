@@ -438,9 +438,19 @@ func (l *link) session(f frame, from netip.AddrPort, now time.Time, e *epoch, si
 					break // it says nothing of the way in use
 				}
 				n := w.lostElse()
+				if raw, ok := fecHeard(f.tail); ok {
+					w.peer(now.Sub(l.start), binary.BigEndian.Uint64(f.body[8:]), raw, n)
+				} else {
+					w.peer(now.Sub(l.start), binary.BigEndian.Uint64(f.body[8:]), binary.BigEndian.Uint64(f.body[16:]), n)
+				}
 				l.h.spare(n)
 				l.fec.spare(n, w.outElse())
 			}
+			top, came := binary.BigEndian.Uint64(f.body[8:]), binary.BigEndian.Uint64(f.body[16:])
+			if raw, ok := fecHeard(f.tail); ok {
+				came = raw
+			}
+			l.h.tallied(top, came)
 			if raw, ok := fecHeard(f.tail); ok && fecOn {
 				l.fec.meet(now)
 				l.fec.heard(now, now.Sub(l.start)-time.Duration(id>>1), binary.BigEndian.Uint64(f.body[8:]), raw, binary.BigEndian.Uint64(f.body[16:]))
@@ -611,6 +621,7 @@ type health struct {
 	lossAt               time.Time
 	txLoss               float64
 	sentN, sentBad       uint64    // packets txLoss was computed from, and lost, all told
+	late                 uint64    // counted as lost, came after the count
 	txAt                 uint64    // data packets sent as of lastPong
 	unans                int       // pings since lastPong
 	unansAt              time.Time // the first of them
@@ -621,6 +632,8 @@ type health struct {
 	rxLoss         float64
 	rxFix0         uint64
 	rxRaw          float64 // before repair
+	rxTop          uint64
+	txTally        tally // ports.go
 }
 
 func (h *health) spare(n uint64) {
@@ -719,7 +732,7 @@ func (h *health) sent(now time.Time) {
 func (h *health) received(now time.Time, top uint64) {
 	n := h.rxCount.Add(1)
 	h.mu.Lock()
-	h.lastRx = now
+	h.lastRx, h.rxTop = now, top
 	if h.rxAt.IsZero() {
 		h.rxTop0, h.rxGot0, h.rxFix0, h.rxAt = top, n, h.fixed.Load(), now
 	} else if now.Sub(h.rxAt) >= 5*time.Second && top > h.rxTop0 {
@@ -737,9 +750,10 @@ func (h *health) reset() {
 	h.fixed.Store(0)
 	h.mu.Lock()
 	h.lastPong, h.lastFull = time.Time{}, time.Time{}
-	h.rtt, h.minRTT, h.txLoss, h.unans = 0, 0, 0, 0
+	h.rtt, h.minRTT, h.txLoss, h.unans, h.late = 0, 0, 0, 0, 0
 	h.top0, h.got0, h.top, h.got, h.lossAt = 0, 0, 0, 0, time.Time{}
 	h.elsewhere, h.rxLoss, h.rxRaw, h.rxAt = 0, 0, 0, time.Time{}
+	h.rxTop, h.txTally = 0, tally{}
 	h.mu.Unlock()
 }
 
@@ -771,9 +785,27 @@ func (h *health) pong(now time.Time, rtt time.Duration, full bool, top, got, tx 
 		got, h.elsewhere = got+n, 0
 		h.txLoss = max(0, 100*(1-float64(got-h.got0)/float64(top-h.top0)))
 		h.sentN += top - h.top0
-		h.sentBad += (top - h.top0) - min(got-h.got0, top-h.top0)
+		// One overtaken just before the count is missing in it and too many in
+		// the next: of an idle carrier's 20 packets that were 5 % each time.
+		if n, m := top-h.top0, got-h.got0; m > n {
+			h.late += m - n
+		} else {
+			bad := n - m
+			was := min(bad, h.late)
+			h.late -= was
+			h.sentBad += bad - was
+		}
 		h.top0, h.got0, h.lossAt = top, got-n, now
 	}
+}
+
+// tallied: of our packets up to top so many came by themselves (ports.go).
+func (h *health) tallied(top, came uint64) {
+	h.mu.Lock()
+	if top >= h.txTally.n {
+		h.txTally = tally{top, top - min(top, came)}
+	}
+	h.mu.Unlock()
 }
 
 // silent: how long nothing came, since at the earliest.

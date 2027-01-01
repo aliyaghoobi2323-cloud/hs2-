@@ -286,7 +286,7 @@ func RunIran(ctx context.Context, cfg IranConfig) error {
 		go edgeQueue.run(ctx, logf)
 	}
 	if reverse && cfg.RevDirect != nil {
-		lm.wantTurn = cfg.RevDirect.WantTurn
+		lm.wantTurn, lm.splitTurn = cfg.RevDirect.WantTurn, cfg.RevDirect.SplitTurn
 	}
 	go lm.Run(ctx)
 	l559Start(ctx, lm, cfg.Ports) // HS2_L559_PROBE (l559_probe.go)

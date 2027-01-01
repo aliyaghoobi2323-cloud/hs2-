@@ -93,6 +93,12 @@ type DirFall struct {
 	open     time.Time // it has one since
 	hold     time.Duration
 	ended    time.Time
+
+	// lb_l105_fallsplit.go
+	Split   bool      // neither direction works: new links are split ones
+	noSplit time.Time // not tried again before
+	pairs   int       // split links made when last looked
+	pairAt  time.Time // none made since (zero: some were)
 }
 
 // Closed tells whether the path has no carrier now.
@@ -135,6 +141,9 @@ func (f *DirFall) Due(now time.Time) (set, oth bool) {
 		return true
 	}
 	set = due(&f.Set)
+	if f.Split { // Iran has nothing parked that takes a test
+		return
+	}
 	if f.On || f.Set.at.IsZero() || f.Set.bad > 0 { // a path that is well is not asked about the other way
 		oth = due(&f.Oth)
 	}
@@ -186,6 +195,9 @@ func (f *DirFall) Step(now time.Time) (changed bool) {
 	if f.closed.IsZero() {
 		return false
 	}
+	if f.Split {
+		return false
+	}
 	if !f.On {
 		if now.Sub(f.closed) < fallFirst || !f.Set.Dead() || f.Oth.good == 0 || now.Sub(f.Oth.at) > fallFresh {
 			return false
@@ -219,6 +231,8 @@ func (f *DirFall) Text(now time.Time, set bool, none string) string {
 	a, b := dirWord(set), dirWord(!set)
 	s := "no carrier open; " + f.Set.text(a)
 	switch {
+	case f.Split:
+		return fmt.Sprintf("emergency: %s, %s; new links are split ones until the carrier or %s TCP works", s, f.Oth.text(b), a)
 	case f.On:
 		return fmt.Sprintf("emergency: %s; new links go over %s TCP until the carrier or %s TCP works", s, b, a)
 	case f.Set.bad == 0:
@@ -292,14 +306,21 @@ func (h *DirectHub) SetDir(local, remote string) (direct bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	_, p := h.pathLocked(local, remote)
-	return p != nil && (p.want == DirDirect || p.want == DirAuto && p.direct)
+	if p == nil {
+		return false
+	}
+	w := p.want
+	if w == DirSplit && p.fell { // for now only: lb_l105_fallsplit.go
+		w = p.was
+	}
+	return w == DirDirect || w == DirAuto && p.direct
 }
 
 var ErrNoDirect = errors.New("no connection from the Iran side")
 
 // ProbeDirect is ProbePath over a connection Iran has parked here.
 func (h *DirectHub) ProbeDirect(ctx context.Context, local, remote string, wait time.Duration) (PathProbe, error) {
-	car, err := h.take(ctx, local, remote, wait, directProbe)
+	car, err := h.take(ctx, local, remote, wait, []byte{directProbe})
 	if err != nil {
 		return PathProbe{}, ErrNoDirect
 	}
@@ -323,7 +344,7 @@ func (h *DirectHub) Falling(local, remote string) (direct, on bool) {
 // ProbeDirectFall is ProbeDirect with DirFall's patience, from the moment there
 // is a connection: Iran parks the first one a few seconds after the carrier closed.
 func (h *DirectHub) ProbeDirectFall(ctx context.Context, local, remote string) (PathProbe, error) {
-	car, err := h.take(ctx, local, remote, fallTO, directProbe)
+	car, err := h.take(ctx, local, remote, fallTO, []byte{directProbe})
 	if err != nil {
 		return PathProbe{}, ErrNoDirect
 	}
@@ -340,21 +361,7 @@ func (h *DirectHub) ProbeDirectFall(ctx context.Context, local, remote string) (
 // change of carrier), so it is filled and judged by its new ones. It returns how many live plain
 // links still run the old way.
 func (b *LB) DirTurned(name string, direct bool) (old int) {
-	b.mu.Lock()
-	if b.turnedDir == nil {
-		b.turnedDir = map[string]bool{}
-	}
-	b.turnedDir[name] = direct
-	b.afreshLocked(name)
-	for k, h := range b.hooks {
-		if i, ok := b.held[k]; ok && h.mtr != nil && !h.mtr.udp && h.mtr.direct != direct && b.paths[i].Name() == name {
-			old++
-		}
-	}
-	delete(b.minAsk, name) // asks for the old direction
-	b.mu.Unlock()
-	b.fillMin() // its first link now, whatever the pool is over its target
-	return
+	return b.PathTurned(name, dirWord(direct)) // lb_l105_way.go
 }
 
 // ---- Iran's steering --------------------------------------------------------------
@@ -374,14 +381,14 @@ func (m *LinkManager) fellOld(path string, ml *managedLink) bool {
 	return m.steer != nil && m.steer.carrier[path] == tcpFell && ml.mtr != nil && wrongCarrier(ml.mtr)
 }
 
-// fellLocked: the paths in an emergency. Caller holds m.mu.
+// fellLocked: the paths in an emergency (fallPathLocked). Caller holds m.mu.
 func (m *LinkManager) fellLocked(st *lbSteerState, now time.Time) map[string]bool {
 	var out map[string]bool
 	for _, ml := range m.links {
-		if ml.mtr == nil || !ml.mtr.direct || ml.mtr.udp || out[ml.mtr.path] {
+		if ml.mtr == nil || !newWay(ml.mtr) || out[ml.mtr.path] || !ml.link.Alive() {
 			continue
 		}
-		if at, ok := fallParked.Load(ml.mtr.path); ok && now.Sub(at.(time.Time)) < 5*time.Second && ml.link.Alive() {
+		if m.fallPathLocked(ml.mtr.path, now) {
 			if out == nil {
 				out = map[string]bool{}
 			}
@@ -393,10 +400,13 @@ func (m *LinkManager) fellLocked(st *lbSteerState, now time.Time) map[string]boo
 			continue // the reverse links made since then are the way back
 		}
 		for _, ml := range m.links {
-			if ml.mtr != nil && ml.mtr.path == k && !ml.mtr.udp && !ml.mtr.direct {
+			if ml.mtr != nil && ml.mtr.path == k && !ml.mtr.udp && !newWay(ml.mtr) {
 				ml.mtr.dirLeft.Store(true)
 			}
 		}
 	}
 	return out
 }
+
+// newWay: a plain link Iran had a part in opening.
+func newWay(m *linkMeter) bool { return !m.udp && (m.direct || m.split) }

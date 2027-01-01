@@ -101,6 +101,7 @@ func (m *touMgr) splitWays(st touState, cfg fileConfig) func(*tou.PathConfig) {
 		}
 	}
 	slices.SortFunc(iran, netip.Addr.Compare)
+	rest := m.rawResting()
 	return func(p *tou.PathConfig) {
 		own := p.Remote
 		if m.edge {
@@ -121,7 +122,10 @@ func (m *touMgr) splitWays(st touState, cfg fileConfig) func(*tou.PathConfig) {
 				p.UpVia = append(p.UpVia, a.String())
 			}
 		}
-		p.UpVia = append(p.UpVia, "tcp0", "tcp1", "rawtcp")
+		p.UpVia = append(p.UpVia, "tcp0", "tcp1")
+		if !m.edge || !rest[p.Tun] {
+			p.UpVia = append(p.UpVia, "rawtcp")
+		}
 	}
 }
 

@@ -26,7 +26,11 @@ var AcceptUps atomic.Bool
 func UpKey(shared []byte) []byte { return mac(shared, []byte("hs2-up-relay-v1")) }
 
 // kindOf is the connection's kind by the key that was proven.
-func (c *Carrier) kindOf(key, shared []byte) *Carrier {
+func (c *Carrier) kindOf(key, shared, nonce []byte) *Carrier {
+	if bytes.Equal(key, SplitKey(shared)) {
+		c.half = append([]byte(nil), nonce...)
+		return c
+	}
 	c.up = bytes.Equal(key, UpKey(shared))
 	c.probe = !c.up && !bytes.Equal(key, shared)
 	return c
@@ -43,6 +47,12 @@ func authKeyOf(shared, ekm, first []byte) (key, nonce []byte, more int, ok bool)
 	}
 	if AcceptUps.Load() {
 		key = UpKey(shared)
+		if n, m, ok := parseClientAuth(key, ekm, first); ok {
+			return key, n, m, ok
+		}
+	}
+	if AcceptSplit.Load() {
+		key = SplitKey(shared)
 		if n, m, ok := parseClientAuth(key, ekm, first); ok {
 			return key, n, m, ok
 		}

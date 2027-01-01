@@ -63,6 +63,7 @@ type Stream struct {
 	// blackholed link never returned (RESCUE could not take the writer off).
 	wcutMu sync.Mutex
 	wcut   chan struct{}
+	rcut   chan struct{} // the same for SetReadDeadline (a Read that waits to send its UPD)
 
 	// per stream sliding window control
 	numRead    uint32 // number of consumed bytes
@@ -386,11 +387,14 @@ func (s *Stream) sendWindowUpdateOnce(consumed, window, seq uint32) error {
 	if seq == 0 {
 		return s.sendWindowUpdate(consumed, window)
 	}
+	cut := s.readCut()
 	deadline, stop := s.readDeadlineCh()
 	defer stop()
 	select {
 	case s.updSem <- struct{}{}:
 	case <-deadline:
+		return ErrTimeout
+	case <-cut:
 		return ErrTimeout
 	case <-s.die:
 		return io.ErrClosedPipe
@@ -404,7 +408,7 @@ func (s *Stream) sendWindowUpdateOnce(consumed, window, seq uint32) error {
 		return nil // stale: a later UPD told the peer the newer state
 	}
 	s.updSent = seq
-	return s.sendUPD(consumed, window, deadline, func() { <-s.updSem })
+	return s.sendUPD(consumed, window, deadline, cut, func() { <-s.updSem })
 }
 
 // readDeadlineCh: a channel that fires at the read deadline (nil: none) and
@@ -428,13 +432,14 @@ func (s *Stream) nextUPDSeqLocked() uint32 {
 
 // window 0: the configured MaxStreamBuffer (upstream); AutoWindow passes its own.
 func (s *Stream) sendWindowUpdate(consumed, window uint32) error {
+	cut := s.readCut()
 	deadline, stop := s.readDeadlineCh()
 	defer stop()
-	return s.sendUPD(consumed, window, deadline, nil)
+	return s.sendUPD(consumed, window, deadline, cut, nil)
 }
 
 // sendUPD: queued (if not nil) runs once the frame is queued (or given up on).
-func (s *Stream) sendUPD(consumed, window uint32, deadline <-chan time.Time, queued func()) error {
+func (s *Stream) sendUPD(consumed, window uint32, deadline <-chan time.Time, cut <-chan struct{}, queued func()) error {
 	if window == 0 {
 		window = uint32(s.sess.config.MaxStreamBuffer)
 	}
@@ -446,7 +451,7 @@ func (s *Stream) sendUPD(consumed, window uint32, deadline <-chan time.Time, que
 	binary.LittleEndian.PutUint32(hdr[:], consumed)
 	binary.LittleEndian.PutUint32(hdr[4:], window)
 	frame.data = hdr[:]
-	_, err := s.sess.writeFrameQueued(frame, deadline, nil, CLSDATA, queued)
+	_, err := s.sess.writeFrameQueued(frame, deadline, cut, CLSDATA, queued)
 	return err
 }
 
@@ -770,8 +775,28 @@ func (s *Stream) GetDieCh() <-chan struct{} {
 // A zero time value disables the deadline.
 func (s *Stream) SetReadDeadline(t time.Time) error {
 	s.readDeadline.Store(t)
+	// hs2 p102: a Read that has its bytes and waits to send their UPD (the
+	// socket write stuck on a dead link) took its deadline before this call.
+	if !t.IsZero() && !time.Now().Before(t) {
+		s.wcutMu.Lock()
+		if s.rcut != nil {
+			close(s.rcut)
+			s.rcut = nil
+		}
+		s.wcutMu.Unlock()
+	}
 	s.notifyReadEvent()
 	return nil
+}
+
+// readCut: the channel SetReadDeadline closes. Taken before the deadline is read.
+func (s *Stream) readCut() <-chan struct{} {
+	s.wcutMu.Lock()
+	defer s.wcutMu.Unlock()
+	if s.rcut == nil {
+		s.rcut = make(chan struct{})
+	}
+	return s.rcut
 }
 
 // SetWriteDeadline sets the write deadline as defined by

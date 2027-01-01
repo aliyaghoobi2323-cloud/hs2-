@@ -63,7 +63,8 @@ func sensitiveKey(path string) bool {
 		return true
 	}
 	// reality private keys (tunnel front and per lb IP)
-	return strings.HasSuffix(path, ".private_key") || path == "private_key"
+	return strings.HasSuffix(path, ".private_key") || path == "private_key" ||
+		strings.HasPrefix(path, "lb.direct.front.short_ids")
 }
 
 type diffEntry struct {

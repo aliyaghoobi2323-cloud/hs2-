@@ -25,6 +25,7 @@ import (
 type Carrier struct {
 	probe  bool     // see probe.go
 	up     bool     // the same
+	half   []byte   // split.go: the pair it belongs to
 	conn   net.Conn // *tls.Conn (server) or *utls.UConn (client)
 	sendMu sync.Mutex
 	rbuf   []byte // body buffer reused by ReadFrameReuse
@@ -174,7 +175,7 @@ func DialFrom(addr, sni string, sharedKey []byte, bindIP string) (*Carrier, erro
 // keeps a dial's SYNs close together (the kernel spaces a hanging connect's
 // retransmits 1, 2, 4 s apart), for a caller that retries anyway.
 func DialFromTimeout(addr, sni string, sharedKey []byte, bindIP string, connect time.Duration) (*Carrier, error) {
-	return dialTLS(addr, sni, sharedKey, bindIP, connect, nil, nil)
+	return dialTLS(DialPath{Addr: addr, SNI: sni, Key: sharedKey, BindIP: bindIP}, connect, nil)
 }
 
 // ErrTargetAnswered: a tls dial to a reality-capable listener got the
@@ -187,7 +188,8 @@ var ErrTargetAnswered = errors.New("tlscarrier: tls dial answered by the reality
 // dialTLS is DialFromTimeout; targetNames (the path's reality server_names,
 // nil for a plain tls path) make a certificate for one of them that is not
 // for sni fail the handshake with ErrTargetAnswered.
-func dialTLS(addr, sni string, sharedKey []byte, bindIP string, connect time.Duration, targetNames []string, peerNames func() []string) (*Carrier, error) {
+func dialTLS(p DialPath, connect time.Duration, targetNames []string) (*Carrier, error) {
+	addr, sni, sharedKey, bindIP, peerNames := p.Addr, p.SNI, p.Key, p.BindIP, p.PeerTargetNames
 	d := net.Dialer{Timeout: connect}
 	if bindIP != "" {
 		ip := net.ParseIP(bindIP)
@@ -254,7 +256,7 @@ func dialTLS(addr, sni string, sharedKey []byte, bindIP string, connect time.Dur
 		raw.Close()
 		return nil, err
 	}
-	rec, nonce := makeClientAuth(sharedKey, ekm)
+	rec, nonce := p.clientAuth(ekm)
 	if _, err := u.Write(rec); err != nil {
 		raw.Close()
 		return nil, err

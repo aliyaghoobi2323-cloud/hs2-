@@ -190,7 +190,7 @@ func (m *mConn) writeRaw(p []byte) (int, error, bool) {
 		m.h6s.add(p[:n]) // b469n HS2_LITE_H6: the request copy (mconn_b469n_h6wire.go)
 	}
 	m.wmu.Unlock()
-	if err != nil && (m.rscCut.Load() || m.l587Reopen(err, false) || m.l597RawDead(err, false)) {
+	if err != nil && (m.rscCut.Load() || m.l587Reopen(err, false) || m.l102RawHold(err, false) || m.l597RawDead(err, false)) {
 		<-m.rscDone // a rescue took the writer off raw: the rest goes as records
 		return n, nil, false
 	}
@@ -287,6 +287,9 @@ func (m *mConn) readRaw(p []byte) (int, error, bool) {
 		if err == io.EOF && m.rawHalfFin() {
 			return 0, io.EOF, true // hc183: the peer half-closed; this side writes on
 		}
+		if m.l102RawHold(err, true) { // HS2_L102_UPGMOVE: the link died in the upgrade (mconn_l102_rst.go)
+			continue
+		}
 		if m.l562RawWait(err) { // l562 HS2_L562_RAWUP: Bk is known now, or the wait is over
 			continue
 		}
@@ -334,11 +337,15 @@ func (m *mConn) switchRead(lim uint64) {
 		m.clearReadDeadline()
 	}
 	start := !m.ended && !m.raw1.dead && m.rscOld != m.raw1 // er94: after a RESCUE-NAK the first sub carries nothing more
+	// p102: a RESCUE in the upgrade waits for rmu (splitHsCut) and closes the
+	// first sub itself, once answered. Closed here, its FIN came before the
+	// RESCUE and the other side's raw reader took it for the connection's end.
+	moving := m.rscOld == m.raw1 && m.rscCut.Load() && m.rscPhase == 0 && !m.ended && !m.raw1.dead
 	m.mu.Unlock()
 	m.tr.ev("raw: reader switched at %d", lim)
 	if start {
 		go m.raw1.readLoop()
-	} else {
+	} else if !moving {
 		m.raw1.close()
 		go m.releaseRaw1() // mem68: no loop will exit to do it (we hold rmu)
 	}
@@ -625,6 +632,7 @@ func (m *mConn) upgradeRawPlane(p mPlane, avoid []any) error {
 	m.raw1.gated = true
 	m.handshaking = true
 	m.hsStart = time.Now()
+	m.l102Add() // HS2_L102_UPGMOVE (mconn_l102_upgmove.go)
 	m.rawW.Store(false)
 	m.setStateLocked(mStateDual)
 	m.tr.ev("raw: upgrade, UPGRADE(%d) on sub %d (recvd=%d)", bi, s2.idx, m.rawRecvd.Load())
@@ -666,6 +674,7 @@ func (m *mConn) onUpgrade(s *msub, off uint64) bool {
 		m.upgSafeDoneLocked()
 		if m.raw1.gated {
 			m.raw1.gated = false
+			m.l102HoldStartLocked() // mconn_l102_hold.go
 			select {
 			case m.raw1.kick <- struct{}{}:
 			default:
@@ -769,6 +778,7 @@ func (m *mConn) onUpAck() {
 	m.handshaking = false
 	m.upgSafeDoneLocked()
 	m.raw1.gated = false
+	m.l102HoldStartLocked() // mconn_l102_hold.go
 	select {
 	case m.raw1.kick <- struct{}{}:
 	default:

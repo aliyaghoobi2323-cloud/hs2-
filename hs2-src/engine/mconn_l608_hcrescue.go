@@ -60,7 +60,7 @@ func l608FinDark(s *msub, key any, nowc, fin int64) bool {
 		return false
 	}
 	ts, ok := linkTCPStatsOf(l)
-	if !ok || !ts.lastAckOK || ts.lastAck >= d {
+	if !ok || !ts.lastAckOK || ts.heardAge() >= d {
 		return ok && ts.lastAckOK
 	}
 	if !l613AckDark(ts.unacked > 0, ts.lastAck, time.Duration(ts.rttUs)*time.Microsecond) {

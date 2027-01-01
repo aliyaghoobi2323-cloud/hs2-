@@ -128,6 +128,9 @@ type linkMeter struct {
 	direct bool
 	// dirLeft: its path went to the other direction in an emergency (Iran, lb_dirfall.go).
 	dirLeft atomic.Bool
+	split   bool // one connection each way (lb_split.go)
+	// halfDead: one of a split link's halves carries nothing any more (lb_splithalf.go).
+	halfDead atomic.Bool
 	// udp: the link runs inside a TCP-over-UDP carrier (lb_tou.go, set with path).
 	udp bool
 	gre bool   // ... and that carrier is GRE
@@ -371,11 +374,25 @@ type tcpStat struct {
 	// peer carries one); lastAckOK: it was read (l589).
 	lastAck   time.Duration
 	lastAckOK bool
+	// split: what the peer sends comes on another socket (lb_split.go), rxAge
+	// is its lastAck: see heardAge.
+	split bool
+	rxAge time.Duration
 	// The effective path MTU of this socket's sends (effMtu: the kernel's
 	// PMTU, or less when MTU probing lowered the send MSS after a blackhole),
 	// the kernel's PMTU itself, the send MSS and the MSS this side advertised
 	// (mt135, lb_pmtu135.go).
 	pmtu, kpmtu, sndMss, advMss uint32
+}
+
+// heardAge is how long ago anything came on the socket the peer's data comes
+// on. An ack of our own writes proves that only when it is the same socket: the
+// half of a split link we read can be dead while the other one is acked.
+func (s tcpStat) heardAge() time.Duration {
+	if s.split {
+		return s.rxAge
+	}
+	return s.lastAck
 }
 
 // metered is implemented by a link that carries a linkMeter and can read its

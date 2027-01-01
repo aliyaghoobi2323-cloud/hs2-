@@ -230,7 +230,7 @@ func (m *LinkManager) arrivalWantedLocked(ml *managedLink) bool {
 			}
 		}
 	}
-	if np < lb2Keep {
+	if np < lb2Keep || m.fallArrivalLocked(ml, path) { // lb_fallfill.go
 		return true
 	}
 	if ok, known := m.arrivalPathLocked(path, ms); known && ok { // b331: per path (lb_sparepath331.go)

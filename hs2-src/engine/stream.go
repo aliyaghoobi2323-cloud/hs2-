@@ -13,6 +13,7 @@ import (
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/censor"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/obfs"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 	"github.com/xtaci/smux"
 )
@@ -265,8 +266,9 @@ func newSession(conn net.Conn, server bool, sampler *obfs.LengthSampler, meter *
 	var sp atomic.Pointer[smux.Session]
 	var c net.Conn = newShapedConn(conn, sampler)
 	if meter != nil {
-		meter.path = connPathKey(conn) // before the link is shared: no race
-		meter.direct = isDirectConn(conn, !server)
+		meter.path = connPathKey(conn)         // before the link is shared: no race
+		meter.split = tlscarrier.IsSplit(conn) // lb_split.go
+		meter.direct = !meter.split && isDirectConn(conn, !server)
 		meter.udp, meter.gre = insideTou(conn), touaddr.InGRE(conn)
 		if meter.udp {
 			meter.in = conn.LocalAddr().(*net.TCPAddr).IP.String()
@@ -319,6 +321,9 @@ func newSession(conn net.Conn, server bool, sampler *obfs.LengthSampler, meter *
 		meter.guard = g
 	}
 	guards.add(g)
+	if p, ok := tlscarrier.SplitOf(conn); ok && meter != nil {
+		go splitHalfWatch(p, meter, !server, sess.Close)
+	}
 	return sess, w.reason, nil
 }
 

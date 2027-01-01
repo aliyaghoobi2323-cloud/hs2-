@@ -26,7 +26,7 @@ func TestL689Validate(t *testing.T) {
 	}
 	for _, c := range []struct{ dir, host, want string }{
 		{"direct", "k.example.com", ""}, {"auto", "k.example.com:443", ""}, {"reverse", "", ""}, {"direct", "k1.example.com,k2.example.com:443", ""}, {"direct", "k1.example.com,,", "a domain is needed"},
-		{"direct", "", "a domain is needed"}, {"auto", "198.51.100.7", "is an IP address"},
+		{"direct", "", ""}, {"auto", "198.51.100.7", ""}, {"split", "[2001:db8::7]:443, 198.51.100.7", ""}, {"auto", "0.0.0.0", "is not a usable address"}, // l99: for a listener with the reality front
 		{"direct", "k_x.example.com", "is not a domain"}, {"direct", "k.example.com:0", "port"}, {"sideways", "", "must be"},
 	} {
 		fc.LB.Iran[1].Dir, fc.LB.Iran[1].DirectHost = c.dir, c.host
@@ -148,15 +148,15 @@ func TestDirsFile(t *testing.T) {
 	defer os.Remove(f)
 	now := time.Now()
 	x := &directExit{}
-	x.saveDirs(map[string]bool{"k>i": true}, now)
-	if !loadDirs(now.Add(time.Minute))["k>i"] {
+	x.saveDirs(map[string]bool{"k>i": true}, map[string]string{"k>j": "split"}, now)
+	if d, w := loadDirs(now.Add(time.Minute)); !d["k>i"] || w["k>j"] != "split" {
 		t.Fatal("not read back")
 	}
-	if loadDirs(now.Add(3*time.Minute)) != nil {
+	if d, w := loadDirs(now.Add(3 * time.Minute)); d != nil || w != nil {
 		t.Fatal("an old file is believed")
 	}
-	x.saveDirs(map[string]bool{"k>i": false}, now) // a change is written at once
-	if loadDirs(now)["k>i"] {
+	x.saveDirs(map[string]bool{"k>i": false}, nil, now) // a change is written at once
+	if d, w := loadDirs(now); d["k>i"] || len(w) != 0 {
 		t.Fatal("stale")
 	}
 }

@@ -107,6 +107,10 @@ type DialPath struct {
 	// not for SNI fails with ErrTargetAnswered: the IP is pure reality and
 	// spliced our hello to its target, a proof would never come (10 s).
 	PeerTargetNames func() []string
+	// Tight: this side may send few packets on the connection (split.go). Nonce
+	// (with Tight, optional): the auth record's nonce, a split pair's id.
+	Tight bool
+	Nonce []byte
 }
 
 // Dialer is the dial side of a front: it returns an authenticated carrier.
@@ -139,7 +143,7 @@ func (TLSFront) DialFront(_ context.Context, p DialPath) (*Carrier, error) {
 	if k := p.Profile.NormKind(); k == FrontBoth || k == FrontReality {
 		names = p.Profile.ServerNames // the tls leg of "both": see ErrTargetAnswered
 	}
-	return dialTLS(p.Addr, p.SNI, p.Key, p.BindIP, c, names, p.PeerTargetNames)
+	return dialTLS(p, c, names)
 }
 
 // AcceptFront is the "tls" front's listen side: exactly Handle.

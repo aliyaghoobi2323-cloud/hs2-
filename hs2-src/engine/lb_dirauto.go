@@ -449,6 +449,9 @@ func (h *DirectHub) Info(local, remote string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	_, p := h.pathLocked(local, remote)
+	if p != nil && p.want == DirSplit {
+		return p.splitInfo(h.now())
+	}
 	if p == nil || p.want != DirAuto || p.a == nil {
 		return ""
 	}
@@ -504,7 +507,7 @@ func (h *DirectHub) Infos() map[string]string {
 	h.mu.Lock()
 	var ks []string
 	for k, p := range h.m {
-		if p.want == DirAuto && len(ks) < 32 {
+		if (p.want == DirAuto || p.want == DirSplit) && len(ks) < 32 {
 			ks = append(ks, k)
 		}
 	}

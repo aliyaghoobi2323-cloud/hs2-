@@ -100,10 +100,20 @@ func (b *pathBursts) tcp(now time.Time, dir int, n, bad float64) {
 // Carrier takes in what the carrier says of itself (nil: nothing).
 func (s *Switch) Carrier(now time.Time, x *Status) {
 	b := &s.burst
+	s.rttNow, s.rawUp = 0, -1
+	if x != nil {
+		if s.rttNow = x.RTTMs; x.Fec != nil {
+			s.rawUp = x.RxRawPct
+		}
+	}
 	if x == nil {
 		b.can, b.ready, b.queued, b.asked = false, false, false, false
 		return
 	}
+	if s.rtt == 0 {
+		s.rtt = x.RTTMs
+	}
+	s.rtt += (x.RTTMs - s.rtt) / 20
 	b.queued = x.RTTMs > x.MinRTTMs+float64(fecQueued.Milliseconds())
 	if b.can = x.Fec != nil; !b.can {
 		b.ready = false

@@ -150,6 +150,9 @@ type LinkManager struct {
 	// wantTurn (nil: off): a link of this path and direction is to be replaced
 	// by one the other way (l689, lb_turn.go).
 	wantTurn func(path string, direct bool) bool
+	// splitTurn (nil: off): the same for split links (lb_split.go); known
+	// false: wantTurn decides.
+	splitTurn func(path string, split bool) (turn, known bool)
 
 	dialer  LinkDialer
 	accept  bool // reverse edge: links are injected via AddLink, never dialed
@@ -436,6 +439,7 @@ type managedLink struct {
 	reclaiming   atomic.Bool // an idle-reclaim goroutine is running for it
 	heldLogAt    time.Time
 	cutDrain     bool      // retired off a cut path (HS2_LB_CUT_DRAIN): its slot is replaced
+	turnPaid     bool      // ... and its replacement was there before (lb_l105_way.go)
 	turn         bool      // retired to change its direction (lb_turn.go): its slot is replaced
 	warm         bool      // kept on plain TCP beside a path's UDP links (lb_touwarm.go)
 	cutKey       string    // ... the cut report key of its path (HS2_B339_CUTGRACE, b339.go)
@@ -610,6 +614,7 @@ func (m *LinkManager) AddLink(l Link, from string) int {
 	if m.OnLink != nil {
 		go m.OnLink(l)
 	}
+	m.fallKick(ml) // lb_fallfill.go
 	return id
 }
 
@@ -729,6 +734,7 @@ func (m *LinkManager) Run(ctx context.Context) {
 	m.scaleCtx = ctx
 	m.mu.Unlock()
 	if rescueOn.Load() {
+		go m.l102Watch(ctx)   // HS2_L102_UPGMOVE (mconn_l102_upgmove.go)
 		go m.rescueWatch(ctx) // er92: HS2_MCONN_RESCUE trigger (mconn_rescue_watch.go)
 	}
 	if m.accept && LBUDPWant != nil && (touWarmN > 0 || touKick) {
@@ -1003,7 +1009,8 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 		}
 		retiring = r
 	}
-	serving, turned := m.turnLocked(serving, now, T) // l689 (lb_turn.go)
+	serving, paired := m.splitPairLocked(serving, now) // lb_l105_way.go
+	serving, turned := m.turnLocked(serving, now, T)   // l689 (lb_turn.go)
 	if m.wantTurn != nil || LBUDPWant != nil {
 		r := retiring[:0]
 		for _, ml := range retiring {
@@ -1041,6 +1048,8 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 				// that just put a chunk on it resets the download
 				// (HS2_MCONN_STRIPE; never true with the key off)
 				return stripeOn(b)
+			case m.fallSpent(a) != m.fallSpent(b): // lb_fallfill.go
+				return m.fallSpent(a)
 			case a.flowing != b.flowing:
 				return a.flowing < b.flowing
 			case a.recent != b.recent:
@@ -1082,6 +1091,9 @@ func (m *LinkManager) reconcile(ctx context.Context, T int) {
 	m.mu.Unlock()
 	if len(cutOut) > 0 {
 		m.log("%s", cutDrainNote(cutOut))
+	}
+	if paired > 0 {
+		m.log("%s", splitNoteLine(paired))
 	}
 	if turned != nil {
 		m.log("lb direct: link %d on %s takes no new connections (its %d stay until they end); one in the path's direction replaces it", turned.id, mlPath(turned), turned.open)

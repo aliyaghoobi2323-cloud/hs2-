@@ -1816,6 +1816,9 @@ func (s *msub) writeLoop() {
 		}
 		kept := (err == nil || stripeResend.Load()) && m.stripeKeepOnLocked(s)
 		all := append(more, c) // gc295: more's spare capacity (writeLoop's spare)
+		if m.l102Hold && s == m.raw1 {
+			m.l102HoldLocked(s, all) // mconn_l102_hold.go
+		}
 		if kept {
 			m.keepSentLocked(s, time.Now(), all...) // HS2_MCONN_STRIPE_RESEND
 		} else {
@@ -2417,7 +2420,7 @@ func (m *mConn) subDied(s *msub, cause error) {
 func (m *mConn) subGone(s *msub, cause error) {
 	_ = cause
 	m.mu.Lock()
-	if s.dead {
+	if s.dead || s == m.raw1 && m.l102RstLocked() { // mconn_l102_rst.go: a RESCUE in the upgrade decides
 		m.mu.Unlock()
 		return
 	}
@@ -2607,6 +2610,7 @@ func (m *mConn) end(err error, rst bool) {
 	}
 	m.setStateLocked(mStateEnded)
 	m.subSweepDropLocked()              // fx247 (audit246 L4): out of the sweeper now, not at its next gc round
+	m.l102HoldEndLocked()               // mconn_l102_hold.go
 	m.releaseSentLocked()               // HS2_MCONN_STRIPE_RESEND (and the grace's orphans)
 	m.rrEndLocked()                     // er97 (mconn_rescue_rec.go)
 	notice := m.rstEndNoticeLocked(err) // rr157 (mconn_rescue_rst.go): before the subs go

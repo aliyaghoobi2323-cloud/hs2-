@@ -39,7 +39,7 @@ func init() { l589On.Store(envBoolDefault("HS2_L589_CALLHEARD", false)) }
 // l589Heard: the kernel got a packet on the link just now.
 func l589Heard(ts tcpStat) bool {
 	fresh := max(l589Fresh, 2*time.Duration(ts.rttUs)*time.Microsecond)
-	return ts.lastAckOK && ts.lastAck < min(fresh, l580After)
+	return ts.lastAckOK && ts.heardAge() < min(fresh, l580After)
 }
 
 // l589Hold: a link quiet this long, but heard, is left alone for now.

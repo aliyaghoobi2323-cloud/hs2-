@@ -82,6 +82,7 @@ func TestCapsExtOwners(t *testing.T) {
 		"capExtL559Probe":      capExtL559Probe,
 		"capExtIdleGo":         capExtIdleGo,
 		"capExtZDUHeld":        capExtZDUHeld,
+		"capExtUpgMove":        capExtUpgMove,
 	}
 	bits := map[uint]string{}
 	var owned uint32

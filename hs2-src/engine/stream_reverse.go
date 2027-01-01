@@ -64,6 +64,10 @@ func acceptReverseLinks(ctx context.Context, ln net.Listener, srv tlscarrier.Acc
 			from = h
 		}
 		go guardAccept(ctx, srv, conn, logf, func(car *tlscarrier.Carrier) {
+			if car.SplitID() != nil { // tlscarrier/split.go
+				tlscarrier.OfferSplit(car)
+				return
+			}
 			if car.IsUp() {
 				if f := LBUpRelay.Load(); f != nil {
 					(*f)(car)
@@ -158,11 +162,12 @@ func runKharejReverse(ctx context.Context, cfg KharejConfig, l3 *l3Set, logf fun
 		zduExitPoolRef.Store(pool) // ZDU warm need (zdu_gate.go)
 	}
 	if lb != nil {
-		lb.setSpare(pool.addSpares)     // HS2_LB_AUTO2 spare dials (lb_spare.go); returns the dials started
-		lb.setMinDial(pool.addSpareMin) // HS2_LB_MINPATH (lb_minpath.go)
-		pool.turnKeep = lb.turnKeep      // HS2_L83_TURNFILL (lb_l83_turn.go)
-		lb.setSpareWant(pool.target)    // HS2_LB_SPARE_EDGE (lb_spare176.go)
-		lb.setPoolOver(pool.overWant)   // rebal329: honest rebalance log (exit_honest329.go)
+		lb.setSpare(pool.addSpares)       // HS2_LB_AUTO2 spare dials (lb_spare.go); returns the dials started
+		lb.setMinDial(pool.addSpareMin)   // HS2_LB_MINPATH (lb_minpath.go)
+		lb.setFallDial(pool.addSpareFall) // HS2_L95_FALLFILL (lb_fallfill.go)
+		pool.turnKeep = lb.turnKeep       // HS2_L83_TURNFILL (lb_l83_turn.go)
+		lb.setSpareWant(pool.target)      // HS2_LB_SPARE_EDGE (lb_spare176.go)
+		lb.setPoolOver(pool.overWant)     // rebal329: honest rebalance log (exit_honest329.go)
 		if b331SparePath {
 			lb.setSparePast(pool.addSparePast) // b331 (lb_sparepath331.go)
 			if cfg.Advert != nil {

@@ -343,6 +343,7 @@ func (m *LinkManager) p61Done(k string, p *p61Path, id int, err error) {
 			ml.steer.off = false
 		}
 		m.p61ApplyLocked(byPath)
+		m.fallProvenLocked(k) // lb_fallfill.go
 		m.p61MarkLocked(byPath)
 		m.steerGen.Add(1)
 		m.b327FacTickLocked()

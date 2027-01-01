@@ -18,18 +18,18 @@ func TestUpKey(t *testing.T) {
 			t.Fatal("taken", ok, "while", on)
 		}
 		if on {
-			if c := (&Carrier{}).kindOf(key, shared); !c.IsUp() || c.IsProbe() {
+			if c := (&Carrier{}).kindOf(key, shared, nil); !c.IsUp() || c.IsProbe() {
 				t.Fatal("kind")
 			}
 		}
 		rec, _ = makeClientAuth(shared, ekm)
 		if key, _, _, ok = authKeyOf(shared, ekm, rec); !ok {
 			t.Fatal("link refused")
-		} else if c := (&Carrier{}).kindOf(key, shared); c.IsUp() || c.IsProbe() {
+		} else if c := (&Carrier{}).kindOf(key, shared, nil); c.IsUp() || c.IsProbe() {
 			t.Fatal("link's kind")
 		}
 	}
-	if c := (&Carrier{}).kindOf(ProbeKey(shared), shared); c.IsUp() || !c.IsProbe() {
+	if c := (&Carrier{}).kindOf(ProbeKey(shared), shared, nil); c.IsUp() || !c.IsProbe() {
 		t.Fatal("probe's kind")
 	}
 }

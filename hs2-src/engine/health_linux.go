@@ -5,6 +5,8 @@ package engine
 import (
 	"net"
 	"time"
+
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/tlscarrier"
 )
 
 // tcpStats reads one TCP_INFO snapshot of a link socket: the cumulative
@@ -56,6 +58,12 @@ func tcpStats(tc *net.TCPConn) (tcpStat, bool) {
 		}
 		ok = true
 	})
+	if r := tlscarrier.ReadHalf(tc); ok && r != nil { // a split link: what arrives is on the other socket
+		if rs, rok := tcpStats(r); rok {
+			st.segsIn, st.oooIn, st.bytesRcvd = rs.segsIn, rs.oooIn, rs.bytesRcvd
+			st.split, st.rxAge = true, rs.lastAck
+		}
+	}
 	if ok {
 		a, _ := tc.LocalAddr().(*net.TCPAddr)
 		st.kpmtu = st.pmtu

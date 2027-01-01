@@ -29,6 +29,11 @@ func (m *LinkManager) turnLocked(serving []*managedLink, now time.Time, T int) (
 		if pathGone(ml.mtr) || !ml.warm && wrongCarrier(ml.mtr) { // lb_tou.go
 			return true
 		}
+		if m.splitTurn != nil && !ml.mtr.udp { // lb_split.go
+			if t, known := m.splitTurn(ml.mtr.path, ml.mtr.split); known {
+				return t
+			}
+		}
 		return m.wantTurn != nil && !ml.mtr.udp && m.wantTurn(ml.mtr.path, ml.mtr.direct)
 	}
 	turning := 0
@@ -38,7 +43,7 @@ func (m *LinkManager) turnLocked(serving []*managedLink, now time.Time, T int) (
 		}
 		if !ml.retiring || !wrong(ml) {
 			ml.turn = false // an ordinary retiring link again: it may come back
-		} else if ml.link.Alive() {
+		} else if ml.link.Alive() && !ml.turnPaid {
 			turning++
 		}
 	}
@@ -68,7 +73,7 @@ func (m *LinkManager) turnLocked(serving []*managedLink, now time.Time, T int) (
 func (m *LinkManager) turningLocked() int {
 	n := 0
 	for _, ml := range m.links {
-		if ml.turn && ml.retiring && !ml.cutDrain && ml.link.Alive() && !ml.zduOld {
+		if ml.turn && !ml.turnPaid && ml.retiring && !ml.cutDrain && ml.link.Alive() && !ml.zduOld {
 			n++
 		}
 	}

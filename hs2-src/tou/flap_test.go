@@ -78,10 +78,10 @@ func TestTick3ShortOpenings(t *testing.T) {
 	m.uOK, m.gOK = false, false
 	m.run(1)
 	m.uOK, m.gOK = true, true
-	if m.run(300) != 0 {
+	if m.run(50) != 0 {
 		t.Fatal("taken too early", m.log)
 	}
-	if m.run(300); !m.u.On && !m.g.On {
+	if m.run(20); !m.u.On && !m.g.On { // TCP loses half: not the hold time
 		t.Fatal("never taken again", m.log)
 	}
 }

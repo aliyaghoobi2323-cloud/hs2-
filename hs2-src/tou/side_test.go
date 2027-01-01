@@ -57,6 +57,7 @@ func (m *sideSim) run(sec int) (changes int) {
 // Seen in production: UDP over IPv6 lost 9.4 % of the uploads (1.8 % weighed),
 // GRE beside it nothing, and auto stayed.
 func TestTick3OneBadSide(t *testing.T) {
+	coarseOnly(t)
 	m := newSideSim([2]float64{0, 9.4}, [2]float64{0, 0})
 	if n := m.run(90); n != 1 || !m.g.On || m.u.On || !strings.Contains(m.g.Why, "UDP loses 9.4% one way, GRE 0.0%") {
 		t.Fatal(n, m.why)
@@ -73,6 +74,7 @@ func TestTick3OneBadSide(t *testing.T) {
 }
 
 func TestTick3OneBadSideStays(t *testing.T) {
+	coarseOnly(t)
 	for _, x := range [][2][2]float64{
 		{{0, 4.5}, {0, 0}}, // under the limit
 		{{0, 9}, {0, 6}},   // not much better
@@ -110,6 +112,7 @@ func TestTick3OneBadSideNoFlap(t *testing.T) {
 
 // TCP is on its way back: no detour over the other carrier, the clock runs on.
 func TestTick3OneBadSideTCPWell(t *testing.T) {
+	coarseOnly(t)
 	m := newSim3(t, AutoConf{})
 	m.tcp = 20
 	m.run(120)

@@ -144,9 +144,23 @@ func (m *touMgr) dirsNow(cfg fileConfig) map[string]string {
 	m.mu.Lock()
 	out := maps.Clone(m.dirs)
 	m.mu.Unlock()
+	for p, s := range directWhy(cfg, knownReality(cfg)) { // lb_directfront.go
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[p] = s
+	}
 	k := curKeeper.Load()
 	if k == nil {
 		return out
+	}
+	for p, s := range k.SplitInfo() { // engine/lb_split.go: this side knows better why not
+		if out == nil {
+			out = map[string]string{}
+		}
+		if out[p] == "" || !strings.HasPrefix(s, "split: in use") {
+			out[p] = s
+		}
 	}
 	for _, ip := range autoDirIPs(cfg) {
 		if dirOf(out, ip) {

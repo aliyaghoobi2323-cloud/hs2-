@@ -163,7 +163,11 @@ func TestL81DirText(t *testing.T) {
 	cfg := fileConfig{Mode: "dial", Reverse: true, LB: &lbConfig{Enabled: true, Iran: []lbIP{{IP: "192.0.2.2", Dir: "auto"}, {IP: "192.0.2.3"}}}}
 	curKeeper.Store(&engine.DirectKeeper{})
 	d := m.dirsNow(cfg)
-	if len(d) != 1 || !strings.Contains(d["192.0.2.2>kharej"], "takes no connection from here yet") {
+	if len(d) != 1 || !strings.Contains(d["192.0.2.2>kharej"], "no domain is set here") {
+		t.Fatal(d)
+	}
+	cfg.LB.Iran[0].DirectHost = "k.example.com"
+	if d = m.dirsNow(cfg); len(d) != 1 || !strings.Contains(d["192.0.2.2>kharej"], "takes no connection from here yet") {
 		t.Fatal(d)
 	}
 	m.dirs = map[string]string{"192.0.2.2>192.0.2.1": "x"}
