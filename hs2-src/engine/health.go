@@ -128,6 +128,7 @@ type linkMeter struct {
 	direct bool
 	// udp: the link runs inside a TCP-over-UDP carrier (lb_tou.go, set with path).
 	udp bool
+	gre bool // ... and that carrier is GRE
 	// touDead: that carrier is down now (Iran, lb_touwarm.go).
 	touDead atomic.Bool
 	// touLast: take this link after every other one (lb_toulast.go).

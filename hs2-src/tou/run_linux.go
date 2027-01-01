@@ -218,6 +218,7 @@ func Watch(ctx context.Context, file string, logf func(string, ...any)) error {
 type usock struct {
 	u     net.Conn // *net.UDPConn or *greConn
 	gre   bool
+	v4    bool
 	rc    syscall.RawConn
 	mu    sync.Mutex // changes of rs
 	rs    atomic.Pointer[[]*runner]
@@ -251,7 +252,7 @@ func (g *group) sock(p *PathConfig) (*usock, error) {
 		u.Close()
 		return nil, err
 	}
-	s := &usock{u: u, gre: p.Proto == protoGRE, rc: rc, known: map[netip.AddrPort]*runner{}, logf: g.logf}
+	s := &usock{u: u, gre: p.Proto == protoGRE, v4: p.remote.Addr().Is4(), rc: rc, known: map[netip.AddrPort]*runner{}, logf: g.logf}
 	s.rs.Store(&[]*runner{})
 	s.gso.Store(!s.gre && os.Getenv("HS2_TOU_GSO") != "0" && mmsg.HasUDPSegment(rc))
 	if p.local.Port() != 0 {
@@ -606,7 +607,7 @@ func (s *usock) recvLoop() {
 			src := from[i].AddrPort()
 			d := bufs[i][:sizes[i]]
 			if s.gre {
-				if d = greStrip(d); d == nil {
+				if d = greStrip(d, s.v4); d == nil {
 					continue
 				}
 			}

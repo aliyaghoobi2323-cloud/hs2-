@@ -40,7 +40,7 @@ type PathConfig struct {
 	Name       string   `json:"name"`                // status file name
 	Tun        string   `json:"tun"`                 // interface, "tou..." (an old one of that name is replaced)
 	Initiate   bool     `json:"initiate"`            // exactly one side: Kharej in a reverse path, Iran in a direct one
-	Proto      string   `json:"proto,omitempty"`     // "" is UDP; "gre": IPv4 protocol 47, the ports are ignored (gre_linux.go)
+	Proto      string   `json:"proto,omitempty"`     // "" is UDP; "gre": IP protocol 47, the ports are ignored (gre_linux.go)
 	Local      string   `json:"local"`               // outer ip:port to bind
 	Remote     string   `json:"remote"`              // outer ip:port of the other side (its port is learned when it differs)
 	InnerLocal string   `json:"inner_local"`         // inner IPv4 of this side
@@ -148,8 +148,8 @@ func (p *PathConfig) check() (err error) {
 	switch p.Proto {
 	case "":
 	case protoGRE:
-		if !p.local.Addr().Is4() || !p.remote.Addr().Is4() || p.local.Addr().IsUnspecified() || p.remote.Addr().IsUnspecified() {
-			return errors.New("proto gre: local and remote must be IPv4 addresses")
+		if p.local.Addr().IsUnspecified() || p.remote.Addr().IsUnspecified() {
+			return errors.New("proto gre: local and remote must be addresses of these servers")
 		}
 		p.local, p.remote = netip.AddrPortFrom(p.local.Addr(), 0), netip.AddrPortFrom(p.remote.Addr(), 0)
 	default:
@@ -188,7 +188,7 @@ func (p *PathConfig) check() (err error) {
 		p.outerIPUDPSize = 48
 	}
 	if p.Proto == protoGRE {
-		p.outerIPUDPSize = 20 + greLen
+		p.outerIPUDPSize += greLen - 8 // no UDP header
 	}
 	p.innerMTU = p.OuterMTU - p.outerIPUDPSize - overhead
 	if p.innerMTU < minInnerMTU || p.OuterMTU > 1500 {

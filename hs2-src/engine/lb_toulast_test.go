@@ -394,7 +394,7 @@ func TestTouLastSmallPath(t *testing.T) {
 			if i >= 15 {
 				p = "small"
 			}
-			ls = append(ls, touLastLink{&linkMeter{udp: i < udp}, p, true})
+			ls = append(ls, touLastLink{mtr: &linkMeter{udp: i < udp}, path: p, usable: true})
 		}
 		prev := int64(0)
 		touLastMark(ls, &prev, yes, no)

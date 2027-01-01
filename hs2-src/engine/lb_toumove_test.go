@@ -147,7 +147,7 @@ func TestTouMoveReadyOf(t *testing.T) {
 	l := func(marked, usable bool) touLastLink {
 		m := &linkMeter{}
 		m.touLast.Store(marked)
-		return touLastLink{m, "a>b", usable}
+		return touLastLink{mtr: m, path: "a>b", usable: usable}
 	}
 	for i, c := range []struct {
 		ls   []touLastLink

@@ -1288,7 +1288,9 @@ func lbChangeCmd(sub string, args []string) int {
 	// does not say it reads the section again (lb_reload in its status).
 	rc := safeApplyMode(*unit, path, cur, nb, "lb-"+sub, *within, *yes, *dry, lbReloads(path, cur, nb))
 	if rc == 0 && !*dry && after != nil {
-		if st, ok := loadState(*unit); ok && st.live() {
+		// the carriers' services follow the config in force: also when nothing
+		// changed (auto set before auto knew GRE: its service is not there yet)
+		if st, ok := loadState(*unit); ok && st.live() || sub == "via" || sub == "udp-listen" {
 			after()
 		}
 	}

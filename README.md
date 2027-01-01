@@ -865,8 +865,8 @@ systemctl daemon-reload
 `systemd-run`, so a dropped ssh session cannot stop them half-way:
 
 ```bash
-cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p33 && chmod 755 /usr/local/bin/hs2-rel69r15p33
-systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p33 108a9d60
+cp hs2-linux-amd64 /usr/local/bin/hs2-rel69r15p35 && chmod 755 /usr/local/bin/hs2-rel69r15p35
+systemd-run --collect --unit=hs2zduinst /root/zdu/hs2-zdu-install.sh $U /usr/local/bin/hs2-rel69r15p35 c91bfacd
 cat /root/hs2-safe-deploy.$U.out                  # OK … or the reason it stopped
 ```
 
@@ -962,7 +962,7 @@ What changes for an existing deployment after the upgrade:
 | `HS2_LB_CUT_NONEW` — a path the dialing side reports cut gets no new connections (0 in the steering draw, and its links sort after every other link, before pressure, so a cut path's empty probe links no longer win new connections under a crowd's churn; with every path cut nothing changes). Flapping path lab (dark 25 s / clean 25 s): 0 vs 73-111 failed crowd connections in dark phases 2-5; single blackhole and quiet runs unchanged (fl107/fl108) | Iran (edge) | off | **on** |
 | `HS2_RETIRE_KEEP_IDLE` — a pool shrink no longer resets live idle user connections (SSH, push, long-poll, IM keepalives, xray mux) on retiring links: they are reclaimed only after 60 m idle (`HS2_RETIRE_KEEP_IDLE_MIN`) instead of 5 m, and the 20 m trickle force-close is skipped; above max_links the surplus retiring links with the fewest connections still follow the old rules, cut-path drains unchanged. Production edge closed ~8.7k idle user conns a day this way; lab 0 vs 34 EOF on 900 idle conns (id125/rk127) | Iran (edge) | off | **on** |
 | `HS2_MCONN_STRIPE_DL_FAIR` — the download fast-stripe slot is a 3 s lease taken only by a download's first growth (before, one long background download that once striped fast held it for its whole life), and a download at >= 80 Mbit/s may take one of 4 stripe slots past the 8-connection stripe cap (uploads and slow streams never). A single download among 3-10 background users: lab 427 -> 752 Mbit/s mean, p10 217 -> 393, striped at ~1.5 s in 10/10 runs; background users' throughput and light p99 unchanged (cs141/df142) | Iran (edge) | off | **on** |
-| `hs2-menu` with no argument | installer | classic menu | **new menu** (classic: `c`, `hs2-menu --classic`, `HS2_MENU=classic`, `default_menu=classic` in `/etc/hs2/menu.conf`) |
+| `hs2-menu` with no argument | installer | classic menu | classic menu (new menu: `n`, `hs2-menu --new`, `HS2_MENU=new`, `default_menu=new` in `/etc/hs2/menu.conf`) |
 
 These keys (eight since rel52, three more Iran-side upload keys in rel54) are part of the production default table, so (like every key
 in it) they apply only on **reverse `l3mtcp`** tunnels and not under
@@ -1018,6 +1018,9 @@ Restore the old behaviour:
   since hs133 the receiver's hole rooms open only toward a peer announcing keepstall (kindInfo ext bit10) and
   are capped (`HS2_MCONN_HOLE_ROOM_MB`, default 256 MiB per connection; `HS2_MCONN_HOLE_ROOM_GLOBAL_MB`, default
   512 MiB per process), so a rel63 side next to an older one stays memory-bounded in the dark;
+- **before rel69r-rc15p35** (no wire change on the links; upgrade Kharej first, then Iran; go back Iran first): `via: auto` chooses between TCP,
+  UDP and GRE, on IPv6 too. **on**, off with `=0`: `HS2_VIA_AUTO3`, `HS2_VIA_GRE6`, `HS2_VIA_SIDE`, `HS2_VIA_FLAP`. Before going back to
+  rc15p33 take IPv6 addresses off `gre` and `auto` (`udp` or `tcp`) and IPv4 ones off `auto`, then `systemctl disable --now hs2-tougre6@NAME`;
 - **before rel69r-rc15p33** (no wire change; a mixed rc15p32/rc15p33 pair works; upgrade Kharej first, then Iran; go
   back Iran first): a small message or reply that waits behind the queue of a slow link goes once more on another path. **on**, off with
   `HS2_P55_SLOWPAIR=0` on both servers. The full gain needs both servers on rc15p33.
@@ -1285,7 +1288,7 @@ Restore the old behaviour:
   again (rel54 before rel54b);
 - **the whole default table off** (as before `defaults22`, older than r31):
   `Environment=HS2_DEFAULTS=legacy`;
-- **the classic menu:** `default_menu=classic` (new menu → 9 → 4).
+- **the classic menu:** the default again; `default_menu=new` opens the new one (new menu → 9 → 4).
 
 Mixed versions: rel54c and rel69j interoperate in both directions (2-tunnel lab
 rehearsal of the reference tunnel's upgrade: new kharej + old Iran and old kharej + new
@@ -1555,6 +1558,10 @@ older behaviour.
 | `HS2_P32_TXDEAD`, `HS2_LB_MINPATH`, `HS2_DIR_UDP` (rc15p32) | **off** (`=1` on) | both | experiments that did not pass the lab with 6000 connections; leave them off |
 | `HS2_DIR_SCORE` (rc15p31) | on (`=0` off) | both | direction `auto`: a cut path tries the other direction with 2 links and changes only if its measured loss is clearly lower; `=0`: turns at every cut, at most every 5 min |
 | `HS2_VIA_SCORE` (rc15p31) | on (`=0` off) | both | carrier `auto`: TCP and UDP are compared by the loss of both sides, weighed by the bytes the users move each way; `=0`: by the worse side only |
+| `HS2_VIA_AUTO3` (p33gre2) | on (`=0` off) | both | `"via": "auto"`, with GRE allowed on Kharej: a UDP and a GRE carrier are kept ready and the healthier one is used while TCP is bad or does not get through; off, or towards an older hs2: TCP and UDP only, as before. Needs `HS2_VIA_SCORE` |
+| `HS2_VIA_GRE6` (p34) | on (`=0` off) | both | the same on IPv6 addresses, when both sides have it; off: auto knows GRE on IPv4 only |
+| `HS2_VIA_SIDE` (p35) | on (`=0` off) | Kharej | auto between UDP and GRE: also changes when the carrier in use loses 5 % or more one way only and the other one is at least twice better and no worse either way; `=0`: only the loss weighed by bytes counts |
+| `HS2_VIA_FLAP` (p34) | on (`=0` off) | Kharej | a carrier that opens for less than 5 minutes again and again: each such opening from the second on doubles the wait before its next use (fixed 30 s to 4 min, auto 60 s to 8 min), also over an upgrade |
 | `HS2_VIA_DIAL2` (rc15p31) | on (`=0` off) | both | carrier `auto`: it takes two failed dials in a row inside a live UDP carrier to go back to TCP; `=0`: one |
 | `HS2_RESCUE_LATE` (rc15p30) | on (`=0` off) | Kharej | a RESCUE or RREC that arrives after its own retry was answered: the join the user is on is not closed; both stay until new bytes tell which one leads. Counters `late kept / moved / first / retry` on the rescue line. No wire change |
 | `HS2_TOU_MOVE` (rc15p30) | on (`=0` off) | Iran | light users on a lossy plain TCP link of a path on UDP get a sub in the carrier (at most `HS2_TOU_MOVE_PER_SEC`, 100, a second); the last sub outside the carrier stays as the second copy. Counters on the `lb via:` line. No wire change |
@@ -2165,17 +2172,42 @@ hs2 config lock | unlock | lock-status         # one admin at a time
 - **Audit log:** `/var/log/hs2-changes.log` (who, tty, unit, action, reason,
   changed keys, result).
 
-### New menu (the default since M7) and live dashboard
+### Classic menu (the default): tunnels and Paths
 
-A bare `hs2-menu` (or `bash install.sh`) opens the redesigned menu; it became
-the default after the M7 lab test (fresh install, both tunnel directions,
+A bare `hs2-menu` (or `bash install.sh`) opens the classic menu. Its first
+screen lists the tunnels with their live state: `t1`, `t2`, … open one, `l`
+opens the live load-balancing view, the numbers do what they always did.
+
+On a tunnel page **e) Paths** sets the protocol (TCP, UDP, GRE, auto) and the
+direction (reverse, direct, auto) of each Iran address. The table shows what is
+set and what runs now (`GRE → TCP` while GRE gets no answer) and the measured
+loss of each way; `–` means not measured, never 0 %. A number opens one
+address, `a` changes all of them one after another and stops at the first
+failure. A choice that is not possible stays visible with its reason.
+
+Every change shows what it will do, asks, and then runs eight steps, each with
+what was really read: 1 check both servers, 2 back up the config, 3 validate
+the new one, 4 apply it as a 5-minute trial (a reload: live connections stay),
+5 the carrier service, 6 the carrier reaches Kharej, 7 new links use it, 8 save.
+A failed step puts the old setting back at once; so does Ctrl-C. When GRE or UDP
+gets no answer the screen says so, and you choose: back to the old way (Enter),
+or keep it and run on TCP until the way opens.
+
+In the live view (`l` on the first screen, or `hs2-menu lb`) `a` shows all columns and `p` the
+paths with their reasons. Without UTF-8 all screens are ASCII; `NO_COLOR` turns
+colour off.
+
+### New menu and live dashboard
+
+`n` in the classic menu (or `hs2-menu --new`) opens the redesigned menu. It
+passed the M7 lab test (fresh install, both tunnel directions,
 join, every section in fa/en, simple/advanced, 80 columns, no colour,
 non-root, two admins, rollback, upgrade from the old release, uninstall —
-checklist in `docs/menu-m7-checklist.md`). The classic menu stays reachable:
+checklist in `docs/menu-m7-checklist.md`). One run only:
 
 ```
-hs2-menu --classic    # the classic menu    (or HS2_MENU=classic hs2-menu)
-hs2-menu --new        # force the new menu  (or HS2_MENU=new hs2-menu)
+hs2-menu --classic    # the classic menu  (or HS2_MENU=classic hs2-menu)
+hs2-menu --new        # the new menu      (or HS2_MENU=new hs2-menu)
 ```
 
 **Live load-balancing screen** (rel69m installer): new menu **3) Load balancing & IPs → l) Live view**, the classic
@@ -2195,7 +2227,7 @@ yet (it does not publish its rows); from the next one on it does.
 `c` in the new menu opens the classic one and `n` there comes back;
 **9) Menu settings → hs2-menu opens** switches the default
 (`default_menu=classic|new`). Order of precedence: the flag, then `HS2_MENU`,
-then `menu.conf`, then the new menu. On a fresh server **2) Tunnels** first
+then `menu.conf`, then the classic menu. On a fresh server **2) Tunnels** first
 offers to install the binary, then runs the wizard. Every change made from a
 screen ends with **"Keep the change? y = confirm"** right there (it waits for
 the health check if needed); Enter leaves the automatic rollback running
@@ -2357,7 +2389,8 @@ hs2 lb add-ip  -u U --ip X [--weight W] [--sni S] [--cert F --key F] [--front tl
 hs2 lb dir     -u U --ip X reverse|direct|auto [--host DOMAIN[:PORT][,DOMAIN…]]   # Iran server: who dials this path
 hs2 lb direct-listen -u U --cert F --key F [--port N] | off             # Kharej server: accept direct paths
 hs2 lb via     -u U --ip X|auto6 tcp|udp|auto|gre [--loss 5 --window 60 --better 0.5 --back-loss 2 --back-after 600 --hold 300]   # Iran server: what carries this path
-hs2 lb udp-listen -u U [--port N] [--ip UDP_IP] [--mtu N] [--gre] | off # Kharej server: the UDP port of those carriers; --gre: GRE too (IPv4 only)
+hs2 lb udp-listen -u U [--port N] [--ip UDP_IP] [--mtu N] [--gre] | off # Kharej server: the UDP port of those carriers; --gre: over GRE (IP protocol 47) too, for addresses Iran sets to gre or auto (services hs2-tougre@TUNNEL for IPv4, hs2-tougre6@TUNNEL for IPv6)
+# auto: TCP while it is well; while it loses packets or does not get through, the healthier of UDP and GRE (GRE: with --gre on Kharej; else UDP), then back once data has crossed TCP well for --back-after seconds
 hs2 lb status  -u U                                                     # paths with direction and carrier (same as show)
 hs2 lb remove-ip -u U --ip X
 hs2 lb weights -u U ip=w,ip=w,… | --equal   # every IP of this side, sum 100
@@ -2412,8 +2445,9 @@ Common flags (before or after the positional value): `--confirm-within 5m`,
   ```
 
   In the menu: Iran key `e`, then `7`; Kharej key `o`. Limits:
-  - IPv4 only; an IPv6 address is refused with an error.
-  - `auto` never chooses GRE; set it by hand.
+  - GRE on an IPv6 address needs rc15p34 on both servers and runs as its own service,
+    `hs2-tougre6@NAME`.
+  - `auto` chooses GRE too since rc15p34, when Kharej has `--gre`.
   - CPU per bit is about twice that of the UDP carrier (1.7 to 2 times in the lab).
   - The content is encrypted, but GRE is not hidden: anyone on the route sees
     IP protocol 47, its fixed header and the size and timing of the packets.

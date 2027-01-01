@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +213,170 @@ func TestTouExitBlockOwnPairs(t *testing.T) {
 		p := tou10Pair()
 		if p.MTU = mtu; (checkTouPair(p) == nil) != ok {
 			t.Error(fmt.Sprint("mtu ", mtu))
+		}
+	}
+}
+
+// An auto path with two carriers: made only for an Iran side that knows it, on
+// IPv4, with GRE allowed; one of them carries, and the other side sees which.
+func TestAuto3Pairs(t *testing.T) {
+	tou10Dirs(t)
+	const k, i4, i6 = "192.0.2.1", "192.0.2.2", "2001:db8::2"
+	lb, err := engine.NewLB([]engine.LBPath{{Local: k, Remote: i4, Addr: i4 + ":443", Weight: 50, Primary: true}, {Local: "2001:db8::1", Remote: i6, Addr: "[" + i6 + "]:443", Weight: 50}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func() *touMgr {
+		m := &touMgr{lb: lb, logf: t.Logf, started: time.Now().Add(-time.Hour), run: map[string]*touRun{}, count: map[any]engine.LinkCount{}, lnErr: map[string]string{}, stat: map[string]*tou.Status{}}
+		m.conf, m.state = touFiles(configPath)
+		return m
+	}
+	m := mk()
+	cfg := fileConfig{Mode: "listen", Reverse: true, Addr: i4 + ":443", LB: &lbConfig{Enabled: true, UDPListen: &lbUDPListen{Port: 7000}}}
+	now := time.Now()
+	ctx, stop := context.WithCancel(context.Background())
+	stop() // no probe leaves the test
+	tick := func(sec int) {
+		for range sec {
+			now = now.Add(time.Second)
+			m.exitTick(ctx, cfg, now)
+		}
+	}
+	want := map[string]string{i4: "auto", i6: "auto"}
+	for _, c := range []struct {
+		auto3, gre6, gre bool
+		pairs            int
+	}{{false, false, true, 2}, {true, true, false, 2}, {true, true, true, 4}, {true, false, true, 3}} {
+		m = mk()
+		m.exitGot(&engine.TouBlock{Want: want, Auto3: c.auto3, GRE6: c.gre6})
+		cfg.LB.UDPListen.GRE = c.gre
+		if tick(2); len(m.st.Pairs) != c.pairs {
+			t.Fatalf("%+v: %+v", c, m.st.Pairs)
+		}
+		// an IPv6 GRE path is in its own file only: a running older carrier refuses a file with one
+		for _, f := range []struct {
+			file   string
+			v4, v6 int
+		}{{m.conf, 1, 1}, {touGREConf(m.conf), (c.pairs - 1) / 2, 0}, {touGRE6Conf(m.conf), 0, c.pairs / 4}} {
+			b, _ := os.ReadFile(f.file)
+			if v6 := strings.Count(string(b), `"remote": "[`); v6 != f.v6 || strings.Count(string(b), `"remote": "`)-v6 != f.v4 {
+				t.Fatalf("%+v: %s: %s", c, f.file, b)
+			}
+		}
+	}
+	g := slices.IndexFunc(m.st.Pairs, func(p engine.TouPair) bool { return p.Alt })
+	alt := m.st.Pairs[g]
+	udp := m.st.Pairs[slices.IndexFunc(m.st.Pairs, func(p engine.TouPair) bool { return !p.Alt && p.I == i4 })]
+	if alt.Proto != "gre" || alt.I != i4 || alt.KIn == udp.KIn || pairKey(alt) != k+">"+i4+"#gre" || pairKey(udp) != k+">"+i4 {
+		t.Fatalf("%+v", alt)
+	}
+	// TCP dead, UDP shut, GRE open: GRE
+	n := uint64(1000)
+	feed := func(sec int, u, g string) {
+		for range sec {
+			tou10Status(t, udp, u, now.Add(time.Second))
+			b, _ := json.Marshal(tou.Status{Name: touTun(alt), State: g, Usable: g == "up", MTUOK: true, UpdatedMs: now.Add(time.Second).UnixMilli(), SentN: n})
+			os.WriteFile(filepath.Join(touStatusDir, touTun(alt)+".json"), b, 0o600)
+			m.mu.Lock()
+			m.peerLoss, m.peerSent = map[string]float64{pairKey(alt): 0}, map[string][2]uint64{pairKey(alt): {n, 0}}
+			m.mu.Unlock()
+			n += 4
+			tick(1)
+		}
+	}
+	feed(70, "down", "up")
+	r := m.run[pairKey(udp)]
+	for _, at := range []time.Duration{-20 * time.Second, -5 * time.Second} {
+		m.mu.Lock()
+		r.sw.Probed(now.Add(at), false)
+		m.mu.Unlock()
+	}
+	feed(2, "down", "up")
+	on := func() (w string) {
+		for _, p := range m.st.Pairs {
+			if p.On {
+				w += protoWord(p.Proto)
+			}
+		}
+		return
+	}
+	if on() != "GRE" || !m.exitLeft(k+">"+i4, false) || m.exitLeft(k+">"+i4, true) {
+		t.Fatal(on())
+	}
+	if x, ok := m.useUDP(engine.LBPath{Local: k, Remote: i4}); !ok || !x.Alt {
+		t.Fatalf("%+v", x)
+	}
+	// the state survives a restart
+	if s := loadTouState(m.state); !s.Auto3 || !slices.ContainsFunc(s.Pairs, func(p engine.TouPair) bool { return p.Alt && p.On }) {
+		t.Fatalf("%+v", s)
+	}
+	// Iran takes it, and tells its two carriers apart
+	b := m.exitBlock()
+	e := mk()
+	e.edge = true
+	e.fc = fileConfig{Mode: "dial", Reverse: true, LB: &lbConfig{Enabled: true, Iran: []lbIP{{IP: i4, Via: "auto"}, {IP: i6, Via: "auto"}}}}
+	if x := e.edgeBlock(); !x.Auto3 || !x.GRE6 {
+		t.Fatal("does not say it can")
+	}
+	e.fc.LB.Iran[0].Via, e.fc.LB.Iran[1].Via = "gre", "udp" // the last auto went: the GRE one beside is in use still
+	if x := e.edgeBlock(); !x.Auto3 || !x.GRE6 {
+		t.Fatal("no longer says it can")
+	}
+	e.fc.LB.Iran[0].Via, e.fc.LB.Iran[1].Via = "auto", "auto"
+	e.edgeGot(b)
+	if len(e.st.Pairs) != 3 {
+		t.Fatalf("%+v", e.st.Pairs)
+	}
+	path := i4 + ">" + k
+	e.stat = map[string]*tou.Status{pairKey(udp): {State: "down"}, pairKey(alt): {State: "up", Usable: true}}
+	if u, known := e.edgeWant(path); !u || !known || !e.edgeLeft(path, false) || e.edgeLeft(path, true) || e.edgeDead(path) || !e.edgeDeadIn(path, false) || e.edgeDeadIn(path, true) {
+		t.Fatal("Iran's view of the two carriers")
+	}
+	// auto to udp: GRE stays until UDP carries, then ends
+	m.exitGot(&engine.TouBlock{Want: map[string]string{i4: "udp", i6: "auto"}, Auto3: true})
+	if feed(3, "down", "up"); on() != "GRE" {
+		t.Fatal("left GRE before UDP works: ", on())
+	}
+	if feed(35, "up", "up"); on() != "UDP" {
+		t.Fatal(on())
+	}
+	if feed(40, "up", "up"); len(m.st.Pairs) != 2 {
+		t.Fatalf("the spare carrier stays: %+v", m.st.Pairs)
+	}
+	// back to auto, then an older Iran: it is not told of the second carrier
+	m.exitGot(&engine.TouBlock{Want: want, Auto3: true})
+	feed(2, "up", "up")
+	m.exitGot(&engine.TouBlock{Want: want})
+	if x := m.exitBlock(); len(m.st.Pairs) != 3 || len(x.Pairs) != 2 || slices.ContainsFunc(x.Pairs, func(p engine.TouPair) bool { return p.Alt }) {
+		t.Fatalf("%+v", x)
+	}
+	if feed(40, "up", "up"); len(m.st.Pairs) != 2 {
+		t.Fatal("stays")
+	}
+	// gre to auto: the same carrier goes on, and UDP comes beside it
+	m = mk()
+	m.st.Pairs, m.state = nil, m.state+"2"
+	m.exitGot(&engine.TouBlock{Want: map[string]string{i4: "gre"}, Auto3: true})
+	tick(1)
+	alt = m.st.Pairs[0]
+	alt.Alt = false
+	feed(5, "up", "up")
+	if on() != "GRE" || len(m.st.Pairs) != 1 {
+		t.Fatalf("%+v", m.st.Pairs)
+	}
+	m.exitGot(&engine.TouBlock{Want: map[string]string{i4: "auto"}, Auto3: true})
+	if feed(3, "up", "up"); on() != "GRE" || len(m.st.Pairs) != 2 || !slices.ContainsFunc(m.st.Pairs, func(p engine.TouPair) bool { return p.Alt && p.KIn == alt.KIn && p.On }) {
+		t.Fatalf("%+v", m.st.Pairs)
+	}
+	for _, c := range []struct {
+		s    touPairStatus
+		want []string
+	}{{touPairStatus{Path: "a > b", UDP: "k", Proto: "gre", State: "up", On: true, Now: "GRE", Why: "TCP does not get through, GRE 0.0%", At: 1}, []string{"GRE a > b", "new links: GRE since", "TCP does not get through"}},
+		{touPairStatus{Path: "a > b", UDP: "k:7000", State: "down", Now: "GRE", Why: "TCP does not get through, GRE 0.0%", At: 1}, []string{"UDP a > b", "closed", "new links: GRE since"}}} {
+		for _, w := range c.want {
+			if l := touLines(lbStatus{Tou: []touPairStatus{c.s}})[0]; !strings.Contains(l, w) {
+				t.Errorf("%q not in %q", w, l)
+			}
 		}
 	}
 }

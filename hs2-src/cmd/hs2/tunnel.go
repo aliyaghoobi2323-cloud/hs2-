@@ -89,7 +89,7 @@ func unitNameErr(n string) error {
 // off — and the menus listed the helpers as broken tunnels.
 func reservedUnit(n string) bool {
 	switch n {
-	case "hs2-stats", "hs2-lb-park", "hs2-menu", "hs2-coreguard", "hs2-tou", "hs2-tougre":
+	case "hs2-stats", "hs2-lb-park", "hs2-menu", "hs2-coreguard", "hs2-tou", "hs2-tougre", "hs2-tougre6":
 		return true
 	}
 	return strings.HasPrefix(n, "hs2-alert-")

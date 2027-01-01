@@ -11,7 +11,7 @@
 #  and "hs2-<name>". The name is chosen where the setup link is made and
 #  travels in the link, with the tunnel's own tun subnet.
 #      hs2-menu                   (this menu, installed locally by setup/upgrade)
-#      hs2-menu --classic         (the classic menu; the redesigned one is the default since M7, --new forces it)
+#      hs2-menu --new             (the redesigned menu; the classic one is the default, --classic forces it)
 #      hs2-menu lb [tunnel]       (the live load-balancing screen; --once prints one frame; also hs2-menu-lb)
 # ============================================================================
 set -euo pipefail
@@ -67,7 +67,19 @@ TUN_PROTO=""
 
 # ---------- pretty output (all to stderr so $(...) captures only real values) --
 # colour off (menu setting "color=off", or NO_COLOR set): plain text
-_c(){ if [ -n "${HS2_NOCOLOR:-}${NO_COLOR:-}" ]; then printf '%s\n' "$2" >&2; else printf '\033[%sm%s\033[0m\n' "$1" "$2" >&2; fi; }
+# A locale that is set and is not UTF-8 (or HS2_ASCII) gets plain ASCII; an
+# unset one is taken as UTF-8, as before.
+ui_ascii_on(){ case "${HS2_ASCII:-}:${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in :|:*[Uu][Tt][Ff]-8*|:*[Uu][Tt][Ff]8*) ;; *) echo 1 ;; esac; }
+UI_ASCII=$(ui_ascii_on)
+ui_text(){ # text -> UI_T: as it can be shown here
+  UI_T=$1
+  [ -n "$UI_ASCII" ] || return 0
+  local p
+  for p in '·=|' '→=->' '─=-' '│=|' '…=...' '—=-' '–=-' '●=*' '○=o' '◐=~' '✓=ok' '✗=x' '×=x' '↓=down ' '↑=up ' '↔=<->' '⚠=!' '★=*' '“="' '”="'; do
+    UI_T=${UI_T//"${p%%=*}"/"${p#*=}"}
+  done
+}
+_c(){ ui_text "$2"; if [ -n "${HS2_NOCOLOR:-}${NO_COLOR:-}" ]; then printf '%s\n' "$UI_T" >&2; else printf '\033[%sm%s\033[0m\n' "$1" "$UI_T" >&2; fi; }
 info(){ _c '1;34' "→ $1"; }
 ok(){   _c '1;32' "✓ $1"; }
 warn(){ _c '1;33' "! $1"; }
@@ -519,7 +531,7 @@ norm_unit(){ # name
   n=${n#hs2-}
   # stats, lb-park, coreguard, alert-*: hs2's own helper units (hs2-stats.service
   # etc.) — a tunnel with that name was overwritten when the helper was enabled.
-  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|tougre|alert-*) return 1 ;; esac
+  case "$n" in ''|*[!a-z0-9-]*|-*|*-|menu|stats|lb-park|coreguard|tou|tougre|tougre6|alert-*) return 1 ;; esac
   [ ${#n} -le 20 ] || return 1
   echo "hs2-$n"
 }
@@ -2629,12 +2641,12 @@ remove_tunnel(){ # unit
   # services, and their files, which hold the tunnel's key.
   if [ -n "$cfg" ]; then
     local tn="${cfg##*/}" tk; tn=${tn%.json}
-    for tk in hs2-tou hs2-tougre; do
+    for tk in hs2-tou hs2-tougre hs2-tougre6; do
       if [ -n "$tn" ] && [ -e "$UNIT_DIR/$tk@.service" ]; then
         systemctl disable --now "$tk@$tn.service" >/dev/null 2>&1 || true
       fi
     done
-    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.gre.json" "$CFG_DIR/tou/$tn.state.json"
+    [ -n "$tn" ] && rm -f "$CFG_DIR/tou/$tn.json" "$CFG_DIR/tou/$tn.gre.json" "$CFG_DIR/tou/$tn.gre6.json" "$CFG_DIR/tou/$tn.state.json"
     rmdir "$CFG_DIR/tou" 2>/dev/null || true
   fi
   # Its alert timer (hs2-alert-UNIT.timer): left behind, it went on firing every
@@ -2690,7 +2702,7 @@ uninstall(){
       rm -f "$UNIT_DIR/$h.timer" "$UNIT_DIR/$h.service"
     fi
   done
-  rm -f "$UNIT_DIR/hs2-tou@.service" "$UNIT_DIR/hs2-tougre@.service"
+  rm -f "$UNIT_DIR/hs2-tou@.service" "$UNIT_DIR/hs2-tougre@.service" "$UNIT_DIR/hs2-tougre6@.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -f /etc/sysctl.d/99-hs2.conf /etc/modules-load.d/hs2.conf
   # What the daemons left in /run/hs2: warm-start records and status files of
@@ -2765,8 +2777,9 @@ MENU_LB_BIN=/usr/local/bin/hs2-menu-lb   # wrapper: exec hs2-menu lb
 
 # Colours for the manager screens (stderr, like the rest of the UI).
 C_G=$'\033[1;32m'; C_R=$'\033[1;31m'; C_Y=$'\033[1;33m'; C_B=$'\033[1;34m'; C_D=$'\033[2m'; C_0=$'\033[0m'
-say(){ printf '%s\n' "$*" >&2; }
-pause(){ read -rp "Press Enter to continue… " _ </dev/tty || true; }
+if [ -n "${HS2_NOCOLOR:-}${NO_COLOR:-}" ]; then C_G=; C_R=; C_Y=; C_B=; C_D=; C_0=; fi
+say(){ ui_text "$*"; printf '%s\n' "$UI_T" >&2; }
+pause(){ ui_text "Press Enter to continue… "; read -rp "$UI_T" _ </dev/tty || true; }
 
 # jget FILE KEY -> string value; jraw FILE KEY -> bare value (true/false/number)
 jget(){ { grep -o "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null || true; } | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
@@ -2822,7 +2835,7 @@ tm_units(){
     # that really runs a tunnel (a tunnel made before the names were reserved)
     # is still listed.
     case "${f##*/}" in
-      hs2-tou@*.service|hs2-tougre@*.service) continue ;;   # the carriers' templates (over UDP, over GRE)
+      hs2-tou@*.service|hs2-tougre@*.service|hs2-tougre6@*.service) continue ;;   # the carriers' templates (over UDP, over GRE)
       hs2-stats.service|hs2-lb-park.service|hs2-coreguard.service|hs2-alert-*.service)
         grep -q ' run -c ' "$f" 2>/dev/null || continue ;;
     esac
@@ -3054,10 +3067,28 @@ tm_legacy_reality(){ # cfg
   grep -Eq '"carrier"[[:space:]]*:[[:space:]]*"reality"' "$1" 2>/dev/null || return 0
   say "      ${C_R}⚠ $(nm_t 'old experimental carrier "reality": replayable by an active prober, unlimited relay to cover_addr — move to l3mtcp/mtcp/tls + Reality front (hs2 reality front)' 'کریر قدیمی و آزمایشی «reality»: با پروب فعال تکرارپذیر و رله بی‌حد به cover_addr — به l3mtcp/mtcp/tls با جلوی Reality منتقل کنید (hs2 reality front)')${C_0}"
 }
+# tm_live_text CFG -> "103 links · 6.3k conns · ↓ 280 ↑ 43 Mbit/s · 6/9 paths ok"
+# from a fresh status file; empty without one. Only what the daemon reports.
+tm_short(){ awk -v x="$1" 'BEGIN{ if (x >= 1000000) printf "%.1fM", x/1000000; else if (x >= 1000) printf "%.1fk", x/1000; else printf "%d", x }'; }
+tm_live_text(){ # cfg
+  local sf l="" us="" dn="" up="" okp="" np="" o=""
+  sf=$(status_path "$1"); status_fresh "$sf" || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    IFS='|' read -r l us dn up okp np < <(lb_py home "$1" "$sf" 2>/dev/null) || true
+  else l=$(jraw "$sf" links); us=$(jraw "$sf" users); fi
+  [ -n "$l" ] && o="$l links"
+  case "$us" in ''|*[!0-9]*) ;; *) o="$o · $(tm_short "$us") conns" ;; esac
+  if [ -n "$dn$up" ]; then o="$o · ↓ $(printf '%.0f' "${dn:-0}") ↑ $(printf '%.0f' "${up:-0}") Mbit/s"
+  else dn=$(jraw "$sf" mbit); [ -n "$dn" ] && o="$o · $dn Mbit/s"; fi
+  if [ -n "$np" ] && [ "$np" != 0 ]; then
+    if [ "$okp" = "$np" ]; then o="$o · $okp/$np paths ok"; else o="$o · ${C_Y}$okp/$np paths ok${C_0}"; fi
+  fi
+  printf '%s' "$o"
+}
 tm_list(){
-  local units=() u cfg st i=0 links extra
+  local units=() u cfg st i=0 extra live
   mapfile -t units < <(tm_units)
-  echo >&2; hr; say " ${C_B}Tunnel manager${C_0}   ${C_D}($(hostname))${C_0}"; hr
+  ui_head "Tunnel manager" "$(hostname)"
   if [ ${#units[@]} -eq 0 ]; then
     warn "No hs2 tunnel on this server yet."
     info "Create one from the main menu: 1) Kharej or 2) Iran."
@@ -3065,9 +3096,10 @@ tm_list(){
   fi
   for u in "${units[@]}"; do
     i=$((i+1)); cfg=$(tm_cfg "$u"); st=$(tm_state "$u")
-    extra=""
+    extra=""; live=""
     [ "$st" = running ] && extra=" · $(tm_uptime "$u")"
-    links=$(tm_links "$cfg"); [ "$st" = running ] && [ -n "$links" ] && extra="$extra · $links links"
+    [ "$st" = running ] && [ -f "$cfg" ] && live=$(tm_live_text "$cfg")
+    if [ -z "$live" ] && [ "$st" = running ]; then live=$(tm_links "$cfg"); [ -n "$live" ] && live="$live links"; fi
     # Real peer reachability, not just "the process is alive": a running service
     # whose peer is gone (the other side deleted, down, or the path closed) would
     # otherwise show green here while carrying nothing. tunnel_up actually proves
@@ -3075,10 +3107,12 @@ tm_list(){
     if [ "$st" = running ] && [ -f "$cfg" ] && ! tm_peer_ok "$u" "$cfg"; then
       extra="$extra · ${C_R}✗ no peer${C_0}"
     fi
-    if tm_autostart "$u"; then extra="$extra · autostart ON"; else extra="$extra · ${C_Y}autostart OFF${C_0}"; fi
+    tm_autostart "$u" || extra="$extra · ${C_Y}autostart OFF${C_0}"
     say "  $i) ${C_B}$u${C_0}  $(tm_state_label "$st")$extra"
+    [ -n "$live" ] && say "      $live"
     if [ -f "$cfg" ]; then
-      say "      $(tm_role "$cfg") · $(tm_dir "$cfg") · $(tm_transport "$cfg") · $(tm_endpoint "$cfg")"
+      say "      ${C_D}$(tm_role "$cfg") · $(tm_dir "$cfg") · $(tm_transport "$cfg")${C_0}"
+      say "      ${C_D}$(tm_endpoint "$cfg")${C_0}"
       # sec41/rel50: the old "carrier":"reality" stays usable (removing it needs
       # the operator's OK) but is never silent: no replay window, unbounded relay.
       tm_legacy_reality "$cfg"
@@ -3130,7 +3164,8 @@ tm_endpoint(){
   if tm_dials "$1"; then echo "connects to $addr"; else echo "listens on $addr"; fi
 }
 
-tm_details(){
+tm_details(){ if [ -t 2 ]; then tm_details_raw "$@" 2>&1 | ui_fold >&2; else tm_details_raw "$@"; fi; return 0; }
+tm_details_raw(){
   local u="$1" cfg="$2" st links bind
   st=$(tm_state "$u"); links=$(tm_links "$cfg")
   echo >&2; hr
@@ -4540,7 +4575,7 @@ lb_get_cert(){
   ok "$ip now uses $cf (apply with 8 to put it into use)."
 }
 
-# lb_live_render UNIT STATUSFILE [VIEW]: one screen of the live load-balancing
+# lb_live_render UNIT STATUSFILE [VIEW] [CUTSFILE] [CFG]: one screen of the live load-balancing
 # view from the status file (lb_paths / lb_pairs / lb_total / lb_report, see
 # cmd/hs2/status.go), parsed with python3's json, so no JSON escape (>) reaches
 # the screen. VIEW: main (default: a 2-line header, one table per Iran IP,
@@ -4552,10 +4587,10 @@ lb_get_cert(){
 # not UTF-8 gets ASCII ('*' dots, '#' bars). An older hs2 without lb_paths
 # gets its one-line summary and a note.
 lb_live_render(){
-  LB_VIEW="${3:-main}" LB_CUTS="${4:-}" LB_PARK="${HS2_PARK_DIR:-/var/lib/hs2}/lb-park-${1%.service}.json" \
+  LB_VIEW="${3:-main}" LB_CUTS="${4:-}" LB_CFG="${5:-}" LB_PARK="${HS2_PARK_DIR:-/var/lib/hs2}/lb-park-${1%.service}.json" \
   LB_COLS="${COLUMNS:-}" LB_LOC="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" \
   C_R="$C_R" C_Y="$C_Y" C_G="$C_G" C_B="$C_B" C_D="$C_D" C_0="$C_0" python3 - "$1" "$2" <<'PY' >&2
-import json, os, re, sys, time, datetime
+import ipaddress, json, os, re, sys, time, datetime
 unit, path = sys.argv[1], sys.argv[2]
 view = os.environ.get("LB_VIEW") or "main"
 R, Y, G, B, D, Z = (os.environ.get(k, "") for k in ("C_R", "C_Y", "C_G", "C_B", "C_D", "C_0"))
@@ -4706,12 +4741,41 @@ except Exception:
     PARKS = []
 
 # ---- per Iran IP / per Kharej IP, from the (Iran IP, Kharej IP) pairs ------
-pairs = st.get("lb_pairs") or paths
+pairs = list(st.get("lb_pairs") or paths)
 iran_dials = (iran_side and side == "dial") or (not iran_side and side == "listen")
 def ik(p):
     l, r = p.get("local", ""), p.get("remote", "")
     if l == "*": l = "(default)"
     return (l, r) if iran_side else (r, l)
+# every address is counted once: one that only lb_paths names, or that the config
+# lists and nothing reports, is not in lb_pairs and used to vanish from the view
+try: CFG = json.load(open(os.environ.get("LB_CFG") or os.devnull))
+except Exception: CFG = {}
+def nip(ip):
+    try: return str(ipaddress.ip_address(ip.strip("[]")))
+    except ValueError: return ip
+_has = {nip(x.strip()) for p in pairs for x in ik(p)[0].split(",")}
+for p in paths:
+    if any(nip(x.strip()) not in _has for x in ik(p)[0].split(",") if x):
+        pairs.append(p); _has |= {nip(x.strip()) for x in ik(p)[0].split(",")}
+if (CFG.get("lb") or {}).get("enabled"):
+    for e in CFG["lb"].get("iran") or []:
+        ip = e.get("ip", "")
+        if ip and nip(ip) not in _has and not (ip.startswith("auto6") and any(":" in x for x in _has)):
+            _has.add(nip(ip)); pairs.append({"local" if iran_side else "remote": ip, "unused": True, "via": e.get("via"), "dir": e.get("dir") or "reverse"})
+# ---- the UDP / GRE carriers: which are blocked, since when, and where they go
+TOU = st.get("lb_tou") or []
+def hm(t):
+    a, b = time.localtime(t), time.localtime()
+    return time.strftime("%H:%M" if a[:3] == b[:3] else "%m-%d %H:%M", a)
+def blocked(ip, vset):
+    """(proto, since or 0) of a set carrier that does not get through now"""
+    for q in ("gre", "udp"):
+        if vset not in (q, "auto"): continue
+        ts = [x for x in TOU if (x.get("proto") or "udp") == q and nip(x.get("path", "").split(" > ")[0 if iran_side else -1].strip()) == nip(ip)]
+        if ts and not any(x.get("state") == "up" for x in ts) and any(x.get("state") in ("down", "connecting") for x in ts):
+            return q.upper(), max([x.get("at") or 0 for x in ts if re.match(r"(?i)%s does not get through" % q, x.get("why") or "")] or [0])
+    return None
 # the dialing side's report (listening side): its sender loss and cuts per pair
 rp = {}
 for q in [] if STALE else rep.get("paths") or []:  # a stale report: none of its figures
@@ -4749,9 +4813,10 @@ def dir_txt(d, n, links):
     return d if not links or d == live else d + ARW + live
 # What a path's links run in: TCP, or TCP inside UDP or GRE (hs2 lb via). An hs2
 # without "via" runs TCP only. "udp>TCP": set udp, nothing runs in UDP now.
-def via_txt(v, n, links):
+# g: how many of the n are in GRE ("auto" picks between TCP, UDP and GRE itself).
+def via_txt(v, n, links, g=0):
     if not links: return {"udp": "UDP", "gre": "GRE", "auto": "auto"}.get(v, "TCP")
-    w = "GRE" if v == "gre" else "UDP"
+    w = "GRE" if v == "gre" or n and g == n else "UDP+GRE" if g else "UDP"
     live = w if n == links else "%s %d/%d" % (w, n, links) if n else "TCP"
     if v == "auto" or v in ("udp", "gre") and not n: return v + ARW + live
     return live
@@ -4792,7 +4857,7 @@ def agg(keyf, skip=()):
                 r["cuts"] += cuts_of(i if i != "(default)" else "", k)
             r["dn"] += p.get("down_mbit", 0); r["up"] += p.get("up_mbit", 0)
             r["dl"] = r.get("dl", 0) + p.get("direct_links", 0); r.setdefault("dirs", set()).add(p.get("dir") or dirset.get(i, ""))
-            r["ul"] = r.get("ul", 0) + p.get("udp_links", 0); r.setdefault("vias", set()).add(p.get("via") or "tcp")
+            r["ul"] = r.get("ul", 0) + p.get("udp_links", 0); r["gl"] = r.get("gl", 0) + (p.get("gre_links", 0) or (p.get("udp_links", 0) if p.get("via") == "gre" else 0)); r.setdefault("vias", set()).add(p.get("via") or "tcp")
             r["share"] += (p.get("eff_pct") if auto and p.get("eff_pct") is not None else p.get("share_pct", 0)) or 0
             if p.get("loss_up_pct") is not None:   # ↑: the Iran side's resends (where it reads them)
                 uw = max(p.get("up_mbit", 0), 0.01); ulw += uw; uls += p["loss_up_pct"] * uw
@@ -4803,6 +4868,7 @@ def agg(keyf, skip=()):
             if p.get("rtt_p50_ms"):
                 w = max(p.get("links", 0), 1); rw += w; rs += p["rtt_p50_ms"] * w
             stt = p.get("state", "ok")
+            if p.get("unused"): red.append("not in use"); continue
             if i in skip: continue
             if is_cut(p, i, k):
                 ncut += 1
@@ -4822,20 +4888,25 @@ def agg(keyf, skip=()):
         r["dir"] = dir_txt(r["dset"], r.get("dl", 0), r["links"]) if len(ds) == 1 else "%d/%d direct" % (r.get("dl", 0), r["links"])
         vs = r.get("vias") or {"tcp"}
         r["vset"] = list(vs)[0] if len(vs) == 1 else ""
-        r["via"] = via_txt(r["vset"], r.get("ul", 0), r["links"])
+        r["via"] = via_txt(r["vset"], r.get("ul", 0), r["links"], r.get("gl", 0))
         if len(vs) > 1 and 0 < r.get("ul", 0) < r["links"]:   # its paths differ: some run in UDP, the rest in TCP
             r["via"] = "TCP+UDP %d/%d" % (r["ul"], r["links"])
-        if len(vs) > 1 and "gre" in vs and r.get("ul", 0):
-            w = (["TCP"] if r["ul"] < r["links"] else []) + (["UDP"] if vs & {"udp", "auto"} else []) + ["GRE"]
+        if len(vs) > 1 and r.get("gl", 0):
+            w = (["TCP"] if r["ul"] < r["links"] else []) + (["UDP"] if r["gl"] < r["ul"] else []) + ["GRE"]
             r["via"] = "+".join(w) + ("" if r["ul"] == r["links"] else " %d/%d" % (r["ul"], r["links"]))
         r["loss"] = ls / lw if lw else None
         r["uloss"] = uls / ulw if ulw else None
         r["est"] = est
         r["rtt"] = rs / rw if rw else None
         r["cut"] = ncut == len(ps)
+        # a set carrier that is blocked: the reason, before what it does to the path
+        r["blk"] = blocked(key, r["vset"]) if keyf("i", "k") == "i" else None
+        if r["blk"] and r["vset"] == "auto" and not r["cut"] and (r["loss"] or 0) <= 3: r["blk"] = None   # auto does well without it
         r["dead"] = r["cut"] or (red and len(red) == len(ps))
         st_ = []
-        if ncut == len(ps):
+        if r["blk"]:
+            st_.append((2 if r["cut"] else 1, r["blk"][0] + " blocked" + (", parked" if r["cut"] else "")))
+        elif ncut == len(ps):
             st_.append((2, "cut %.0f%%" % max(cutl) if cutl else "cut"))
         elif ncut:
             st_.append((1, "cut %d/%d" % (ncut, len(ps))))
@@ -4946,6 +5017,8 @@ viaw = max([5] + [len(r["via"]) for r in anyr])
 def cols_for(width):
     cs = [("ip", ipw), ("dir", dirw), ("via", viaw), ("share", 15), ("links", 7), ("dn", 7), ("up", 7), ("users", 7),
           ("loss", 6), ("rtt", 6), ("mtu", mtuw), ("cuts", 4), ("state", 12)]
+    if view not in ("all", "kharej"):   # the main view: what one looks for first; the rest in [a] and [p]
+        cs = [("ip", ipw), ("via", viaw), ("links", max([5] + [len("%d/%d" % (r["links"], r["tgt"])) for r in anyr])), ("dn", 7), ("up", 7), ("loss", 6), ("rtt", 6), ("state", 8)]
     if all(r["rtt"] is None for r in anyr): cs = [c for c in cs if c[0] != "rtt"]
     if all(r["loss"] is None and r["uloss"] is None for r in anyr): cs = [c for c in cs if c[0] != "loss"]
     if all(not r["mtu"] for r in anyr): cs = [c for c in cs if c[0] != "mtu"]
@@ -5029,7 +5102,7 @@ def row(r, top):
     print(line)
 
 def main_table():
-    shown = [r for r in ir_rows if not (r["dead"] and not r["users"]) and (r["links"] or r["users"] or r["dn"] >= 0.05)]
+    shown = [r for r in ir_rows if not (r["dead"] and not r["users"]) and (r["links"] or r["users"] or r["dn"] >= 0.05) or r["blk"]]
     rest = [r for r in ir_rows if r not in shown]
     top = max([r["share"] for r in ir_rows] or [100])   # each table scaled to its largest
     title_row("IRAN IP")
@@ -5040,6 +5113,8 @@ def main_table():
         what = []
         if cut: what.append("%d cut" % len(cut))
         if idle: what.append("%d without links" % len(idle))
+        un = [r for r in cut if r["state"] == "not in use"]
+        if un: what[0:1] = (["%d cut" % (len(cut) - len(un))] if len(cut) > len(un) else []) + ["%d not in use" % len(un)]
         ips = [short_ip(r["ip"], ipw) for r in cut + idle]
         ls = [r["loss"] for r in rest if r["loss"] is not None]
         tail = ""
@@ -5063,6 +5138,18 @@ def main_table():
         for r in kh_rows[:3]: row(r, ktop)
         if len(kh_rows) > 3:
             print("  " + D + "  +%d more Kharej IPs: [k]" % (len(kh_rows) - 3) + Z)
+    go = {}
+    for x in TOU:
+        if x.get("udp"): go.setdefault((x.get("proto") or "udp").upper(), [])
+        if x.get("udp") and x["udp"] not in go[(x.get("proto") or "udp").upper()]: go[(x.get("proto") or "udp").upper()].append(x["udp"])
+    ul = (CFG.get("lb") or {}).get("udp_listen") or {}
+    if not go and ul and not iran_side:
+        a = ul.get("ip") or ul.get("ip6") or "each path's own address"
+        go["UDP"] = ["%s port %s" % (a, ul.get("port") or "of the tunnel")]
+        if ul.get("gre"): go["GRE"] = [a]
+    if go:
+        s = "carriers go to: " + " · ".join("%s %s" % (k, ", ".join(v[:3]) + (" +%d" % (len(v) - 3) if len(v) > 3 else "")) for k, v in sorted(go.items()))
+        print("  " + D + (s if len(s) < COLS - 3 else s[:COLS - 4] + "…") + Z)
     if PARKS:
         now = time.time()
         ps = ["%s until %s" % (q["ip"], time.strftime("%H:%M", time.localtime(q.get("until", 0)))) +
@@ -5074,6 +5161,20 @@ def main_table():
 # ---- verdicts: at most 2 short lines, deduplicated -------------------------
 def verdicts():
     out = []
+    # a blocked protocol is the cause, so it is said instead of "replace the IP"
+    bl = {}
+    for r in ir_rows:
+        if r["blk"]:
+            p_, at = r["blk"]
+            live_ = "on TCP" if r["links"] and not r.get("ul") else "no links" if not r["links"] else "links on " + r["via"]
+            bl.setdefault((p_, at // 300, live_, bool(r["cut"])), []).append((r, at))
+    for (p_, _, live_, cut_), rs in bl.items():
+        ls = [r["loss"] for r, _ in rs if r["loss"] is not None]
+        lt = "" if not ls or live_ != "on TCP" else " (%.0f%% loss)" % ls[0] if round(min(ls)) == round(max(ls)) else " (%.0f–%.0f%% loss)" % (min(ls), max(ls))
+        at = min([a for _, a in rs if a] or [0])
+        txt = p_ + " blocked" + (" since " + hm(at) if at else "") + ", " + live_ + lt + (", parked" if cut_ else "")
+        out.append((R if cut_ else Y, "%s: %s" % (rs[0][0]["ip"], txt) if len(rs) == 1 else "%d IPs: %s: %s" % (len(rs), txt, " · ".join(short_ip(r["ip"], 18) for r, _ in rs))))
+    nblk = len(out); why_known = {r["ip"] for r in ir_rows if r["blk"]}
     if st.get("lb_rejected"):
         out.append((R, "The other server's announcement was rejected: " + st["lb_rejected"]))
     vs = list(dict.fromkeys((st.get("lb_verdicts") or []) + (rep.get("verdicts") or [])))
@@ -5081,7 +5182,7 @@ def verdicts():
     for v in vs:
         m = re.match(r"(\w+) IP (\S+) lossy on every (\w+) IP", v)
         if m:
-            grp.setdefault((m.group(1).capitalize(), m.group(3).capitalize()), []).append(m.group(2))
+            if m.group(2) not in why_known: grp.setdefault((m.group(1).capitalize(), m.group(3).capitalize()), []).append(m.group(2))
         else:
             other.append(v)
     byip = {r["ip"]: r for r in ir_rows + kh_rows}
@@ -5103,12 +5204,19 @@ def verdicts():
     for v in other: out.append((Y, v))
     if not out: return
     print()
-    for c, v in out[:2]:
+    top = max(2, min(nblk, 3))
+    for n_, (c, v) in enumerate(out[:top]):
         s = "→ " + v
-        if len(s) > COLS - 4: s = s[:COLS - 5] + "…"
+        if n_ < nblk:   # the whole sentence, over as many lines as it needs
+            cur = ""
+            for w_ in s.split(" "):
+                if cur and len(cur) + 1 + len(w_) > COLS - 4: print("  " + c + cur + Z); cur = "  " + w_
+                else: cur += (" " if cur else "") + w_
+            s = cur
+        elif len(s) > COLS - 4: s = s[:COLS - 5] + "…"
         print("  " + c + s + Z)
-    if len(out) > 2:
-        print("  " + D + "  +%d more: [h]" % (len(out) - 2) + Z)
+    if len(out) > top:
+        print("  " + D + "  +%d more: [h]" % (len(out) - top) + Z)
 
 # ---- details on demand: the full per-path table (p) ------------------------
 def size(mb):
@@ -5163,7 +5271,7 @@ def paths_view():
         return du + (" (min %d)" % lo if lo else "") + (" drop %ds ago" % min(ld) if ld else ""), lvl
     mw = max([9] + [len(pmt(p)[0]) for p in paths])
     W = (15, 15, 7 if auto else 5, 8, 4, 5, 4, 7, 7, 7, 11 if up else 8, 8, mw, 4, 11, max([7] + [len(dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0))) for p in paths]),
-         max([5] + [len(via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0))) for p in paths]))
+         max([5] + [len(via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0), p.get("gre_links", 0))) for p in paths]))
     def cells_of(p, total):
         links, target = p.get("links", 0), p.get("target", 0)
         lo, hi = ("total", "") if total else (p.get("local", ""), p.get("remote", ""))
@@ -5183,7 +5291,7 @@ def paths_view():
                                   else str(cuts_of(p.get("local", ""), p.get("remote", "")))),
                 size(p.get("down_mb", 0)) + "/" + size(p.get("up_mb", 0)),
                 "" if total else dir_txt(p.get("dir"), p.get("direct_links", 0), p.get("links", 0)),
-                "" if total else via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0))], lbad
+                "" if total else via_txt(p.get("via"), p.get("udp_links", 0), p.get("links", 0), p.get("gre_links", 0))], lbad
     # AUTO and NEW only when some path has them; MTU / CUTS only with readings
     drop = {i for i, key in ((5, "auto_factor"), (6, "new_pct")) if all(p.get(key) is None for p in paths)}
     if all(pmtu(p) is None for p in paths): drop.add(12)
@@ -5324,110 +5432,744 @@ else:
     verdicts()
     if view == "help": legend()
 keys = [("p", "paths", "paths"), ("m", "matrix", "matrix"), ("k", "kharej", "Kharej IPs"), ("h", "help", "help")]
+if COLS >= 96 or view == "all": keys.insert(0, ("a", "all", "all columns"))
 foot = "  ".join(("%s[%s] %s%s" % (B, k, n, Z + D)) if v == view else "[%s] %s" % (k, n) for k, v, n in keys)
 print()
-print("  " + D + foot + "  " + Z + B + "[e] change direction / TCP-UDP-GRE" + Z + D + "  [Enter] back · every 3 s" + Z)
+print("  " + D + foot + "  [Enter] back" + Z + "  " + B + ("[e] protocol, direction" if COLS >= 96 else "[e] set") + Z)
 PY
 }
 
-# ---- direction and protocol of each address, on one screen (key e in the live
-# view and in both load-balancing screens). Both are set on the Iran server.
-# lb_set_rows CFG STATUS: "ip|dir set|dir now|proto set|proto now|links" per
-# Iran address of this config.
-lb_set_rows(){
-  python3 - "$1" "$2" <<'PY' 2>/dev/null
-import json, sys
-c = json.load(open(sys.argv[1]))
-try: paths = json.load(open(sys.argv[2])).get("lb_paths") or []
-except Exception: paths = []
-for x in (c.get("lb") or {}).get("iran") or []:
-    ip = x.get("ip", "")
-    ps = [p for p in paths if p.get("local") == ip or (ip == "auto6" and ":" in p.get("local", ""))]
-    n = sum(p.get("links", 0) for p in ps)
-    d = sum(p.get("direct_links", 0) for p in ps); u = sum(p.get("udp_links", 0) for p in ps)
-    part = lambda k, a, b: "-" if not n else b if not k else a if k == n else "%s %d/%d" % (a, k, n)
-    print("|".join([ip, x.get("dir") or "reverse", part(d, "direct", "reverse"),
-                    x.get("via") or "tcp", part(u, "GRE" if x.get("via") == "gre" else "UDP", "TCP"), str(n)]))
+# ---- the small drawing kit of the classic screens ---------------------------
+# A head line, a dim rule, groups of keys and one status mark, all through say
+# (so NO_COLOR and a non-UTF-8 terminal are handled in one place). Nothing is
+# wider than the terminal: 80 columns is enough for every screen.
+ui_cols(){
+  local c="${COLUMNS:-}"
+  case "$c" in ''|*[!0-9]*) c=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2) || true ;; esac
+  case "$c" in ''|*[!0-9]*) c=80 ;; esac
+  [ "$c" -ge 60 ] || c=60
+  [ "$c" -le 200 ] || c=200
+  echo "$c"
+}
+# ui_fold: long lines of stdin broken between words, the rest under the value.
+ui_fold(){
+  local w l v out word n
+  w=$(ui_cols)
+  while IFS= read -r l || [ -n "$l" ]; do
+    v=$(printf '%s' "$l" | sed 's/\x1b\[[0-9;]*m//g')
+    if [ "${#v}" -lt "$w" ]; then printf '%s\n' "$l"; continue; fi
+    out=""; n=0
+    while [ -n "$l" ]; do
+      word=${l%% *}; if [ "$word" = "$l" ]; then l=""; else l=${l#* }; word="$word "; fi
+      v=$(printf '%s' "$word" | sed 's/\x1b\[[0-9;]*m//g')
+      if [ $((n + ${#v})) -gt "$w" ] && [ "$n" -gt 14 ]; then printf '%s\n' "${out% }"; out="              "; n=14; fi
+      out="$out$word"; n=$((n + ${#v}))
+    done
+    printf '%s\n' "$out"
+  done
+}
+ui_rule(){ local w l; w=$(ui_cols); [ "$w" -le 100 ] || w=100; printf -v l '%*s' $((w - 4)) ''; say "  ${C_D}${l// /─}${C_0}"; }
+ui_head(){ # title [right-hand text]
+  local w pad t="$1" r="${2:-}"
+  w=$(ui_cols); [ "$w" -le 100 ] || w=100
+  pad=$((w - 4 - ${#t} - ${#r})); [ "$pad" -ge 2 ] || pad=2
+  echo >&2; say "  ${C_B}$t${C_0}$(printf '%*s' "$pad" '')${C_D}$r${C_0}"; ui_rule
+}
+ui_group(){ say "  ${C_B}$1${C_0}"; }
+ui_key(){ # key text [dim note]; a key with its text, one per line
+  say "   $(printf '%3s' "$1")  $2${3:+  ${C_D}$3${C_0}}"
+}
+ui_pair(){ # key text key text: two keys on a line
+  say "   $(printf '%3s  %-32s %3s  %s' "$1" "$2" "${3:-}" "${4:-}")"
+}
+
+# ---- Paths: direction and protocol of each address (key e in the live view
+# and in both load-balancing screens; p in the tunnel's menu) -----------------
+# lb_py MODE CFG STATUS [IP]: everything these screens know, read from the
+# config and the running tunnel's status file, never guessed:
+#   table   the numbered table, a line for every path with a problem
+#   ips     the addresses, in the table's order
+#   detail  one address: the three ways with what was measured
+#   probe   the same as key=value lines, for the steps of a change
+#   home    "links|users|down|up|paths ok|paths" for the first screen
+# A dash means not measured; it is never shown as 0%.
+lb_py(){
+  LB_COLS=$(ui_cols) LB_UTF=$([ -n "$UI_ASCII" ] || echo 1) LB_PARK="${HS2_PARK_DIR:-/var/lib/hs2}/lb-park-${LB_UNIT:-hs2}.json" \
+  C_R="$C_R" C_Y="$C_Y" C_G="$C_G" C_B="$C_B" C_D="$C_D" C_0="$C_0" python3 - "$@" <<'PY'
+import ipaddress, json, os, re, sys, time
+mode, cfgf, stf = sys.argv[1:4]
+want = sys.argv[4] if len(sys.argv) > 4 else ""
+R, Y, G, B, D, Z = (os.environ.get(k, "") for k in ("C_R", "C_Y", "C_G", "C_B", "C_D", "C_0"))
+UTF, COLS = bool(os.environ.get("LB_UTF")), int(os.environ.get("LB_COLS") or 80)
+ASCII = str.maketrans({"·": "|", "→": ">", "—": "-", "–": "-", "…": "~", "●": "*", "○": "o", "↓": "dn ", "↑": "up ", "─": "-"})
+def out(s):
+    s = re.sub(r"hs2://\S+", "hs2://(hidden)", s)
+    print(s if UTF else s.translate(ASCII).encode("ascii", "replace").decode())
+def load(f):
+    try: return json.load(open(f))
+    except Exception: return {}
+cfg, st = load(cfgf), load(stf)
+lb = cfg.get("lb") or {}
+now = time.time()
+age = now - st["updated"] if st.get("updated") else None
+fresh = age is not None and age <= 7
+if not fresh: st = {}
+iran = cfg.get("mode") == "dial"
+paths, pairs, tou = st.get("lb_paths") or [], st.get("lb_pairs") or [], st.get("lb_tou") or []
+note, dirs, rep = st.get("lb_tou_note") or "", st.get("lb_dirs") or {}, st.get("lb_report") or {}
+def norm(ip):
+    try: return str(ipaddress.ip_address(ip.strip("[]")))
+    except ValueError: return ip
+def hm(t):
+    a, b = time.localtime(t), time.localtime(now)
+    return time.strftime("%H:%M" if a[:3] == b[:3] else "%m-%d %H:%M", a)
+parks = {}
+try:
+    for q in json.load(open(os.environ["LB_PARK"])):
+        if q.get("ip"): parks[norm(q["ip"])] = q.get("until", 0)
+except Exception: pass
+# the rows: the Iran addresses. On the Iran server its own list; on Kharej the
+# ones its paths go to (the list of Iran may not be known there)
+if iran:
+    rows = [(x.get("ip", ""), x.get("dir") or "reverse", x.get("via") or "tcp") for x in lb.get("iran") or []]
+else:
+    rows, seen = [], set()
+    for p in paths + pairs:
+        for ip in (p.get("remote") or "").split(","):
+            ip = norm(ip.strip())
+            if ip and ip != "*" and ip not in seen:
+                seen.add(ip); rows.append((ip, p.get("dir") or "", p.get("via") or ""))
+mine, theirs = ("local", "remote") if iran else ("remote", "local")
+listed = {norm(r[0]) for r in rows}
+def is_mine(ip, a):
+    a = norm(a)
+    return a == norm(ip) or ip.startswith("auto6") and ":" in a and a not in listed
+num = lambda x: x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+def first(path): return path.split(" > ")[0 if iran else -1].strip()
+
+def look(ip, dset, vset):
+    m = {"ip": ip, "dset": dset, "vset": vset}
+    ps = [p for p in paths if is_mine(ip, p.get(mine, ""))] or [p for p in pairs if is_mine(ip, p.get(mine, ""))]
+    s = lambda k: sum(p.get(k, 0) or 0 for p in ps)
+    m["seen"], m["links"], m["target"], m["direct"], m["inc"], m["gre"], m["users"] = bool(ps), s("links"), s("target"), s("direct_links"), s("udp_links"), s("gre_links"), s("users")
+    if vset == "gre" and not m["gre"]: m["gre"] = m["inc"]
+    m["udp"], m["tcp"] = max(0, m["inc"] - m["gre"]), max(0, m["links"] - m["inc"])
+    m["runvia"] = next((p["via"] for p in ps if p.get("via")), ""); m["rundir"] = next((p["dir"] for p in ps if p.get("dir")), "")
+    # --- the two carriers, as the running tunnel reports them
+    for proto in ("udp", "gre"):
+        ts = [t for t in tou if is_mine(ip, first(t.get("path", ""))) and (t.get("proto") or "udp") == proto]
+        c = {"n": len(ts), "state": "", "loss": None, "rtt": None, "to": "", "since": 0, "why": "", "clock": 0, "up": 0}
+        if ts:
+            ups = [t for t in ts if t.get("state") == "up"]
+            c["up"] = len(ups)
+            b = ups[0] if ups else ts[0]
+            c["state"] = b.get("state", ""); c["to"] = b.get("udp", ""); c["clock"] = b.get("clock_off_s", 0)
+            if ups:
+                c["loss"], c["rtt"] = max(num(t.get("udp_loss_pct")) or 0.0 for t in ups), max(num(t.get("rtt_ms")) or 0.0 for t in ups)
+            for t in ts:
+                c["now"] = t.get("now") or ""
+                # the time of the block: only when the last change is the block itself
+                if t.get("state") in ("down", "connecting") and t.get("at") and re.match(r"(?i)%s does not get through" % proto, t.get("why") or ""):
+                    c["since"] = max(c["since"], t["at"])
+                if t.get("why"): c["why"], c["at"] = t["why"], t.get("at") or 0
+        m["c" + proto] = c
+    # --- plain TCP: of links on plain TCP only. A path inside a carrier has a
+    # TCP figure only when hs2 measures one beside it (tcp_loss_pct).
+    m["tcploss"], m["tcpest"] = None, False
+    xs = [num(float(t["tcp_loss_pct"])) for t in tou if is_mine(ip, first(t.get("path", ""))) and re.match(r"^\d+(\.\d+)?$", str(t.get("tcp_loss_pct") or ""))]
+    if xs: m["tcploss"] = max(xs)
+    elif ps and m["inc"] == 0:
+        ds = [(num(p.get("loss_down_pct")), p.get("loss_down_src") == "receiver") for p in ps]
+        rs = [num(q.get("loss_pct")) for q in rep.get("paths") or [] if is_mine(ip, q.get("remote", "")) or is_mine(ip, q.get("local", ""))]
+        sure = [v for v, e in ds if v is not None and not e] + [v for v in rs if v is not None] + [v for v in (num(p.get("loss_up_pct")) for p in ps) if v is not None]
+        est = [v for v, e in ds if v is not None and e]
+        cut = [float(x.group(1)) for x in (re.search(r"loss (\d+(?:\.\d+)?)%", p.get("auto_reason") or "") for p in ps) if x]
+        if sure or cut: m["tcploss"] = max(sure + cut)
+        elif est: m["tcploss"], m["tcpest"] = max(est), True
+    m["cut"] = bool(ps) and all((p.get("auto_reason") or "").startswith("cut") for p in ps)
+    m["reason"] = next((p["auto_reason"] for p in ps if p.get("auto_reason") not in (None, "", "ok")), "")
+    m["pstate"] = next((p["state"] for p in ps if p.get("state") not in (None, "", "ok")), "")
+    m["cooled"] = max([p.get("cooled_s", 0) or 0 for p in ps] or [0])
+    m["park"] = parks.get(norm(ip), 0)
+    m["dirtext"] = next((v for k, v in dirs.items() if any(is_mine(ip, a) for a in k.split(">"))), "")
+    # --- set -> now
+    n, i = m["links"], m["inc"]
+    w = "GRE" if m["gre"] and not m["udp"] else "UDP" if m["udp"] and not m["gre"] else "UDP+GRE" if i else ""
+    V = {"tcp": "TCP", "udp": "UDP", "gre": "GRE", "auto": "auto"}.get(vset, vset or "?")
+    runs = "" if not n else "TCP" if not i else w if i == n else "%s %d/%d" % (w, i, n)
+    m["now"] = runs
+    if not runs: m["proto"] = V
+    elif runs == V: m["proto"] = V
+    elif vset in ("udp", "gre") and runs == "TCP": m["proto"] = V + " → TCP (backup)"
+    elif w == V: m["proto"] = "%s (%d/%d)" % (V, i, n)
+    else: m["proto"] = V + " → " + runs
+    d = m["direct"]; live = "" if not n else "reverse" if not d else "direct" if d == n else "direct %d/%d" % (d, n)
+    m["dnow"] = live
+    m["dirc"] = (dset or live or "?") if not live or live == dset or not dset else "%s → %s" % (dset, live)
+    # --- state: 0 ok, 1 watch, 2 bad
+    lv, s = 0, "ok"
+    probs = []
+    for proto, c in (("udp", m["cudp"]), ("gre", m["cgre"])):
+        if vset not in (proto, "auto") or not c["n"] or c["state"] == "up": continue
+        P = proto.upper()
+        t = {"down": P + " blocked", "connecting": P + ": no answer from Kharej yet", "no-service": P + ": its service does not run here",
+             "mtu": P + ": large packets do not pass", "clock": P + " refused: the servers' clocks differ by %d s" % abs(c["clock"])}.get(c["state"], P + ": " + c["state"])
+        if c["since"]: t = P + " blocked since " + hm(c["since"])
+        probs.append(t)
+    m["probs"] = probs
+    bad = (m["tcploss"] or 0) if m["tcp"] else 0
+    if not fresh: lv, s = 1, "no live data"
+    elif m["park"] > now: lv, s = 1, "parked until " + hm(m["park"])
+    elif not ps: lv, s = 2, "not in use"
+    elif m["cut"]: lv, s = 2, "parked" if probs else "cut by auto"
+    elif m["pstate"] == "cooling": lv, s = 2, "cooling %ds" % m["cooled"]
+    elif m["pstate"] in ("no-peer", "probing", "draining"): lv, s = 1, m["pstate"]
+    elif not n: lv, s = 2, "no links"
+    elif vset in ("udp", "gre") and not i: lv, s = 1, "on TCP"
+    elif bad > 5: lv, s = 2, "loss %.0f%%" % bad
+    elif bad > 3: lv, s = 1, "loss %.0f%%" % bad
+    elif m["target"] and n < m["target"] / 2: lv, s = 1, "few links"
+    m["lv"], m["state"] = lv, s
+    return m
+ms = [look(*r) for r in rows]
+
+def tcell(m):
+    v = m["tcploss"]
+    return "–" if v is None else ("~" if m["tcpest"] else "") + ("%.0f%%" % v if v >= 10 else "%.1f%%" % v)
+def ccell(c):
+    if not c["n"]: return "–"
+    if c["state"] == "up": return "%.1f%%" % c["loss"] + ("" if c["up"] == c["n"] else " %d/%d" % (c["up"], c["n"]))
+    return {"down": "blocked", "connecting": "no reply", "no-service": "stopped", "mtu": "mtu", "clock": "clock"}.get(c["state"], c["state"] or "–")
+# --- what Kharej offers, as far as this side can know it
+def offers():
+    o = {"udp": "", "gre": "", "to": []}
+    if not iran:
+        u = lb.get("udp_listen") or {}
+        o["udp"], o["gre"] = ("on" if u else "off"), ("on" if u.get("gre") else "off")
+        if u: o["to"] = [(u.get("ip") or u.get("ip6") or "each path's own address") + ":%s" % (u.get("port") or "")]
+        return o
+    for t in tou:
+        o[t.get("proto") or "udp"] = o["udp"] = "on"      # Kharej offers GRE only beside its UDP port
+        if t.get("udp") and t["udp"] not in o["to"]: o["to"].append(t["udp"])
+    if "no UDP port open" in note: o["udp"] = o["gre"] = "off"
+    # "does not take GRE ... or still ends the links of the former carrier":
+    # the second is a path that still has its other carrier, so not a no
+    x = re.match(r"(.*?): the Kharej server does not take GRE", note)
+    if x and not o["gre"]:
+        ips = [norm(i.strip()) for i in x.group(1).split(",")]
+        if not any(norm(first(t.get("path", ""))) in ips for t in tou): o["gre"] = "off"
+    return o
+of = offers()
+def offtext():
+    w = lambda v: v or "not known"
+    if of["udp"] == of["gre"] == "": return "Kharej carriers: not known until one is used"
+    return "Kharej: GRE %s · UDP %s" % (w(of["gre"]), w(of["udp"]))
+
+vlen = lambda s: len(re.sub(r"\033\[[0-9;]*m", "", s))
+def shortip(ip, w):
+    if len(ip) <= w: return ip
+    g = ip.split(":")
+    return (":".join(g[:2]) + "…:" + g[-1])[:w] if ":" in ip else ip[:w - 1] + "…"
+def wrap(s, ind, first_ind=None):
+    w, cur, lines = COLS - 1, first_ind if first_ind is not None else ind, []
+    empty = True
+    for word in s.split(" "):
+        if not empty and len(cur) + 1 + len(word) > w: lines.append(cur); cur = ind + word
+        else: cur += ("" if empty else " ") + word
+        empty = False
+    return lines + [cur]
+
+if mode == "ips":
+    for m in ms: print(m["ip"])
+elif mode == "home":
+    t = st.get("lb_total") or {}
+    print("|".join(str(x) for x in (st.get("links", ""), st.get("mconn_open") if st.get("users_kind") == "streams" and st.get("mconn_open") else st.get("users", ""),
+                                    t.get("down_mbit", ""), t.get("up_mbit", ""), sum(m["lv"] == 0 for m in ms) if fresh and lb.get("enabled") else "", len(ms) if fresh and lb.get("enabled") else "")))
+elif mode == "table":
+    title = "PATHS · " + want
+    pad = max(2, min(COLS, 120) - 4 - len(title) - len(offtext()))
+    out("  " + B + title + Z + " " * pad + D + offtext() + Z)
+    compact = [False]
+    def cells(m):
+        pr, di = m["proto"], m["dirc"]
+        if compact[0]: pr, di = pr.replace(" (backup)", "").replace(" → ", "→"), di.replace(" → ", "→")
+        return {"ip": shortip(m["ip"], 18 if compact[0] else 39), "dir": di, "proto": pr, "tcp": tcell(m), "udp": ccell(m["cudp"]), "gre": ccell(m["cgre"]),
+                "links": "%d/%d" % (m["links"], m["target"]) if m["seen"] else "–", "state": m["state"]}
+    T = {"ip": "IRAN IP", "dir": "DIRECTION", "proto": "PROTOCOL", "tcp": "TCP", "udp": "UDP", "gre": "GRE", "links": "LINKS", "state": "STATE"}
+    cols = list(T)
+    def widths(): return {k: max([len(T[k])] + [len(cells(m)[k]) for m in ms]) for k in cols}
+    def need(): w = widths(); return 5 + sum(w[k] + 2 for k in cols) + 2
+    same = {m["dirc"] for m in ms}
+    dropped = ""
+    for step in ("compact", "dir", "state", "links", "stop"):
+        if need() < COLS: break
+        if step == "compact": compact[0] = True
+        elif step == "dir" and len(same) == 1: cols.remove("dir"); dropped = same.copy().pop()
+        elif step == "state": cols.remove("state")      # the dot stays; the lines below say why
+        elif step == "links": cols.remove("links")
+    w = widths()
+    right = ("tcp", "udp", "gre", "links")
+    J = lambda c: "  ".join(c[k].rjust(w[k]) if k in right else c[k].ljust(w[k]) for k in cols if k != "state")
+    out("    #  " + B + J(T) + ("    STATE" if "state" in cols else "") + Z)
+    for n, m in enumerate(ms, 1):
+        c, k = cells(m), (G, Y, R)[m["lv"]]
+        line = J(c)
+        if m["inc"] and m["seen"] or m["vset"] == "tcp": pass
+        out("  %3d  " % n + line + "  " + k + ("●" if m["lv"] < 2 else "○") + Z + (" " + k + c["state"] + Z if "state" in cols else ""))
+    if dropped: out("  " + D + "direction of every path: " + dropped + Z)
+    if not fresh: out("  " + Y + ("No live data: the tunnel is not running or its status is %ds old." % age if age is not None else "No live data: the tunnel is not running.") + Z)
+    shown = 0
+    for n, m in enumerate(ms, 1):
+        t = list(m["probs"])
+        if not t and not (m["lv"] and m["reason"]): continue
+        if t and m["links"]:
+            l = m["tcploss"]
+            t.append("on TCP" + (" (%s loss)" % tcell(m) if l is not None else "") if not m["inc"] else "links run in " + m["now"])
+        if t and m["cut"]: t.append("parked until it recovers")
+        if not t: t = [m["reason"]]
+        shown += 1
+        if shown > 6: continue
+        for l in wrap(", ".join(t), "       ", "  %3d  " % n): out(Y + l + Z)
+    if shown > 6: out("  " + D + "     +%d more: open the address" % (shown - 6) + Z)
+    if of["to"]:
+        for l in wrap("carriers go to Kharej " + ", ".join(of["to"][:4]) + (" +%d" % (len(of["to"]) - 4) if len(of["to"]) > 4 else ""), "  "): out(D + l + Z)
+    if COLS >= 96: out("  " + D + ("loss measured %ds ago · " % age if fresh else "") + "– not measured · set → now when they differ" + Z)
+    else: out("  " + D + "– not measured · set → now when they differ" + Z)
+else:
+    m = next((x for x in ms if x["ip"] == want), None)
+    if m is None: sys.exit(1)
+    if mode == "probe":
+        o = {"fresh": int(fresh), "age": "%d" % age if age is not None else "", "total": st.get("links", 0), "seen": int(m["seen"]), "v6": int(":" in m["ip"] or m["ip"].startswith("auto6"))}
+        for k in ("links", "target", "tcp", "udp", "gre", "direct", "runvia", "rundir", "vset", "dset", "now", "dirtext"): o[k] = m[k]
+        o["tcploss"] = tcell(m); o["peerold"] = int(st.get("lb_peer_advert") is False)
+        for p in ("udp", "gre"):
+            c = m["c" + p]
+            o[p + "_state"], o[p + "_to"], o[p + "_why"], o[p + "_cell"] = c["state"], c["to"], c["why"], ccell(c)
+            o[p + "_loss"] = "" if c["loss"] is None else "%.1f" % c["loss"]; o[p + "_rtt"] = "" if c["rtt"] is None else "%.0f" % c["rtt"]
+            o[p + "_clock"] = abs(c["clock"])
+        o["note"], o["off_udp"], o["off_gre"] = note, of["udp"], of["gre"]
+        for k, v in o.items(): print("%s=%s" % (k, re.sub(r"hs2://\S+", "", str(v)).replace("\n", " ")))
+    else:
+        ver = {True: "set ", False: ""}[True]
+        out("  " + B + m["ip"] + Z + "   " + (G, Y, R)[m["lv"]] + ("●" if m["lv"] < 2 else "○") + " " + m["state"] + Z)
+        out("   Protocol    " + m["proto"] + ("   links %d/%d" % (m["links"], m["target"]) if m["seen"] else ""))
+        out("   Direction   " + m["dirc"] + ("   (inside UDP or GRE Kharej always dials)" if m["inc"] and m["dset"] in ("direct", "auto") else ""))
+        if m["dirtext"]:
+            for l in wrap(m["dirtext"], "               "): out(D + l + Z)
+        out("")
+        out("   " + D + ("measured %ds ago" % age if fresh else "nothing measured: no live data") + Z)
+        tc = tcell(m)
+        out("   TCP   %-9s %s" % (tc, "" if m["tcploss"] is not None else "not measured" + (" (its links run in %s)" % m["now"] if m["inc"] else "")) + ("this server's estimate" if m["tcpest"] else ""))
+        for p in ("udp", "gre"):
+            c = m["c" + p]; P = p.upper()
+            if not c["n"]: t = "not measured (only paths set to %s or auto are)" % P
+            elif c["state"] == "up": t = "ping %.0f ms · to %s" % (c["rtt"], c["to"])
+            else:
+                t = ("since %s · " % hm(c["since"]) if c["since"] else "") + {"down": "its packets do not get through", "connecting": "no answer from Kharej", "no-service": "the carrier service does not run here", "mtu": "large packets do not pass", "clock": "the clocks differ by %d s" % abs(c["clock"])}.get(c["state"], "") + " · to " + (c["to"] or "?")
+            for i_, l in enumerate(wrap(t, "                   ", "")): out("   %-5s %-9s %s" % (P, ccell(c), l) if not i_ else l)
+        c = m["cgre"] if m["cgre"]["why"] else m["cudp"]
+        if c.get("why") and c.get("at"):
+            for l in wrap("last change %s: %s" % (hm(c["at"]), c["why"]), "   "): out(D + l + Z)
+        if note and not m["cgre"]["n"] and m["vset"] in ("gre", "udp", "auto"):
+            for l in wrap(note, "   "): out(Y + l + Z)
 PY
 }
-# lb_set_run UNIT ARGS…: one `hs2 lb` change, then the trial's confirmation.
-lb_set_run(){
-  local u="$1" out rc=0 a i; shift
-  info "$(nm_t "Applying…" "در حال اعمال…")"
-  out=$("$BIN" lb "$1" -u "$u" "${@:2}" --yes --confirm-within 3m --lang "$NM_LANG" 2>&1 </dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    printf '%s\n' "$out" | { grep -vE '^20[0-9]{2}/|^WARN:|hs2://' || true; } | tail -6 | sed 's/^/  /' >&2
-    warn "$(nm_t "Not changed." "تغییری اعمال نشد.")"; pause; return 0
-  fi
-  if printf '%s\n' "$out" | grep -qE 'no change|nothing to change|تغییری نیست'; then ok "$(nm_t "Already set so." "از قبل همین است.")"; pause; return 0; fi
-  ok "$(nm_t "Applied. Connections stay up; new links use it." "اعمال شد. اتصال‌های برقرار می‌مانند و لینک‌های تازه از آن استفاده می‌کنند.")"
-  read -rp "  $(nm_t "Keep it? (n = it goes back by itself within 3 minutes) [Y/n]: " "نگه داشته شود؟ (n = تا ۳ دقیقه خودش برمی‌گردد) [Y/n]: ")" a </dev/tty || a=n
-  case "$a" in [nN]*) warn "$(nm_t "Not confirmed: the old setting comes back within 3 minutes." "تأیید نشد: تا ۳ دقیقه تنظیم قبلی برمی‌گردد.")"; pause; return 0 ;; esac
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    if "$BIN" apply --confirm -u "$u" --lang "$NM_LANG" >/dev/null 2>&1 </dev/null; then ok "$(nm_t "Saved." "ذخیره شد.")"; sleep 1; return 0; fi
-    sleep 3
-  done
-  warn "$(nm_t "Could not confirm it; unless you do, the old setting comes back: hs2 apply --confirm -u $u" "تأیید نشد؛ اگر این را نزنید تنظیم قبلی برمی‌گردد: hs2 apply --confirm -u $u")"
-  pause
+
+# ---- one change, step by step -------------------------------------------------
+# lbc_run UNIT CFG ASK IP via|dir VALUE [HOST]: the eight steps of a change of
+# one address, each marked from what really happened (an exit code, the apply's
+# state file, systemd, the tunnel's status), never from a fixed wait. ASK=0:
+# the keep question comes only when something is not as it should be.
+# 0 saved (or already set), 1 not changed, 2 not kept, 130 interrupted. The
+# change is a 5-minute trial until step 8, so a lost session undoes it.
+LBC_TICK=${LBC_TICK:-1}; LBC_T_APPLY=${LBC_T_APPLY:-90}; LBC_T_SVC=${LBC_T_SVC:-15}
+LBC_T_CAR=${LBC_T_CAR:-40}; LBC_T_LINKS=${LBC_T_LINKS:-60}; LBC_T_STEADY=${LBC_T_STEADY:-12}
+declare -A P=()
+lbc_run(){
+  local rc=0
+  nm_lock || return 1
+  trap ':' INT                                  # the steps below handle it
+  ( lbc_steps "$@" ) || rc=$?
+  trap - INT
+  nm_unlock
+  return "$rc"
 }
-lb_set(){ # unit cfg
-  local u="$1" cfg="$2" rows=() r i c k ip ds dn vs vn ln h ex
-  if ! nm_has_dir && ! nm_has_via; then warn "$(nm_t "This hs2 is too old for it." "این نسخهٔ hs2 این تنظیم را ندارد.")"; pause; return 0; fi
-  if [ "${LB_DIRTY:-0}" = 1 ]; then warn "$(nm_t "Apply (8) or drop your other changes first." "اول تغییرهای دیگر را اعمال (8) یا رها کنید.")"; pause; return 0; fi
-  if [ "$(lb_own_side "$cfg")" != iran ]; then
-    echo >&2; hr; say " ${C_B}$(nm_t "Direction and protocol" "جهت و پروتکل") — $u${C_0}"; hr
-    say "  $(nm_t "They are set on the Iran server, on this same screen (key e)." "این‌ها روی سرور ایران و در همین صفحه (کلید e) تنظیم می‌شوند.")"
-    say "  $(nm_t "This server only opens the UDP port:" "این سرور فقط پورت UDP را باز می‌کند:") $(python3 -c 'import json,sys; print(((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("port") or "off")' "$cfg" 2>/dev/null || echo "?")"
-    nm_has_gre && say "  $(nm_t "GRE for the addresses Iran sets to gre (key o of the tunnel menu):" "GRE برای آی‌پی‌هایی که ایران روی gre گذاشته (کلید o منوی تانل):") $(python3 -c 'import json,sys; print("on" if ((json.load(open(sys.argv[1])).get("lb") or {}).get("udp_listen") or {}).get("gre") else "off")' "$cfg" 2>/dev/null || echo "?")"
-    pause; return 0
+lbc_probe(){ # unit cfg ip -> P[]
+  local k v
+  P=()
+  while IFS='=' read -r k v; do [ -n "$k" ] && P[$k]=$v; done < <(LB_UNIT=$1 lb_py probe "$2" "$(status_path "$2")" "$3" 2>/dev/null)
+  [ -n "${P[fresh]:-}" ]
+}
+lbc_apply_get(){ jget "${HS2_APPLY_DIR:-/var/lib/hs2/apply}/$1.json" "$2"; }   # unit key
+lbc_apply_due(){ # unit -> HH:MM the trial ends
+  local d; d=$(jraw "${HS2_APPLY_DIR:-/var/lib/hs2/apply}/$1.json" deadline)
+  [ -n "$d" ] && date -d "@$d" +%H:%M 2>/dev/null
+  return 0
+}
+lbc_live(){ case "$(lbc_apply_get "$1" state)" in restarting|health|trial) return 0 ;; esac; return 1; }
+# lbc_step N TITLE MARK TEXT: MARK run (redrawn in place on a terminal), ok,
+# bad, warn, skip. A finished step that is longer than the line goes on below.
+lbc_step(){
+  local m room w t="$4" head first
+  case "$3" in ok) m="${C_G}✓${C_0}" ;; bad) m="${C_R}✗${C_0}" ;; warn) m="${C_Y}!${C_0}" ;; skip) m="${C_D}–${C_0}" ;; *) m="…" ;; esac
+  t=$(printf '%s' "$t" | sed 's#hs2://[^ ]*#hs2://(hidden)#g')
+  w=$(ui_cols); room=$((w - 40)); head="$(printf '   [%s/8] %-26s' "$1" "$2")$m  "
+  if [ "$3" = run ]; then
+    [ -t 2 ] || return 0
+    [ "${#t}" -le "$room" ] || t="${t:0:$((room - 1))}…"
+    ui_text "$head$t"; printf '\r\033[K%s' "$UI_T" >&2; return 0
   fi
-  while :; do
-    mapfile -t rows < <(lb_set_rows "$cfg" "$(status_path "$cfg")")
-    if [ ${#rows[@]} -eq 0 ]; then warn "$(nm_t "No Iran address is listed in this tunnel's load balancing." "در لود بالانس این تانل آی‌پی ایرانی ثبت نشده است.")"; pause; return 0; fi
-    printf '\033[2J\033[H' >&2
-    hr; say " ${C_B}$(nm_t "Direction and protocol of each address" "جهت و پروتکل هر آی‌پی") — $u${C_0}"; hr
-    say "${C_B}$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' '#' 'IRAN IP' 'DIR' '(now)' 'PROTO' '(now)' 'LINKS')${C_0}"
-    i=0
-    for r in "${rows[@]}"; do
-      i=$((i + 1)); IFS='|' read -r ip ds dn vs vn ln <<<"$r"
-      say "$(printf '  %3s  %-36s %-9s %-13s %-6s %-9s %5s' "$i)" "$ip" "$ds" "$dn" "$vs" "$vn" "$ln")"
-    done
-    say ""
-    read -rp "  $(nm_t "Number of the address to change (Enter = back): " "شمارهٔ آی‌پی برای تغییر (Enter = بازگشت): ")" c </dev/tty || return 0
-    case "$c" in '') return 0 ;; *[!0-9]*) continue ;; esac
-    c=$((10#$c)); [ "$c" -ge 1 ] && [ "$c" -le ${#rows[@]} ] || continue
-    IFS='|' read -r ip ds dn vs vn ln <<<"${rows[$((c - 1))]}"
-    say ""; say "  ${C_B}$ip${C_0}   $(nm_t "now" "اکنون"): $ds · $vs"
-    say "  $(nm_t "Protocol" "پروتکل"):   1) TCP       2) UDP       3) $(nm_t "auto (UDP only while TCP loses packets and UDP does not)" "خودکار (فقط وقتی TCP افت دارد UDP می‌شود)")"
-    nm_has_gre && say "  $(printf '%-9s' "")    7) GRE   $(nm_t "(IPv4 only; for a route that drops both TCP and UDP. TCP while GRE is dead)" "(فقط IPv4؛ برای مسیری که هم TCP و هم UDP را می‌اندازد. تا وقتی GRE قطع است TCP)")"
-    say "  $(nm_t "Direction" "جهت"):  4) reverse   5) direct    6) $(nm_t "auto (measures both; changes only when the other is clearly better)" "خودکار (هر دو را می‌سنجد؛ فقط اگر دیگری به‌روشنی بهتر بود عوض می‌کند)")"
-    read -rp "  $(nm_t "Choose (Enter = back): " "انتخاب (Enter = بازگشت): ")" k </dev/tty || return 0
-    ex=()
-    case "$k" in
-      1|2|3|7)
-        [ "$k" != 7 ] || nm_has_gre || continue
-        nm_has_via || { warn "$(nm_t "This hs2 has no UDP." "این نسخه UDP ندارد.")"; pause; continue; }
-        if [ "$k" = 7 ]; then nm_run_via "$u" lbgre || continue; else nm_run_via "$u" || continue; fi
-        case "$k" in 1) k=tcp ;; 2) k=udp ;; 7) k=gre ;; *) k=auto ;; esac
-        ex=(via --ip "$ip" "$k") ;;
-      4|5|6)
-        nm_has_dir || { warn "$(nm_t "This hs2 has no direction setting." "این نسخه تنظیم جهت ندارد.")"; pause; continue; }
-        case "$k" in 4) k=reverse ;; 5) k=direct ;; *) k=auto ;; esac
-        ex=(dir --ip "$ip")
-        if [ "$k" != reverse ]; then
-          read -rp "  $(nm_t "Domain(s) of the Kharej server, comma separated (Enter = the one already set): " "دامنه(های) سرور خارج با ویرگول انگلیسی (Enter = همان قبلی): ")" h </dev/tty || continue
-          [ -n "$h" ] && ex+=(--host "$h")
-        fi
-        ex+=("$k") ;;
-      *) continue ;;
-    esac
-    nm_lock || continue
-    lb_set_run "$u" "${ex[@]}" || true
-    nm_unlock
+  [ -t 2 ] && printf '\r\033[K' >&2
+  first=1
+  case "$t" in *' '*) ;; *) if [ "${#t}" -gt "$room" ]; then say "${head% *}"; say "           $t"; return 0; fi ;; esac   # a long path stays whole
+  while IFS= read -r m || [ -n "$m" ]; do
+    if [ -n "$first" ]; then say "$head${m% }"; first=""; else say "$(printf '%39s' '')$m"; fi
+  done < <(printf '%s' "$t" | fold -s -w "$room"; echo)
+}
+# lbc_back UNIT WHY: undo a running trial now, and say what is true afterwards.
+lbc_back(){
+  local s i
+  if [ "${LBC_LIVE:-0}" != 1 ] || ! lbc_live "$1"; then
+    s=$(lbc_apply_get "$1" state)
+    if [ "${LBC_LIVE:-0}" = 1 ] && [ "$s" = rolledback ]; then say "   ${C_Y}The old setting is back${C_0} ($(lbc_apply_get "$1" detail))."
+    elif [ "${LBC_LIVE:-0}" = 1 ] && [ "$s" = failed ]; then err "Going back failed: $(lbc_apply_get "$1" detail). Check: hs2 config history -u $1"
+    else say "   ${C_Y}Nothing was changed.${C_0}"; fi
+    return 0
+  fi
+  lbc_cli rollback -u "$1" || true
+  for i in 1 2 3 4 5; do lbc_live "$1" || break; sleep "$LBC_TICK"; done
+  s=$(lbc_apply_get "$1" state)
+  case "$s" in
+    rolledback) say "   ${C_Y}The old setting is back.${C_0} Live connections were not dropped." ;;
+    failed) err "Going back failed: $(lbc_apply_get "$1" detail). Check: hs2 config history -u $1" ;;
+    *) warn "Could not undo it now; it goes back by itself at $(lbc_apply_due "$1"). At once: hs2 rollback -u $1" ;;
+  esac
+}
+# lbc_cli ARGS: one hs2 command that Ctrl-C does not cut in the middle. It runs
+# in the foreground (not in $( )), so bash runs the trap only after it ended and
+# what it did is known. LBC_OUT: its output.
+lbc_cli(){
+  local rc=0
+  LBC_TMP=$(umask 077; mktemp "${TMPDIR:-/tmp}/hs2-lbc.XXXXXX") || return 1
+  ( trap '' INT TERM HUP; exec "$BIN" "$@" --lang en ) >"$LBC_TMP" 2>&1 </dev/null || rc=$?
+  LBC_OUT=$(cat "$LBC_TMP"); rm -f "$LBC_TMP"; LBC_TMP=""
+  return "$rc"
+}
+lbc_fail(){ # unit step title why
+  lbc_step "$2" "$3" bad "$4"
+  lbc_back "$1"
+  exit 1
+}
+lbc_err(){ # the CLI's own reason, one line, no join code
+  local l
+  l=$(printf '%s\n' "$1" | { grep -vE '^20[0-9]{2}/|hs2://' || true; } | { grep -iE 'error|✗' || true; } | tail -1 | sed 's/^[[:space:]]*//; s/^✗ *//')
+  [ -n "$l" ] || l=$(printf '%s\n' "$1" | { grep -vE '^20[0-9]{2}/|hs2://|^[[:space:]]*$' || true; } | tail -1)
+  echo "${l:-hs2 gave no reason}"
+}
+lbc_steps(){
+  local u="$1" cfg="$2" ask="$3" ip="$4" kind="$5" val="$6" host="${7:-}"
+  local out rc t0 s b n w a x svcs=() nochg="" wrn="" cmd carriers="" name t had last
+  LBC_LIVE=0; LBC_TMP=""
+  trap 'trap "" INT TERM HUP; [ -z "$LBC_TMP" ] || rm -f "$LBC_TMP"; say ""; say "   ${C_Y}Interrupted.${C_0}"; lbc_back "'"$u"'"; exit 130' INT TERM HUP
+  cmd=("$kind" -u "$u" --ip "$ip"); [ -z "$host" ] || cmd+=(--host "$host"); cmd+=("$val")
+  if [ "$kind" = via ]; then case "$val" in udp) carriers="udp" ;; gre) carriers="gre" ;; auto) carriers="udp gre" ;; esac; fi
+
+  # 1. both servers, as they are now
+  t="Check both servers"; lbc_step 1 "$t" run "reading the status"
+  [ "$(tm_state "$u")" = running ] || lbc_fail "$u" 1 "$t" "the tunnel is not running: start it first"
+  lbc_probe "$u" "$cfg" "$ip" || lbc_fail "$u" 1 "$t" "$ip is not in this tunnel's list"
+  [ "${P[fresh]}" = 1 ] || lbc_fail "$u" 1 "$t" "the tunnel reports no live status"
+  lbc_live "$u" && lbc_fail "$u" 1 "$t" "another change is still on trial: hs2 apply --confirm -u $u, or hs2 rollback -u $u"
+  case "$kind:$val" in dir:*) s=lbdir ;; via:gre) s=lbgre ;; *) s=lbvia ;; esac
+  lbc_has "$u" "$s" || lbc_fail "$u" 1 "$t" "the running tunnel is an older hs2 without this setting: upgrade it first"
+  [ "${P[total]:-0}" -gt 0 ] 2>/dev/null || lbc_fail "$u" 1 "$t" "Kharej is not connected (0 links), so it cannot take the setting"
+  [ "$kind" = dir ] || [ "$val" = tcp ] || [ "${P[peerold]:-0}" != 1 ] || lbc_fail "$u" 1 "$t" "Kharej runs an older hs2 that does not know this: upgrade it first"
+  if [ -n "$carriers" ]; then
+    [ "${P[off_udp]}" != off ] || lbc_fail "$u" 1 "$t" "Kharej has no carrier port open (there: hs2 lb udp-listen), or runs an older hs2"
+    [ "$val" != gre ] || [ "${P[off_gre]}" != off ] || lbc_fail "$u" 1 "$t" "Kharej does not take GRE (there: hs2 lb udp-listen --gre), or runs an older hs2"
+  fi
+  case " $carriers " in *" gre "*) lbc_has "$u" lbgre || carriers=${carriers/ gre/} ;; esac
+  x=$(bin_build "$BIN" | sed -n 's/.*\(rc[0-9][0-9a-z]*\).*/\1/p')
+  s="${x:+$x here, }Kharej connected (${P[total]} links)"
+  for a in $carriers; do
+    if [ "${P[off_$a]}" = on ]; then s="$s, ${a^^} open there"; elif [ "${P[off_$a]}" = off ]; then s="$s, ${a^^} closed there"; else s="$s, ${a^^} not known yet"; fi
   done
+  lbc_step 1 "$t" ok "$s"
+  had=${P[vset]}; [ "$kind" = via ] || had=${P[dset]}
+
+  # 2. a copy of the config, compared after it is written
+  t="Back up the config"; b="$BACKUP_DIR/${u}-before-$(date +%Y%m%d-%H%M%S).json"; [ ! -e "$b" ] || b="${b%.json}-$$.json"
+  if ! { mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR" && ( umask 077; cp "$cfg" "$b" ) && cmp -s "$cfg" "$b"; } 2>/dev/null; then
+    rm -f "$b" 2>/dev/null || true; lbc_fail "$u" 2 "$t" "could not write $b"
+  fi
+  lbc_step 2 "$t" ok "$b"
+  # only this screen's own copies, the newest 30
+  ls -1t "$BACKUP_DIR/${u}-before-"*.json 2>/dev/null | tail -n +31 | while IFS= read -r x; do rm -f "$x"; done || true
+
+  # 3. hs2's own validation of the new config, nothing written
+  t="Validate the new config"; lbc_step 3 "$t" run ""
+  rc=0; lbc_cli lb "${cmd[@]}" --dry-run || rc=$?; out=$LBC_OUT
+  [ "$rc" = 0 ] || lbc_fail "$u" 3 "$t" "$(lbc_err "$out")"
+  if printf '%s\n' "$out" | grep -qE '^no changes'; then nochg=1; lbc_step 3 "$t" ok "already set so"
+  else
+    x=$(printf '%s\n' "$out" | { grep -E '^[[:space:]]*WARN' || true; } | { grep -v 'hs2://' || true; } | { grep -F -e "$ip" -e '"via"' -e '"dir"' -e '"lb' || true; } | head -1 | sed 's/^[[:space:]]*//')   # the others are not about this change
+    lbc_step 3 "$t" ok "$had → $val${x:+ ($x)}"
+  fi
+
+  # 4. the trial: done when the apply's worker says healthy and the running
+  # tunnel shows the new setting
+  t="Apply as a 5-minute trial"
+  if [ -n "$nochg" ]; then
+    if [ -n "$carriers" ]; then     # no change, but its service may be missing: this installs it
+      rc=0; lbc_cli lb "${cmd[@]}" --yes || rc=$?; out=$LBC_OUT
+      [ "$rc" = 0 ] || lbc_fail "$u" 4 "$t" "$(lbc_err "$out")"
+    fi
+    lbc_step 4 "$t" skip "not needed"
+  else
+    lbc_step 4 "$t" run "reloading"; LBC_LIVE=1
+    rc=0; lbc_cli lb "${cmd[@]}" --yes --confirm-within 5m || rc=$?; out=$LBC_OUT
+    [ "$rc" = 0 ] || lbc_fail "$u" 4 "$t" "$(lbc_err "$out")"
+    t0=$SECONDS
+    while :; do
+      s=$(lbc_apply_get "$u" state)
+      case "$s" in
+        trial) break ;;
+        rolledback|failed) lbc_fail "$u" 4 "$t" "the tunnel was not healthy with it: $(lbc_apply_get "$u" detail)" ;;
+        confirmed) break ;;
+      esac
+      [ $((SECONDS - t0)) -lt "$LBC_T_APPLY" ] || lbc_fail "$u" 4 "$t" "no healthy answer in ${LBC_T_APPLY} s (state: ${s:-none})"
+      lbc_step 4 "$t" run "${s:-starting}, $((SECONDS - t0)) s"; sleep "$LBC_TICK"
+    done
+    t0=$SECONDS; x=""
+    while [ $((SECONDS - t0)) -le 10 ]; do
+      lbc_probe "$u" "$cfg" "$ip" || true
+      if [ "$kind" = via ]; then s=${P[runvia]:-}; [ -n "$s" ] || s=tcp; else s=${P[rundir]:-}; [ -n "$s" ] || s=reverse; fi
+      if [ "${P[fresh]:-0}" = 1 ] && [ "$s" = "$val" ]; then x=1; break; fi
+      sleep "$LBC_TICK"
+    done
+    [ -n "$x" ] || lbc_fail "$u" 4 "$t" "the running tunnel did not take it (it still reports ${s:-nothing})"
+    lbc_step 4 "$t" ok "healthy; goes back by itself at $(lbc_apply_due "$u") unless saved"
+  fi
+
+  # 5. the carrier's own service, as systemd sees it
+  t="Carrier service"; name=${cfg##*/}; name=${name%.json}
+  if [ -z "$carriers" ]; then
+    if [ "$kind" = dir ]; then lbc_step 5 "$t" skip "not needed for a direction"; else lbc_step 5 "$t" skip "not needed for TCP"; fi
+  else
+    s=hs2-tougre; [ "${P[v6]}" != 1 ] || s=hs2-tougre6     # GRE over IPv6 has its own service
+    # an hs2 before rc15p34 has no GRE over IPv6: auto is TCP and UDP there (gre it refused in step 3)
+    if [ "$s:$val" = hs2-tougre6:auto ] && [ ! -e "$UNIT_DIR/$s@.service" ]; then carriers=${carriers/ gre/}; fi
+    for a in $carriers; do if [ "$a" = gre ]; then svcs+=("$s@$name"); else svcs+=("hs2-tou@$name"); fi; done
+    t0=$SECONDS
+    while :; do
+      x=""; for s in "${svcs[@]}"; do systemctl is-active --quiet "$s" 2>/dev/null || x="$x $s"; done
+      [ -n "$x" ] || break
+      if [ $((SECONDS - t0)) -ge "$LBC_T_SVC" ]; then
+        s=${x# }; s=${s%% *}; lbc_fail "$u" 5 "$t" "$s is $(systemctl is-active "$s" 2>/dev/null || true) (see: journalctl -u $s)"
+      fi
+      lbc_step 5 "$t" run "starting$x, $((SECONDS - t0)) s"; sleep "$LBC_TICK"
+    done
+    s="${svcs[*]}"; lbc_step 5 "$t" ok "${s// /, } running"
+  fi
+
+  # 6. does the carrier get an answer from Kharej: its own state, ping and loss
+  t="Carrier reaches Kharej"; local up="" dead=""
+  if [ -z "$carriers" ]; then lbc_step 6 "$t" skip "not needed"
+  else
+    t0=$SECONDS
+    while :; do
+      up=""; dead=""; s=""; lbc_probe "$u" "$cfg" "$ip" || true
+      for a in $carriers; do
+        case "${P[${a}_state]:-}" in
+          up) up="$up $a"; s="$s${s:+; }${a^^} ping ${P[${a}_rtt]} ms, loss ${P[${a}_loss]}%" ;;
+          clock) dead="$dead $a"; s="$s${s:+; }${a^^} refused: the clocks differ by ${P[${a}_clock]} s" ;;
+          mtu) dead="$dead $a"; s="$s${s:+; }${a^^}: large packets do not pass" ;;
+          down|connecting) dead="$dead $a"; s="$s${s:+; }${a^^} gets no answer" ;;
+          *) dead="$dead $a"; s="$s${s:+; }${a^^}: Kharej has not offered it yet" ;;
+        esac
+      done
+      [ -n "$dead" ] || break
+      [ $((SECONDS - t0)) -lt "$LBC_T_CAR" ] || break
+      lbc_step 6 "$t" run "$s ($((SECONDS - t0)) s)"; sleep "$LBC_TICK"
+    done
+    if [ -z "$dead" ]; then lbc_step 6 "$t" ok "$s"
+    elif [ -n "$up" ]; then lbc_step 6 "$t" ok "$s"     # auto: one way is enough
+    else
+      wrn=1; [ -z "${P[note]:-}" ] || s="$s. ${P[note]}"
+      lbc_step 6 "$t" warn "$s (waited $((SECONDS - t0)) s)"
+    fi
+  fi
+
+  # 7. links really on it (or, for auto, its measuring really running)
+  t="New links use it"; x=""; w=""
+  case "$kind:$val" in
+    *:auto) t="Measuring started" ;;
+  esac
+  if [ "$kind" = via ] && [ "$val" != tcp ] && [ -z "$up" ]; then
+    lbc_step 7 "$t" warn "no: the path runs on TCP until $(w=${carriers^^}; echo "${w// / or }") opens (it is tried again by itself)"
+  elif [ "$kind:$val" = via:auto ]; then
+    lbc_step 7 "$t" ok "TCP ${P[tcploss]}$(for a in $carriers; do printf ', %s %s' "${a^^}" "${P[${a}_cell]}"; done) (– = no figure yet); links now on ${P[now]:-none}; it changes only for a clearly better way"
+  else
+    t0=$SECONDS; last=""; local was=-1 chg=$SECONDS
+    while :; do
+      lbc_probe "$u" "$cfg" "$ip" || true; n=0
+      case "$kind:$val" in
+        via:gre) n=${P[gre]:-0} ;; via:udp) n=${P[udp]:-0} ;; via:tcp) n=${P[tcp]:-0} ;;
+        dir:direct) n=${P[direct]:-0} ;; dir:reverse) n=$((${P[links]:-0} - ${P[direct]:-0})) ;;
+        dir:auto) [ -z "${P[dirtext]:-}" ] || x=1 ;;
+      esac
+      last="$n/${P[links]:-0} links"
+      if [ "$kind:$val" != dir:auto ] && [ "$n" -gt 0 ] && [ "$n" -ge "${P[links]:-0}" ]; then x=1; fi
+      [ -z "$x" ] || break
+      [ "$n" = "$was" ] || { was=$n; chg=$SECONDS; }
+      [ "$n" = 0 ] || [ $((SECONDS - chg)) -lt "$LBC_T_STEADY" ] || break    # the live links keep their way until they end
+      [ $((SECONDS - t0)) -lt "$LBC_T_LINKS" ] || break
+      if [ "$kind:$val" = dir:auto ]; then lbc_step 7 "$t" run "waiting for the first reading ($((SECONDS - t0)) s)"; else lbc_step 7 "$t" run "$last ($((SECONDS - t0)) s)"; fi
+      sleep "$LBC_TICK"
+    done
+    if [ "$kind:$val" = dir:auto ]; then
+      if [ -n "$x" ]; then lbc_step 7 "$t" ok "${P[dirtext]}"; else wrn=1; lbc_step 7 "$t" warn "no reading yet after $((SECONDS - t0)) s; links stay ${P[direct]:-0} direct of ${P[links]:-0}"; fi
+    elif [ -n "$x" ]; then lbc_step 7 "$t" ok "$last"
+    elif [ "$n" -gt 0 ]; then lbc_step 7 "$t" ok "$last after $((SECONDS - t0)) s; the rest follow as links are renewed"
+    else
+      wrn=1; lbc_step 7 "$t" warn "none yet after $((SECONDS - t0)) s ($last)"
+    fi
+  fi
+
+  # 8. keep it
+  t="Save"
+  if [ -n "$nochg" ]; then lbc_step 8 "$t" skip "nothing to save, it was already set"; [ -z "$wrn" ] || exit 1; exit 0; fi
+  if [ -n "$wrn" ]; then
+    read -rp "   Keep it anyway? (n or Enter = back to $had now) [y/N]: " a </dev/tty || a=n
+    case "$a" in [yY]*) ;; *) a=n ;; esac
+  elif [ "$ask" = 1 ]; then
+    read -rp "   Keep it? (n = back to $had now) [Y/n]: " a </dev/tty || a=n
+  else a=y; fi
+  case "$a" in [nN]*) lbc_step 8 "$t" skip "not kept"; lbc_back "$u"; exit 2 ;; esac
+  rc=0; lbc_cli apply --confirm -u "$u" || rc=$?; out=$LBC_OUT
+  s=$(lbc_apply_get "$u" state)
+  if [ "$rc" != 0 ] || [ "$s" != confirmed ]; then lbc_fail "$u" 8 "$t" "$(lbc_err "$out")"; fi
+  LBC_LIVE=0
+  lbc_step 8 "$t" ok "saved"
+  exit 0
+}
+# The running process may be an older hs2 than this command: ask its own file.
+lbc_has(){ # unit feature
+  local pid x="$BIN"
+  pid=$(tm_prop "$1" MainPID)
+  case "$pid" in ''|0) ;; *) [ -x "/proc/$pid/exe" ] && x="/proc/$pid/exe" ;; esac
+  "$x" version --features 2>/dev/null | grep -qE "^features:.* $2( |\$)"
+}
+
+# lb_set UNIT CFG: the Paths screen.
+lb_set(){
+  local u="$1" cfg="$2" ips=() c sf
+  if ! nm_has_dir && ! nm_has_via; then warn "This hs2 is too old for it."; pause; return 0; fi
+  command -v python3 >/dev/null 2>&1 || { err "python3 is needed for this screen (apt install python3)."; pause; return 0; }
+  if [ "${LB_DIRTY:-0}" = 1 ]; then warn "Apply (8) or drop your other changes first."; pause; return 0; fi
+  sf=$(status_path "$cfg")
+  while :; do
+    mapfile -t ips < <(LB_UNIT=$u lb_py ips "$cfg" "$sf" 2>/dev/null)
+    printf '\033[2J\033[H' >&2
+    if [ ${#ips[@]} -eq 0 ]; then
+      ui_head "PATHS · $u"
+      say "  No Iran address is listed in this tunnel's load balancing."
+      pause; return 0
+    fi
+    say ""; LB_UNIT=$u lb_py table "$cfg" "$sf" "$u" >&2 || say "  (could not read the status)"
+    say ""
+    if [ "$(lb_own_side "$cfg")" != iran ]; then
+      say "  They are set on the Iran server, on this same screen."
+      say "  Here: the carriers' port and GRE (new menu, 3 Load balancing, o)."
+      read -rp "  r refresh, Enter back: " c </dev/tty || return 0
+      case "$c" in r|R) continue ;; *) return 0 ;; esac
+    fi
+    read -rp "  1-${#ips[@]} change one, a all of them, r refresh, Enter back: " c </dev/tty || return 0
+    case "$c" in
+      '') return 0 ;;
+      r|R) ;;
+      a|A) lb_set_one "$u" "$cfg" "" "${ips[@]}" || return 0 ;;
+      *[!0-9]*) ;;
+      *) c=$((10#$c)); if [ "$c" -ge 1 ] && [ "$c" -le ${#ips[@]} ]; then lb_set_one "$u" "$cfg" "${ips[$((c - 1))]}" "${ips[@]}" || return 0; fi ;;
+    esac
+  done
+}
+lb_opt(){ # key name text why-not
+  if [ -n "$4" ]; then say "   ${C_D}$1  $(printf '%-8s' "$2") not possible: $4${C_0}"
+  else say "   ${C_B}$1${C_0}  $(printf '%-8s' "$2") ${C_D}$3${C_0}"; fi
+}
+# lb_set_one UNIT CFG IP|"" ALL…: one address (or all, IP empty): what it does
+# now, the two settings, a preview, then the steps. 1: the terminal is gone.
+lb_set_one(){
+  local u="$1" cfg="$2" ip="$3" k kind val h="" a i n rc no_gre="" no_udp="" no_dir="" list=() svc name sf
+  shift 3; sf=$(status_path "$cfg")
+  printf '\033[2J\033[H' >&2; say ""
+  if [ -n "$ip" ]; then
+    list=("$ip"); LB_UNIT=$u lb_py detail "$cfg" "$sf" "$ip" >&2 || true
+    lbc_probe "$u" "$cfg" "$ip" || true
+  else
+    list=("$@"); ui_head "ALL ${#list[@]} ADDRESSES · $u" "one after the other, stops at the first failure"
+    lbc_probe "$u" "$cfg" "${list[0]}" || true
+  fi
+  if ! nm_has_via; then no_udp="this hs2 has no UDP or GRE"; no_gre=$no_udp; fi
+  if [ -z "$no_gre" ] && ! nm_has_gre; then no_gre="this hs2 has no GRE: upgrade it"; fi
+  if [ "${P[peerold]:-0}" = 1 ]; then no_udp="Kharej runs an older hs2"; no_gre=$no_udp; fi
+  if [ "${P[off_udp]:-}" = off ]; then no_udp="Kharej has no carrier port open, or is an older hs2"; no_gre=$no_udp; fi
+  if [ -z "$no_gre" ] && [ "${P[off_gre]:-}" = off ]; then no_gre="GRE is off on Kharej, or it is an older hs2"; fi
+  nm_has_dir || no_dir="this hs2 has no direction setting"
+  say ""; ui_group "PROTOCOL"
+  lb_opt 1 TCP "plain, the default" ""
+  lb_opt 2 UDP "the same encrypted TCP inside UDP; TCP while UDP is blocked" "$no_udp"
+  lb_opt 3 auto "TCP, and UDP or GRE while TCP is bad" "$no_udp"
+  lb_opt 7 GRE "inside GRE, for a route that drops TCP and UDP" "$no_gre"
+  ui_group "DIRECTION"
+  lb_opt 4 reverse "Kharej connects to Iran, the default" ""
+  lb_opt 5 direct "Iran connects to Kharej" "$no_dir"
+  lb_opt 6 auto "measures both, changes for a clearly better one" "$no_dir"
+  say ""
+  read -rp "  Choose (Enter = back): " k </dev/tty || return 1
+  case "$k" in
+    1) kind=via val=tcp ;; 2) kind=via val=udp ;; 3) kind=via val=auto ;; 7) kind=via val=gre ;;
+    4) kind=dir val=reverse ;; 5) kind=dir val=direct ;; 6) kind=dir val=auto ;;
+    *) return 0 ;;
+  esac
+  a=""; case "$k" in 1) nm_has_via || a="this hs2 knows TCP only" ;; 2|3) a=$no_udp ;; 7) a=$no_gre ;; *) a=$no_dir ;; esac
+  if [ -n "$a" ]; then warn "Not possible: $a."; pause; return 0; fi
+  if [ "$kind" = dir ] && [ "$val" != reverse ]; then
+    read -rp "  Domain(s) of the Kharej server, comma separated (Enter = the one already set): " h </dev/tty || return 1
+  fi
+  # the preview: what changes, what is installed, what users feel
+  name=${cfg##*/}; name=${name%.json}; svc=""; n="hs2-tougre@$name"
+  if [ -z "$ip" ]; then n="$n (IPv6: hs2-tougre6@$name)"; elif [ "${P[v6]:-0}" = 1 ]; then n="hs2-tougre6@$name"; fi
+  case "$kind:$val" in via:udp) svc="hs2-tou@$name" ;; via:gre) svc=$n ;; via:auto) svc="hs2-tou@$name"; ! nm_has_gre || svc="$svc, $n" ;; esac
+  say ""; ui_group "THIS WILL"
+  if [ "$kind" = via ]; then a="protocol of"; else a="direction of"; fi
+  if [ -n "$ip" ]; then
+    if [ "$kind" = via ]; then n=${P[vset]:-?}; else n=${P[dset]:-?}; fi
+    say "   set the $a $ip: $n → $val"
+  else say "   set the $a all ${#list[@]} addresses to $val"; fi
+  [ -z "$svc" ] || say "   start $svc on this server, if not running"
+  [ "$kind:$val" != via:tcp ] || say "   stop the carrier services once no address needs them"
+  say "   reload the tunnel: live connections stay, new links use it"
+  say "   go back by itself after 5 minutes if it is not saved"
+  read -rp "  Start? [Y/n]: " a </dev/tty || return 1
+  case "$a" in [nN]*) say "  Nothing was changed."; pause; return 0 ;; esac
+  i=0; rc=0
+  for ip in "${list[@]}"; do
+    i=$((i + 1)); say ""
+    if [ ${#list[@]} -gt 1 ]; then ui_group "$ip ($i of ${#list[@]})"; else ui_group "$ip"; fi
+    rc=0; lbc_run "$u" "$cfg" "$([ ${#list[@]} -gt 1 ] && echo 0 || echo 1)" "$ip" "$kind" "$val" "$h" || rc=$?
+    [ "$rc" = 0 ] || break
+  done
+  if [ ${#list[@]} -gt 1 ]; then
+    if [ "$rc" = 0 ]; then say ""; ok "All ${#list[@]} addresses done."
+    else say ""; warn "Stopped at $ip ($i of ${#list[@]}): the ones before it are saved, this one and the rest are as they were."; fi
+  fi
+  pause
+  return 0
 }
 # lb_live UNIT CFG: the live view, refreshed every 3 s. One key switches the
-# detail (p paths, m matrix, k Kharej IPs, h help; the same key again goes
+# detail (a all columns, p paths, m matrix, k Kharej IPs, h help; the same key again goes
 # back to the main table); Enter (or q, or EOF) returns to the menu. The view
 # chosen is kept for the session (LB_LIVE_VIEW).
 LB_LIVE_VIEW=${LB_LIVE_VIEW:-main}
@@ -5480,17 +6222,20 @@ lb_live_frame(){
   {
     say " ${C_B}Load balancing — live${C_0}"
     if status_fresh "$sf"; then
-      lb_live_render "$1" "$sf" "$LB_LIVE_VIEW" "$3" || say "  (could not read the status)"
+      lb_live_render "$1" "$sf" "$LB_LIVE_VIEW" "$3" "$2" || say "  (could not read the status)"
     else
       say "  (the tunnel is not running, or this hs2 is too old to report it)"
       say "  ${C_D}[Enter] back${C_0}"
     fi; } 2>&1
 }
 lb_live(){
-  local cfg="$2" rc k v frame shown="" cuts
+  local cuts
   cuts=$(mktemp -u "${TMPDIR:-/tmp}/hs2-lbcuts.XXXXXX")
-  # shellcheck disable=SC2064
-  trap "rm -f '$cuts' '$cuts.new'" RETURN
+  lb_live_loop "$1" "$2" "$cuts" || true
+  rm -f "$cuts" "$cuts.new"
+}
+lb_live_loop(){ # unit cfg cutsfile
+  local cfg="$2" cuts="$3" rc k v frame shown=""
   while :; do
     lb_live_cuts "$1" "$cuts"
     frame=$(lb_live_frame "$1" "$cfg" "$([ -f "$cuts" ] && echo "$cuts")")
@@ -5503,7 +6248,7 @@ lb_live(){
     if [ "$rc" -gt 128 ]; then continue; fi
     [ "$rc" -eq 0 ] || return 0
     case "$k" in
-      p|P) v=paths ;; m|M) v=matrix ;; k|K) v=kharej ;; h|H|'?') v=help ;;
+      p|P) v=paths ;; a|A) v=all ;; m|M) v=matrix ;; k|K) v=kharej ;; h|H|'?') v=help ;;
       e|E) lb_set "$1" "$cfg"; shown=""; continue ;;   # direction and protocol
       q|Q) return 0 ;;
       '') return 0 ;;
@@ -5512,7 +6257,7 @@ lb_live(){
     if [ "$LB_LIVE_VIEW" = "$v" ]; then LB_LIVE_VIEW=main; else LB_LIVE_VIEW=$v; fi
   done
 }
-# lb_live_cli [UNIT] [--once] [--view main|paths|matrix|kharej|help]:
+# lb_live_cli [UNIT] [--once] [--view main|all|paths|matrix|kharej|help]:
 # `hs2-menu lb …` (and the hs2-menu-lb wrapper) — the live screen straight
 # from the shell. No UNIT: the only tunnel with load balancing, else a pick.
 # --once prints one frame (no terminal needed: scripts, tests, a quick look).
@@ -5524,13 +6269,13 @@ lb_live_cli(){
       --view) LB_LIVE_VIEW="${2:-main}"; shift ;;
       --view=*) LB_LIVE_VIEW="${1#--view=}" ;;
       -u) u="${2:-}"; shift ;;
-      -h|--help) say "Usage: hs2-menu lb [tunnel] [--once] [--view main|paths|matrix|kharej|help]"; return 0 ;;
+      -h|--help) say "Usage: hs2-menu lb [tunnel] [--once] [--view main|all|paths|matrix|kharej|help]"; return 0 ;;
       -*) err "unknown option: $1"; return 2 ;;
       *) u="$1" ;;
     esac
     shift
   done
-  case "$LB_LIVE_VIEW" in main|paths|matrix|kharej|help) ;; *) err "unknown view: $LB_LIVE_VIEW"; return 2 ;; esac
+  case "$LB_LIVE_VIEW" in main|all|paths|matrix|kharej|help) ;; *) err "unknown view: $LB_LIVE_VIEW"; return 2 ;; esac
   if [ -z "$u" ]; then
     for a in $(tm_units); do
       c=$(tm_cfg "$a" 2>/dev/null || true); [ -n "$c" ] || c=$(unit_cfg "$a")
@@ -5737,7 +6482,7 @@ tm_lb(){ # unit cfg
   command -v python3 >/dev/null 2>&1 || { err "python3 is needed for this screen (apt install python3)."; pause; return 0; }
   lb_load "$cfg" || { pause; return 0; }
   while :; do
-    echo >&2; hr; say " ${C_B}Load balancing${C_0} — $u"; hr
+    ui_head "Load balancing — $u"
     if [ "$LB_EN" = true ]; then say "  State: ${C_G}ON${C_0} · mode: $LB_MODE$([ "$LB_MODE" = auto ] && echo " (shares follow path quality around the set values)" || echo " (fixed shares)")"
     else say "  State: OFF (the tunnel uses only its primary address)"; fi
     [ "$LB_DIRTY" = 1 ] && say "  ${C_Y}Unsaved changes — apply them with 8.${C_0}"
@@ -5746,19 +6491,18 @@ tm_lb(){ # unit cfg
     lb_show "$cfg"
     say "  ${C_D}── above: the editable config of this server · below: what runs now ──${C_0}"
     lb_effective "$cfg"
-    hr
-    if [ "$LB_EN" = true ]; then say "  1) Turn load balancing OFF"; else say "  1) Turn load balancing ON"; fi
-    if [ "$LB_MODE" = auto ]; then say "  2) Mode: switch to fixed (shares exactly as set)"
-    else say "  2) Mode: switch to auto (shares follow path quality)"; fi
-    say "  3) Add an address"
-    say "  4) Remove an address"
-    say "  5) Edit an address (share, subdomain)"
-    say "  6) Split equally (both sides)"
-    say "  7) Get a certificate for an address (Let's Encrypt, its own subdomain)"
-    say "  8) Check & apply (backup, reload this tunnel — restart only for an older hs2 or on/off — rollback on failure)"
-    say "  9) Live view (health, share, traffic, loss, RTT, MTU, cuts per IP — every 3 s; also: hs2-menu lb)"
-    say "  ${C_B}e) Direction and protocol of each address: reverse / direct / auto · TCP / UDP / auto${C_0}"
-    say "  0) Back"
+    ui_group "ADDRESSES"
+    say "   3) Add    4) Remove    5) Edit (share, subdomain)    6) Split equally"
+    say "   7) Get a certificate for an address (its own subdomain)"
+    ui_group "MODE"
+    if [ "$LB_EN" = true ]; then say "   1) Turn load balancing OFF"; else say "   1) Turn load balancing ON"; fi
+    if [ "$LB_MODE" = auto ]; then say "   2) Mode: switch to fixed (shares exactly as set)"
+    else say "   2) Mode: switch to auto (shares follow path quality)"; fi
+    ui_group "APPLY AND WATCH"
+    say "   8) Check & apply (backup, reload, rollback on failure)"
+    say "   9) Live view (every 3 s; also: hs2-menu lb)"
+    say "   e) Paths (protocol and direction of each address, step by step)"
+    say "   0) Back"
     read -rp "Choose: " c </dev/tty || return 0
     case "$c" in
       e|E) lb_set "$u" "$cfg"; [ "$LB_DIRTY" = 1 ] || lb_load "$cfg" || return 0 ;;
@@ -5934,22 +6678,24 @@ tm_tunnel_menu(){
   cfg=$(tm_cfg "$u")
   while :; do
     tm_details "$u" "$cfg"
-    say "  1) Start"
-    say "  2) Stop"
-    say "  3) Restart"
-    say "  4) Edit config ($(tm_editor_label)) — applied automatically when you close it"
-    say "  5) Live log"
-    say "  6) Live pattern monitor (parallel links, updating)"
-    if tm_autostart "$u"; then say "  7) Turn autostart OFF"; else say "  7) Turn autostart ON"; fi
-    say "  8) Tuning (kernel network tuning — auto by RAM/CPU, or manual)"
-    if tm_has_ports "$cfg"; then say "  p) Ports — user ports and where each one goes"; fi
-    if lb_supported "$cfg"; then say "  l) Load balancing — several addresses per side, share of each, certificates"; fi
-    say "  d) Diagnose (health check — config, endpoint, certificate, tuning, and the server: NIC, CPU, paths, xray)"
-    if tm_cert_side "$cfg"; then say "  c) Certificate — expiry, renewal check, renew now"; fi
-    say "  u) Upgrade THIS tunnel to the latest binary (restarts only this one)"
-    say "  a) Alerts (Telegram) — watch this tunnel, short alerts + daily summary"
-    say "  9) Delete this tunnel (service, config and tun interface)"
-    say "  0) Back"
+    ui_group "RUN"
+    say "   1) Start    2) Stop    3) Restart    7) Turn autostart $(if tm_autostart "$u"; then echo OFF; else echo ON; fi)"
+    ui_group "WATCH"
+    say "   5) Live log    6) Live links    d) Diagnose (read-only health check)"
+    ui_group "PATHS AND PORTS"
+    if lb_supported "$cfg"; then
+      say "   l) Load balancing (addresses, shares, live view)"
+      if cfg_is_reverse "$cfg"; then say "   e) Paths (protocol and direction of each address)"; fi
+    fi
+    if tm_has_ports "$cfg"; then say "   p) Ports — user ports and where each one goes"; fi
+    ui_group "SETTINGS"
+    say "   4) Edit config ($(tm_editor_label)), applied when you close it"
+    say "   8) Tuning of the kernel's network    a) Alerts (Telegram)"
+    if tm_cert_side "$cfg"; then say "   c) Certificate (expiry, renewal check, renew now)"; fi
+    ui_group "SERVICE"
+    say "   u) Upgrade THIS tunnel (restarts only this one)"
+    say "   9) Delete this tunnel (service, config and tun interface)"
+    say "   0) Back"
     read -rp "Choose: " c </dev/tty || return 0
     case "$c" in
       1) tm_start "$u" ;;
@@ -5962,6 +6708,7 @@ tm_tunnel_menu(){
       8) tm_tune "$u" "$cfg" ;;
       p|P) tm_ports "$u" "$cfg" ;;
       l|L) tm_lb "$u" "$cfg" ;;
+      e|E) if lb_supported "$cfg" && cfg_is_reverse "$cfg"; then LB_DIRTY=0; lb_set "$u" "$cfg"; else warn "Invalid choice."; fi ;;
       d|D) tm_doctor "$u" "$cfg" ;;
       c|C) tm_cert "$u" "$cfg" ;;
       u|U) upgrade "$u"; pause ;;
@@ -6728,7 +7475,7 @@ nm_lb(){
          nm_ask h "$(nm_t "Key file: " "فایل کلید: ")"; [ -n "$h" ] || continue
          nm_lock && { nm_lbx direct-listen -u "$NM_U" --cert "$w" --key "$h"; nm_unlock; nm_pause; } ;;
       u|U) nm_has_via || continue; nm_run_via "$NM_U" || continue
-         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; UDP while TCP loses packets, then back. gre = as udp, inside GRE (IPv4 only), for a route that drops TCP and UDP." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP افت بالا دارد UDP، بعد برگشت به TCP. gre = مانند udp ولی داخل GRE (فقط IPv4)، برای مسیری که TCP و UDP را می‌اندازد.")"
+         say "   $(nm_t "tcp = always TCP (default). udp = the same encrypted TCP inside UDP, TCP when UDP is dead. auto = TCP; while TCP is bad, the healthier of UDP and GRE, then back to TCP (GRE: once the Kharej server takes it: key o there). gre = as udp, inside GRE, for a route that drops TCP and UDP." "tcp = همیشه TCP (پیش‌فرض). udp = همان TCP رمزشده داخل UDP؛ اگر UDP قطع شود TCP. auto = معمولاً TCP؛ وقتی TCP خراب است سالم‌ترِ UDP و GRE، بعد برگشت به TCP (GRE وقتی سرور خارج آن را پذیرفته باشد: آنجا کلید o). gre = مانند udp ولی داخل GRE، برای مسیری که TCP و UDP را می‌اندازد.")"
          nm_ask ip "$(nm_t "IP (or auto6): " "IP (یا auto6): ")"; [ -n "$ip" ] || continue
          nm_ask w "$(nm_t "Carrier (tcp/udp/auto/gre): " "حامل (tcp/udp/auto/gre): ")"
          case "$w" in tcp|udp|auto) ;; gre) nm_run_via "$NM_U" lbgre || continue ;; *) continue ;; esac
@@ -6740,7 +7487,7 @@ nm_lb(){
          nm_ask h "$(nm_t "A separate IPv4 of this server for UDP (Enter = each path's own IP): " "یک IPv4 جدا از همین سرور برای UDP (Enter = همان IP هر مسیر): ")"
          ex=(); [ -n "$h" ] && ex+=(--ip "$h")
          if nm_has_gre; then
-           nm_ask h "$(nm_t "Take GRE (IP protocol 47) too, for the addresses Iran sets to gre? (y/n, Enter = as it is): " "GRE (پروتکل ۴۷) هم برای آی‌پی‌هایی که ایران روی gre گذاشته پذیرفته شود؟ (y/n، Enter = بی‌تغییر): ")"
+           nm_ask h "$(nm_t "Take GRE (IP protocol 47) too, for the addresses Iran sets to gre or auto? (y/n, Enter = as it is): " "GRE (پروتکل ۴۷) هم برای آی‌پی‌هایی که ایران روی gre یا auto گذاشته پذیرفته شود؟ (y/n، Enter = بی‌تغییر): ")"
            case "$h" in y|Y) nm_run_via "$NM_U" lbgre || continue; ex+=(--gre) ;; n|N) ex+=(--gre=false) ;; esac
          fi
          nm_lock && { nm_lbx udp-listen -u "$NM_U" --port "$w" ${ex[@]+"${ex[@]}"}; nm_unlock; nm_pause; } ;;
@@ -7134,7 +7881,7 @@ nm_settings(){
     say "   1) $(nm_t Language زبان): $NM_LANG   (fa / en)"
     say "   2) $(nm_t Mode حالت): $NM_MODE   (simple / advanced)"
     say "   3) $(nm_t Colour رنگ): $NM_COLOR"
-    v=$(mc_get default_menu); say "   4) $(nm_t "hs2-menu opens" "hs2-menu باز می‌کند"): ${v:-new}   (new / classic)"
+    v=$(mc_get default_menu); say "   4) $(nm_t "hs2-menu opens" "hs2-menu باز می‌کند"): ${v:-classic}   (new / classic)"
     if nm_stats_timer_on; then v=on; else v=off; fi
     say "   5) $(nm_t "24 h history sampler (hs2-stats.timer, every 5 min)" "نمونه‌گیر تاریخچهٔ ۲۴ ساعته (hs2-stats.timer، هر ۵ دقیقه)"): $v"
     say "   0) $(nm_t Back بازگشت)"
@@ -7145,7 +7892,7 @@ nm_settings(){
       2) if [ "$NM_MODE" = simple ]; then mc_set mode advanced; else mc_set mode simple; fi; nm_load ;;
       3) if [ "$NM_COLOR" = on ]; then mc_set color off; else mc_set color on
            C_G=$'\033[1;32m'; C_R=$'\033[1;31m'; C_Y=$'\033[1;33m'; C_B=$'\033[1;34m'; C_D=$'\033[2m'; C_0=$'\033[0m'; fi; nm_load ;;
-      4) if [ "$(mc_get default_menu)" = classic ]; then mc_set default_menu new; else mc_set default_menu classic; fi ;;
+      4) if [ "$(mc_get default_menu)" = new ]; then mc_set default_menu classic; else mc_set default_menu new; fi ;;
       5) if nm_stats_timer_on; then nm_stats_timer off; else nm_stats_timer on; fi ;;
       0|b|B|q|"") return 0 ;;
       *) warn "$(nm_t "Invalid choice." "انتخاب نامعتبر.")" ;;
@@ -7193,18 +7940,18 @@ nm_main(){
 }
 
 # menu_entry: which menu a bare `hs2-menu` opens — the flag, else HS2_MENU,
-# else menu.conf's default_menu, else the new one (the default since M7).
+# else menu.conf's default_menu, else the classic one.
 menu_entry(){
   local m="${NM_FORCE:-${HS2_MENU:-}}"
   [ -n "$m" ] || m=$(mc_get default_menu)
-  if [ "$m" = classic ]; then main_menu; else nm_main; fi
+  if [ "$m" = new ]; then nm_main; else main_menu; fi
 }
 
 # Non-interactive: bash install.sh upgrade   (or: curl … | bash -s upgrade)
 case "${1:-}" in
   ''|menu)   ;;                                   # no argument → the interactive menu below
-  --new)     NM_FORCE=new ;;                      # the redesigned menu (the default since M7)
-  --classic) NM_FORCE=classic ;;                  # the classic menu (still reachable)
+  --new)     NM_FORCE=new ;;                      # the redesigned menu
+  --classic) NM_FORCE=classic ;;                  # the classic menu (the default)
   manage)    tunnel_manager; exit 0 ;;
   lb|live)   shift; lb_live_cli "$@" || { HS2_DIED=1; exit 1; }; exit 0 ;;   # the live load-balancing screen (also: hs2-menu-lb)
   upgrade)   upgrade "${2:-}"; exit 0 ;;
@@ -7223,34 +7970,53 @@ case "${1:-}" in
 esac
 
 # ---------- menu -------------------------------------------------------------
+# home_tunnels: the tunnels of this server on the first screen, each with a key
+# (t1, t2 …: the plain digits keep what they always did).
+home_tunnels(){
+  local u cfg st i=0 d live w=4 more=0 cols n x
+  cols=$(ui_cols)
+  TM_UNITS=()
+  while IFS= read -r u; do [ -n "$u" ] && TM_UNITS+=("$u"); done < <(tm_units)
+  ui_group "TUNNELS"
+  if [ ${#TM_UNITS[@]} -eq 0 ]; then say "   none yet: set one up with 1 or 2"; return 0; fi
+  for u in "${TM_UNITS[@]}"; do [ ${#u} -le "$w" ] || w=${#u}; done
+  [ "$w" -le 20 ] || w=20
+  for u in "${TM_UNITS[@]}"; do
+    i=$((i + 1)); [ "$i" -le 9 ] || { more=$((more + 1)); continue; }
+    cfg=$(tm_cfg "$u"); st=$(tm_state "$u"); live=""
+    case "$st" in running) d="${C_G}●${C_0} up  " ;; starting) d="${C_Y}◐${C_0} wait" ;; failed|failing) d="${C_R}✗${C_0} fail" ;; *) d="${C_Y}○${C_0} off " ;; esac
+    if [ "$st" = running ]; then
+      [ -f "$cfg" ] && live=$(tm_live_text "$cfg")
+      [ -n "$live" ] || live="no live status"
+    elif [ "$st" = failing ]; then live="restarting again and again: see its log"; fi
+    # too long for the terminal: the words first, then the connections
+    n=$((cols - w - 18)); x=$(printf '%s' "$live" | sed 's/\x1b\[[0-9;]*m//g')
+    if [ "${#x}" -gt "$n" ]; then live=${live/ paths ok/ ok}; x=${x/ paths ok/ ok}; fi
+    if [ "${#x}" -gt "$n" ]; then live=$(printf '%s' "$live" | sed 's/ · [0-9.kM]* conns//'); fi
+    say "   ${C_B}t$i${C_0}  $(printf "%-${w}s" "${u:0:$w}")  $d  $live"
+  done
+  [ "$more" = 0 ] || say "   ${C_D}+$more more: 3${C_0}"
+}
 main_menu(){
-  local CH bld
+  local CH bld u cfg side
   while :; do
-    echo >&2
-    _c '1;36' "╔══════════════════════════════════════════╗"
-    _c '1;36' "║   hs2 v3 — DPI-resistant tunnel           ║"
-    _c '1;36' "║   runs alongside Backhaul                 ║"
-    _c '1;36' "╚══════════════════════════════════════════╝"
-    # Show the build of the shared binary installed here, so an operator can
-    # confirm Iran and kharej run the same one. Blank for an older/unstamped
-    # binary, or before any binary is installed.
-    bld=$(bin_build "$BIN")
-    if [ -n "$bld" ]; then _c '0;36' "   $bld"; fi
-    echo >&2
-    echo "  Set up a tunnel" >&2
-    echo "    1) Kharej  (foreign server — panel side)" >&2
-    echo "    2) Iran    (opens user ports → panel)" >&2
-    echo "  Manage" >&2
-    echo "    3) Tunnel manager  (list · start/stop/restart · edit · logs · delete)" >&2
-    echo "    4) Status / logs" >&2
-    echo "    5) Upgrade (new binary, keep config)" >&2
-    echo "    6) Backup current config" >&2
-    echo "    7) Restore a backup" >&2
-    echo "    8) Uninstall hs2 (removes ALL tunnels; asks before removing the program)" >&2
-    echo "    9) Server doctor  (what is wrong on this server and what to do — read-only)" >&2
-    echo "    n) New menu (the default: live dashboard, safe changes — hs2-menu opens it)" >&2
-    echo "    0) Exit" >&2
-    echo >&2
+    # the build of the binary installed here: Iran and Kharej must run the same.
+    # Empty for an unstamped one, or before any is installed.
+    bld=$(bin_build "$BIN"); side=""
+    for u in $(tm_units); do cfg=$(tm_cfg "$u"); if [ -f "$cfg" ]; then side=$(tm_role "$cfg"); side=${side% side}; break; fi; done
+    ui_head "hs2${side:+ · $side} · $(hostname -s 2>/dev/null || echo server)" "$bld"
+    home_tunnels
+    ui_group "OPEN"
+    say "   t1…t9) a tunnel    l) load balancing, live    3) Tunnel manager"
+    ui_group "Set up a tunnel"
+    say "   1) Kharej (foreign server, panel side)"
+    say "   2) Iran (opens user ports to the panel)"
+    ui_group "SERVER"
+    say "   4) Status / logs    5) Upgrade (keeps the config)    9) Server doctor"
+    say "   6) Backup           7) Restore a backup"
+    say "   8) Uninstall hs2 (ALL tunnels; asks before removing the program)"
+    say "   n) New menu         0) Exit"
+    say ""
     read -rp "Choose [0-9]: " CH </dev/tty || exit 0
     case "$CH" in
       1) setup_kharej; exit 0 ;;
@@ -7262,9 +8028,12 @@ main_menu(){
       7) restore; exit 0 ;;
       8) uninstall; exit 0 ;;
       9) server_doctor; pause ;;
+      t[1-9]|T[1-9]) CH=${CH:1}
+        if [ "$CH" -le ${#TM_UNITS[@]} ]; then tm_tunnel_menu "${TM_UNITS[$((CH - 1))]}"; else warn "There is no tunnel t$CH."; fi ;;
+      l|L) lb_live_cli || pause ;;
       n|N) nm_main ;;
       0|q|Q) exit 0 ;;
-      *) warn "Invalid choice: pick a number from the list." ;;
+      *) warn "Invalid choice: a number, t1 or l." ;;
     esac
   done
 }

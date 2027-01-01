@@ -1178,6 +1178,7 @@ func removeUnitFiles(unit, cfgPath string) {
 	conf, state := touFiles(cfgPath) // lb_tou.go: conf holds the tunnel's key
 	os.Remove(conf)
 	os.Remove(touGREConf(conf))
+	os.Remove(touGRE6Conf(conf))
 	os.Remove(state)
 	os.Remove(filepath.Join(certDir, unit+".crt"))
 	os.Remove(filepath.Join(certDir, unit+".key"))

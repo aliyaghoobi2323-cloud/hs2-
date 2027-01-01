@@ -2081,7 +2081,7 @@ func (m *LinkManager) pickLockedSkipFP(limit int, skip []Link) (*managedLink, in
 			k.heavy = pickClass && (ml.heavy > 0 || stripeOn(ml))
 			k.pressed = k.pressed || stripeGuardPressed(ml) // HS2_MCONN_STRIPE_RES_GUARD (mconn_stripe_resguard.go)
 			k.path = m.steerRankLocked(ml, drawn)
-			k.cutNew = m.steerCutNewLocked(ml)
+			k.cutNew = m.steerCutNewLocked(ml) || m.upThinLastLocked(ml, k.path)
 			if stripeOn(ml) {
 				k.path = stripeSteerRank // HS2_MCONN_STRIPE: after every path's other links
 			}

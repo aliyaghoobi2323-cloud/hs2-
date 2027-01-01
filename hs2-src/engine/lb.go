@@ -218,6 +218,7 @@ type LB struct {
 	localLog   map[string]time.Time
 	localFailN map[string]int
 	touMarked  int64           // MarkCarriers only (lb_toulast.go)
+	carrierGRE map[string]bool // ... and that carrier is GRE
 	carrier    map[string]bool // per path name: its new links go over UDP (lb_tou.go)
 	closeWhy   map[any]string  // links CloseLinksFrom closed -> why (until release)
 }

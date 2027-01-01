@@ -34,10 +34,18 @@ import (
 //
 //	{"ip": "A", "weight": 50, "via": "udp"}      // tcp (default) | udp | auto | gre
 //
-// gre: the same carrier in IPv4 protocol 47 instead of UDP, for a route that
+// gre: the same carrier in IP protocol 47 instead of UDP, for a route that
 // drops both TCP and UDP; Kharej allows it with "gre": true in udp_listen. It
 // has its own file (tou/NAME.gre.json) and service (hs2-tougre@NAME), so a
-// running UDP carrier, also one of an older hs2, sees nothing of it.
+// running UDP carrier, also one of an older hs2, sees nothing of it. IPv6 has
+// yet another pair (tou/NAME.gre6.json, hs2-tougre6@NAME): a GRE carrier of an
+// hs2 that knew IPv4 only refuses a whole file with an IPv6 path in it, and no
+// upgrade should need to restart it under its users.
+//
+// auto: TCP while it is well, else a carrier. When Kharej allows GRE (and, for
+// an IPv6 address, Iran said it knows that: TouBlock.GRE6) the path has both a UDP and a GRE carrier (TouPair.Alt), the
+// better one is used (tou.Tick3) and the other kept warm. Everywhere else auto
+// knows TCP and UDP only, as before.
 //
 // Kharej opens the UDP port the carriers use, on the path's own address or on
 // one of its own:
@@ -66,6 +74,12 @@ type lbUDPListen struct {
 
 // touOn: HS2_TOU_LB=0 leaves every path on TCP whatever the config says.
 func touOn() bool { return os.Getenv("HS2_TOU_LB") != "0" }
+
+// viaAuto3: HS2_VIA_AUTO3=0: auto never uses GRE, as before (either side).
+var viaAuto3 = os.Getenv("HS2_VIA_AUTO3") != "0" && viaScore
+
+// viaGRE6: HS2_VIA_GRE6=0: auto uses GRE on IPv4 addresses only (either side).
+var viaGRE6 = os.Getenv("HS2_VIA_GRE6") != "0"
 
 // touDeadLink: HS2_TOU_DEADLINK=0 leaves the links of a dead carrier to the
 // pool's ordinary silence rules.
@@ -106,9 +120,6 @@ func validateLBVia(fc fileConfig) error {
 			}
 			if !fc.Reverse {
 				return fmt.Errorf(`"lb.iran": %s: "via" needs a reverse tunnel`, e.IP)
-			}
-			if a, err := netip.ParseAddr(e.IP); v == "gre" && (err != nil || !a.Unmap().Is4()) {
-				return fmt.Errorf(`"lb.iran": %s: "via": "gre" is for IPv4 addresses only`, e.IP)
 			}
 		}
 	}
@@ -175,14 +186,22 @@ func touFiles(cfg string) (conf, state string) {
 	return filepath.Join(d, b+".json"), filepath.Join(d, b+".state.json")
 }
 
-// touGREConf: the GRE carriers' config beside the UDP ones'.
-func touGREConf(conf string) string { return strings.TrimSuffix(conf, ".json") + ".gre.json" }
+// touGREConf, touGRE6Conf: the GRE carriers' configs beside the UDP ones'.
+func touGREConf(conf string) string  { return strings.TrimSuffix(conf, ".json") + ".gre.json" }
+func touGRE6Conf(conf string) string { return strings.TrimSuffix(conf, ".json") + ".gre6.json" }
+
+func isV6(ip string) bool { return strings.Contains(ip, ":") }
 
 type touState struct {
 	Want  map[string]string `json:"want,omitempty"` // Kharej: Iran's wishes
 	Auto  *tou.AutoConf     `json:"auto,omitempty"`
 	Pairs []engine.TouPair  `json:"pairs,omitempty"`
+	Auto3 bool              `json:"auto3,omitempty"` // Kharej: Iran can have two carriers on a path
+	GRE6  bool              `json:"gre6,omitempty"`  // Kharej: on an IPv6 path too
 }
+
+// auto3: Iran can have a GRE carrier beside the UDP one on its address ip.
+func (s *touState) auto3(ip string) bool { return s.Auto3 && (!isV6(ip) || s.GRE6 && viaGRE6) }
 
 func loadTouState(file string) (s touState) {
 	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &s) != nil {
@@ -207,7 +226,43 @@ func writeIfChanged(file string, v any) error {
 	return writeFileAtomic(file, b)
 }
 
-func pairKey(p engine.TouPair) string { return p.K + ">" + p.I }
+func unixOf(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+func unixTime(s int64) time.Time {
+	if s == 0 {
+		return time.Time{}
+	}
+	return time.Unix(s, 0)
+}
+
+func pathKey(p engine.TouPair) string { return p.K + ">" + p.I }
+
+const altKey = "#gre"
+
+// pairKey names a carrier, also towards the other side (TouBlock.Loss, Sent).
+func pairKey(p engine.TouPair) string {
+	if p.Alt {
+		return pathKey(p) + altKey
+	}
+	return pathKey(p)
+}
+
+// ofPath: the path's carrier in use (ok) and its pairs, one or two.
+func (m *touMgr) ofPathLocked(i, k string) (on engine.TouPair, ok bool, ps []engine.TouPair) {
+	for _, p := range m.st.Pairs {
+		if p.I == i && p.K == k {
+			if ps = append(ps, p); p.On && !ok {
+				on, ok = p, true
+			}
+		}
+	}
+	return
+}
 
 // touTun is the pair's interface and status name: both follow its inner
 // addresses, so a changed pair is a new carrier.
@@ -234,7 +289,7 @@ func checkTouPair(p engine.TouPair) error {
 	if err1 != nil || err2 != nil || err3 != nil || u.Port() == 0 || ok.Is4() != oi.Is4() || u.Addr().Is4() != oi.Is4() || u.Addr().IsUnspecified() {
 		return errors.New("outer addresses")
 	}
-	if p.Proto != "" && (p.Proto != "gre" || !oi.Is4()) {
+	if p.Proto != "" && p.Proto != "gre" || p.Alt && p.Proto != "gre" {
 		return errors.New("carrier")
 	}
 	if p.MTU != 0 && (p.MTU < touMTUMin || p.MTU > touMTUMax) { // it would void the whole carrier file
@@ -311,7 +366,7 @@ func (m *touMgr) warmDial(x engine.TouPair, p engine.LBPath) (done func(err erro
 	udp, plain := m.lb.PathLinks(p.Name())
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r := m.run[pairKey(x)]
+	r := m.run[pathKey(x)]
 	if r == nil || plain+r.warming >= engine.TouWarm(udp+plain+r.warming+1) || time.Now().Before(r.warmRest) {
 		return nil, false
 	}
@@ -346,13 +401,17 @@ func startTou(ctx context.Context, fc fileConfig, key []byte, lb *engine.LB, adv
 	m.st.Pairs = slices.DeleteFunc(m.st.Pairs, func(p engine.TouPair) bool { return checkTouPair(p) != nil })
 	m.publishLocked()
 	for _, p := range m.st.Pairs { // the last decision, until the carrier says otherwise
-		m.run[pairKey(p)] = &touRun{sw: tou.Switch{Score: viaScore, Twice: viaTwice, On: p.On, Why: p.Why, Since: time.Unix(p.At, 0)}}
+		r := &touRun{sw: tou.Switch{Score: viaScore, Twice: viaTwice, GRE: p.Proto == "gre", On: p.On, Why: p.Why, Since: time.Unix(p.At, 0)}}
+		r.sw.Restore(time.Now(), unixTime(p.Shut), p.Flaps)
+		m.run[pairKey(p)] = r
 	}
 	engine.LBViaOf = m.viaOf
 	if m.edge {
 		engine.LBUDPWant = m.edgeWant
+		engine.LBCarrierLeft = m.edgeLeft
 		if touDeadLink {
 			engine.LBUDPDead = m.edgeDead
+			engine.LBCarrierDead = m.edgeDeadIn
 		}
 		adv.SetTou(m.edgeBlock, m.edgeGot)
 	} else {
@@ -407,6 +466,8 @@ func (m *touMgr) publishLocked() {
 		k, i := netip.MustParseAddr(p.KIn), netip.MustParseAddr(p.IIn)
 		touaddr.Set(k, netip.MustParseAddr(p.K))
 		touaddr.Set(i, netip.MustParseAddr(p.I))
+		touaddr.SetGRE(k, p.Proto == "gre")
+		touaddr.SetGRE(i, p.Proto == "gre")
 		if m.edge {
 			ls = append(ls, p.IIn)
 		}
@@ -423,7 +484,7 @@ func (m *touMgr) save(cfg fileConfig) {
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	sort.Slice(m.st.Pairs, func(i, j int) bool { return pairKey(m.st.Pairs[i]) < pairKey(m.st.Pairs[j]) })
-	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Pairs: slices.Clone(m.st.Pairs)}
+	st := touState{Want: maps.Clone(m.st.Want), Auto: m.st.Auto, Auto3: m.st.Auto3, GRE6: m.st.GRE6, Pairs: slices.Clone(m.st.Pairs)}
 	if st.Auto != nil {
 		a := *st.Auto
 		st.Auto = &a
@@ -457,8 +518,8 @@ func (m *touMgr) saveFiles(st touState, cfg fileConfig) error {
 		}
 	}
 	err := writeIfChanged(m.state, st)
-	put := func(file string, gre bool) {
-		c := m.carrierConf(slices.DeleteFunc(slices.Clone(st.Pairs), func(p engine.TouPair) bool { return (p.Proto == "gre") != gre }), lbTunnelPort(cfg))
+	put := func(file string, mine func(engine.TouPair) bool) {
+		c := m.carrierConf(slices.DeleteFunc(slices.Clone(st.Pairs), func(p engine.TouPair) bool { return !mine(p) }), lbTunnelPort(cfg))
 		if len(c.Paths) == 0 {
 			if e := os.Remove(file); e != nil && !errors.Is(e, os.ErrNotExist) {
 				err = e
@@ -467,8 +528,9 @@ func (m *touMgr) saveFiles(st touState, cfg fileConfig) error {
 			err = writeIfChanged(file, c)
 		}
 	}
-	put(m.conf, false)
-	put(touGREConf(m.conf), true)
+	put(m.conf, func(p engine.TouPair) bool { return p.Proto != "gre" })
+	put(touGREConf(m.conf), func(p engine.TouPair) bool { return p.Proto == "gre" && !isV6(p.I) })
+	put(touGRE6Conf(m.conf), func(p engine.TouPair) bool { return p.Proto == "gre" && isV6(p.I) })
 	return err
 }
 
@@ -646,7 +708,10 @@ func (m *touMgr) edgeBlock() *engine.TouBlock {
 	if len(w) == 0 && len(m.st.Pairs) == 0 && !auto {
 		return nil
 	}
-	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}}
+	// said also when no address is on auto any more: a path that just left auto
+	// may still use its second carrier, and Kharej tells of it only who knows it
+	b := &engine.TouBlock{Want: w, Loss: map[string]float64{}, Auto3: viaAuto3}
+	b.GRE6 = b.Auto3 && viaGRE6
 	if auto {
 		b.Up, b.UpID = engine.DirUpCounts()
 	}
@@ -688,18 +753,21 @@ func (m *touMgr) edgeGot(b *engine.TouBlock) {
 		}
 		inner := map[string]bool{}
 		for _, p := range b.Pairs {
-			if len(next) >= 32 || checkTouPair(p) != nil || w[p.I] == "" && !had[p.I] || inner[p.KIn] || inner[p.IIn] {
+			if pairCount(next, p.Alt) >= 32 || p.Alt && (!viaAuto3 || isV6(p.I) && !viaGRE6) || checkTouPair(p) != nil || w[p.I] == "" && !had[p.I] || inner[p.KIn] || inner[p.IIn] {
 				continue
 			}
 			inner[p.KIn], inner[p.IIn] = true, true
 			next = append(next, p)
 		}
 	}
+	was := map[string]string{}
+	for _, p := range m.st.Pairs {
+		was[pathKey(p)] = pathWord(m.st.Pairs, p)
+	}
 	for _, p := range next {
-		for _, o := range m.st.Pairs {
-			if pairKey(o) == pairKey(p) && o.On != p.On {
-				m.logf("lb via: path %s > %s: new links go over %s now (%s)", p.I, p.K, viaWord(p), p.Why)
-			}
+		if o, w := was[pathKey(p)], pathWord(next, p); o != "" && o != w {
+			delete(was, pathKey(p))
+			m.logf("lb via: path %s > %s: new links go over %s now (%s)", p.I, p.K, w, lastPair(next, p).Why)
 		}
 	}
 	m.st.Pairs = next
@@ -714,6 +782,35 @@ func viaWord(p engine.TouPair) string {
 		return protoWord(p.Proto)
 	}
 	return "TCP"
+}
+
+// pathWord: what the new links of p's path go over, of its pairs in ps.
+func pathWord(ps []engine.TouPair, p engine.TouPair) string {
+	for _, x := range ps {
+		if x.On && pathKey(x) == pathKey(p) {
+			return viaWord(x)
+		}
+	}
+	return "TCP"
+}
+
+// lastPair: the pair of p's path that says what changed last, and why.
+func lastPair(ps []engine.TouPair, p engine.TouPair) engine.TouPair {
+	for _, x := range ps {
+		if pathKey(x) == pathKey(p) && (x.At > p.At || x.At == p.At && x.On && !p.On) {
+			p = x
+		}
+	}
+	return p
+}
+
+func pairCount(ps []engine.TouPair, alt bool) (n int) {
+	for _, p := range ps {
+		if p.Alt == alt {
+			n++
+		}
+	}
+	return
 }
 
 func protoWord(proto string) string {
@@ -836,29 +933,62 @@ func (m *touMgr) edgeWant(path string) (udp, known bool) {
 	i, k, _ := strings.Cut(path, ">")
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.st.Pairs {
-		if p.I == i && p.K == k {
-			if s := m.stat[pairKey(p)]; p.On && (s == nil || !s.Usable) {
-				return false, false // Kharej may not know yet
-			}
-			return p.On, true
+	on, ok, ps := m.ofPathLocked(i, k)
+	if ok {
+		if s := m.stat[pairKey(on)]; s == nil || !s.Usable {
+			return false, false // Kharej may not know yet
 		}
 	}
-	return false, false
+	return ok, len(ps) > 0
 }
 
-// edgeDead: the path's carrier does not get through now.
+// edgeLeft: the path's new links go over its other carrier than this one, and
+// that one works.
+func (m *touMgr) edgeLeft(path string, gre bool) bool {
+	i, k, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	on, ok, ps := m.ofPathLocked(i, k)
+	if !ok || len(ps) < 2 || (on.Proto == "gre") == gre {
+		return false
+	}
+	s := m.stat[pairKey(on)]
+	return s != nil && s.Usable
+}
+
+func (m *touMgr) pairDeadLocked(p engine.TouPair) bool {
+	s, read := m.stat[pairKey(p)]
+	return read && (s == nil || s.State != "up")
+}
+
+// edgeDead: the path's carrier (the one in use, or with none in use all it
+// has) does not get through now.
 func (m *touMgr) edgeDead(path string) bool {
 	i, k, _ := strings.Cut(path, ">")
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.st.Pairs {
-		if p.I == i && p.K == k {
-			s, read := m.stat[pairKey(p)]
-			return read && (s == nil || s.State != "up")
+	on, ok, ps := m.ofPathLocked(i, k)
+	if ok {
+		return m.pairDeadLocked(on)
+	}
+	return len(ps) > 0 && !slices.ContainsFunc(ps, func(p engine.TouPair) bool { return !m.pairDeadLocked(p) })
+}
+
+// edgeDeadIn: the same of one of the path's two carriers.
+func (m *touMgr) edgeDeadIn(path string, gre bool) bool {
+	i, k, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	_, _, ps := m.ofPathLocked(i, k)
+	if len(ps) > 1 {
+		for _, p := range ps {
+			if (p.Proto == "gre") == gre {
+				defer m.mu.Unlock()
+				return m.pairDeadLocked(p)
+			}
 		}
 	}
-	return false
+	m.mu.Unlock()
+	return m.edgeDead(path)
 }
 
 // ---- Kharej --------------------------------------------------------------------
@@ -872,17 +1002,20 @@ func (m *touMgr) exitBlock() *engine.TouBlock {
 	if !l && len(m.st.Pairs) == 0 && len(dirs) == 0 {
 		return nil
 	}
-	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: slices.Clone(m.st.Pairs)} // save sorts ours in place
+	ps := slices.Clone(m.st.Pairs)                                                               // save sorts ours in place
+	ps = slices.DeleteFunc(ps, func(p engine.TouPair) bool { return p.Alt && !m.st.auto3(p.I) }) // it knows one carrier on that path
+	return &engine.TouBlock{Listen: l, Dirs: dirs, Pairs: ps}
 }
 
 func (m *touMgr) exitGot(b *engine.TouBlock) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.peerKnown = true
-	m.st.Want, m.st.Auto, m.peerLoss, m.peerSent = nil, nil, nil, nil
+	m.st.Want, m.st.Auto, m.st.Auto3, m.st.GRE6, m.peerLoss, m.peerSent = nil, nil, false, false, nil, nil
 	if b == nil {
 		return
 	}
+	m.st.Auto3, m.st.GRE6 = b.Auto3, b.GRE6
 	curDirect.Load().get().PeerUp(b.Up, b.UpID)
 	m.peerUpLocked(b.Up, b.UpID)
 	m.peerSent = b.Sent
@@ -963,7 +1096,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			k = src[p.Remote]
 		}
 		key := k + ">" + p.Remote
-		name[key] = p.Name()
+		name[key], name[key+altKey] = p.Name(), p.Name()
 		if p.Gone || k == "" || u == nil || m.st.Want[p.Remote] == "" {
 			continue
 		}
@@ -976,14 +1109,23 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			out = u.IP6
 		}
 		want[key] = engine.TouPair{K: k, I: p.Remote, UDP: net.JoinHostPort(out, fmt.Sprint(u.Port)), MTU: u.MTU, Proto: protoOf(m.st.Want[p.Remote])}
-		if a, _ := netip.ParseAddr(p.Remote); want[key].Proto != "" && (!u.GRE || !a.Is4()) {
+		if want[key].Proto != "" && !u.GRE {
 			delete(want, key)
 			noGRE = p.Remote
+		} else if viaAuto3 && m.st.auto3(p.Remote) && m.st.Want[p.Remote] == "auto" && u.GRE {
+			g := want[key]
+			g.Proto, g.Alt = "gre", true
+			want[pairKey(g)] = g
 		}
 	}
 	// links: how many run over UDP, and what plain TCP loses
-	links, plain, spares := map[string]int{}, map[string]int{}, 0
+	type in struct {
+		path string
+		gre  bool
+	}
+	links, plain, spares := map[in]int{}, map[string]int{}, 0
 	next := make(map[any]engine.LinkCount, len(counts))
+	heard := map[string]bool{}                        // something came over plain TCP
 	tcp, moved := map[string][2]uint64{}, [2]uint64{} // moved: by the whole tunnel (engine/lb_dirauto.go)
 	hub := curDirect.Load().get()
 	for _, c := range counts {
@@ -992,10 +1134,13 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 			moved[0], moved[1] = moved[0]+c.Down-o.Down, moved[1]+c.Up-o.Up
 		}
 		if c.UDP {
-			links[c.Path]++
+			links[in{c.Path, c.GRE}]++
 			continue
 		}
 		plain[c.Path]++
+		if o, ok := m.count[c.Link]; ok && c.Up > o.Up {
+			heard[c.Path] = true
+		}
 		if d, known := hub.Current(pathCut(c.Key)); viaScore && known && d != c.Direct {
 			continue // left from the other direction, or a try of it
 		}
@@ -1006,13 +1151,25 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		}
 	}
 	m.count = next
+	// from gre to auto: the GRE carrier in use goes on as the one beside UDP
+	for i := range m.st.Pairs {
+		p := &m.st.Pairs[i]
+		old, alt := pairKey(*p), pairKey(*p)+altKey
+		if w, ok := want[alt]; !ok || p.Alt || p.Proto != "gre" || p.UDP != w.UDP || p.MTU != w.MTU || m.run[alt] != nil {
+			continue
+		}
+		p.Alt = true
+		m.run[alt], m.stat[alt] = m.run[old], m.stat[old]
+		delete(m.run, old)
+		delete(m.stat, old)
+	}
 	var keep []engine.TouPair
 	waits := ""
 	for _, p := range m.st.Pairs {
 		key := pairKey(p)
 		r := m.run[key]
 		if r == nil {
-			r = &touRun{sw: newSwitch()}
+			r = &touRun{sw: newSwitch(p)}
 			m.run[key] = r
 		}
 		w, ok := want[key]
@@ -1020,7 +1177,7 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		if n := name[key]; n != "" {
 			r.path = n
 		}
-		r.links = links[r.path]
+		r.links = links[in{r.path, p.Proto == "gre"}]
 		busy := r.links+old(p) > 0
 		if s := m.stat[key]; protoOf(m.st.Want[p.I]) != p.Proto && (s == nil || s.State != "up") {
 			busy = false // from UDP to GRE or back, and nothing gets through the old one
@@ -1052,16 +1209,29 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		p := want[k]
-		if p.KIn, p.IIn = m.newInner(p.K, p.I, used); p.KIn == "" || len(keep) >= 32 {
+		i := p.I
+		if p.Alt {
+			i += altKey // an address of its own, whichever comes first
+		}
+		if p.KIn, p.IIn = m.newInner(p.K, i, used); p.KIn == "" || pairCount(keep, p.Alt) >= 32 {
 			continue
 		}
 		used[p.KIn], used[p.IIn] = true, true
-		m.run[k] = &touRun{sw: newSwitch(), path: name[k]}
+		m.run[k] = &touRun{sw: newSwitch(p), path: name[k]}
 		keep = append(keep, p)
 		m.logf("lb via: path %s: carrier on %s %s, inner %s > %s", k, protoWord(p.Proto), outerOf(p), p.KIn, p.IIn)
 	}
 	// decide
 	var probe []engine.TouPair
+	at := map[string]int{} // pairKey -> its place in keep
+	for i, p := range keep {
+		at[pairKey(p)] = i
+	}
+	type health struct {
+		usable bool
+		loss   float64
+	}
+	hs := make([]health, len(keep))
 	for i := range keep {
 		p := &keep[i]
 		key := pairKey(*p)
@@ -1082,9 +1252,8 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		if t := tcp[r.path]; t[0] > 0 {
 			r.sw.TCP(now, 0, t[0], t[1])
 		}
-		via := m.st.Want[p.I]
-		if u == nil || protoOf(via) != p.Proto { // no more, or the other carrier is asked for: these links end first
-			via = "tcp"
+		if heard[r.path] {
+			r.sw.TCPAlive()
 		}
 		usable, loss := false, 0.0
 		if s != nil {
@@ -1092,37 +1261,103 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		} else if r.sw.On && now.Sub(m.started) < 5*time.Second {
 			usable = true // just started (or handed over): the last word holds until the first status
 		}
-		if r.sw.Tick(now, via, auto, usable, loss) {
-			p.On, p.Why, p.At = r.sw.On, r.sw.Why, now.Unix()
-			m.logf("lb via: path %s: new links go over %s now (%s); the others stay until their users end", key, viaWord(*p), p.Why)
-			if !p.On && !usable {
-				m.dead++
+		hs[i] = health{usable, loss}
+	}
+	for i := range keep {
+		p := &keep[i]
+		key := pairKey(*p)
+		r, s := m.run[key], m.stat[key]
+		usable, loss, was := hs[i].usable, hs[i].loss, pathWord(keep, *p)
+		want := m.st.Want[p.I]
+		via := want
+		j, two := at[key+altKey]
+		mate, paired := at[pathKey(*p)] // of a GRE one beside: the path's first carrier
+		changed := false
+		switch {
+		case u != nil && want == "auto" && !p.Alt && p.Proto == "" && two && u.GRE && m.st.auto3(p.I):
+			g := &keep[j]
+			o := m.run[pairKey(*g)]
+			changed = tou.Tick3(now, auto, &r.sw, &o.sw, usable, loss, hs[j].usable, hs[j].loss)
+			for _, x := range []struct {
+				p *engine.TouPair
+				r *touRun
+				h health
+			}{{p, r, hs[i]}, {g, o, hs[j]}} {
+				if x.p.On != x.r.sw.On {
+					x.p.On, x.p.Why, x.p.At = x.r.sw.On, x.r.sw.Why, now.Unix()
+					if !x.p.On && !x.h.usable {
+						m.dead++
+					}
+				}
+			}
+		case p.Alt && want == "auto" && u != nil && u.GRE && m.st.auto3(p.I) && paired && keep[mate].Proto == "":
+			// decided with the path's UDP carrier, just before
+		default:
+			switch {
+			case p.Alt && u != nil && want == "auto" && u.GRE && m.st.auto3(p.I): // the former carrier still ends: this one alone
+			case p.Alt && u != nil && u.GRE && (want == "gre" || want == "udp" && p.On) && !(paired && keep[mate].On && keep[mate].Proto == protoOf(want)):
+				via = "gre" // auto was set to a fixed carrier: until that one is in use
+			case want == "auto" && p.On && p.Proto == "gre" && !p.Alt && two && u != nil && hs[j].usable: // auto before the last carrier beside UDP was gone
+				g := &keep[j]
+				o := m.run[pairKey(*g)]
+				o.sw.Take(now, "GRE stays until TCP is healthy")
+				g.On, g.Why, g.At = true, o.sw.Why, now.Unix()
+				via = "tcp"
+			case u == nil || p.Alt || protoOf(via) != p.Proto: // no more, or the other carrier is asked for: these links end first
+				via = "tcp"
+			}
+			if changed = r.sw.Tick(now, via, auto, usable, loss); changed {
+				p.On, p.Why, p.At = r.sw.On, r.sw.Why, now.Unix()
+				if !p.On && !usable {
+					m.dead++
+				}
 			}
 		}
-		// links in a dead carrier still hold their slots: dial TCP beside them
-		if n := links[r.path] - plain[r.path]; touDeadLink && !p.On && n > 0 && (s == nil || s.State != "up") {
+		if w := pathWord(keep, *p); changed && w != was {
+			m.logf("lb via: path %s: new links go over %s now (%s); the others stay until their users end", pathKey(*p), w, lastPair(keep, *p).Why)
+		}
+		// links in a dead carrier still hold their slots: dial beside them
+		beside := plain[r.path]
+		if !p.On && was != "TCP" && pathWord(keep, *p) != "TCP" { // ... in the path's other one
+			beside += links[in{r.path, p.Proto != "gre"}]
+		}
+		if n := r.links - beside; touDeadLink && !p.On && n > 0 && (s == nil || s.State != "up") {
 			spares += n
 		}
 		p.Loss, p.Clock = "", 0
 		if s != nil && s.ClockOff != 0 { // to the minute: the file is written on each change
 			p.Clock = cmp.Or(s.ClockOff/60*60, s.ClockOff)
 		}
+		shut, flaps := r.sw.Shut()
+		if flaps > p.Flaps {
+			m.logf("lb via: path %s: %s opened for a short time only, %d times by now; new links use it after %v without a break", key, protoWord(p.Proto), flaps, r.sw.Settle())
+		}
+		p.Shut, p.Flaps, p.TCPShut = unixOf(shut), flaps, unixOf(r.sw.TCPShut(now))
 		if l, _ := r.sw.TCPLoss(now, auto); l >= 0 {
 			p.Loss = fmt.Sprintf("%.1f", l)
 		}
-		if via == "auto" && !r.probing && !now.Before(r.probeAt) {
+		if want == "auto" && u != nil && !p.Alt && p.Proto == "" && !r.probing && !now.Before(r.probeAt) {
 			r.probing, r.probeAt = true, now.Add(touProbeT)
 			probe = append(probe, *p)
 		}
 	}
 	m.st.Pairs = keep
-	down := map[string]bool{}
+	down, lost := map[string]bool{}, map[in]bool{}
 	for _, p := range keep {
-		if n := m.run[pairKey(p)].path; n != "" {
-			m.lb.SetCarrier(n, p.On)
-			c, read := m.stat[pairKey(p)]
-			down[n] = read && (c == nil || c.State != "up")
+		n := m.run[pairKey(p)].path
+		on, used, ps := m.ofPathLocked(p.I, p.K)
+		if n == "" {
+			continue
 		}
+		if !used {
+			on = ps[0]
+		}
+		m.lb.SetCarrier(n, used, on.Proto == "gre")
+		if !used && p.Alt {
+			continue // down says it of the first
+		}
+		down[n] = m.pairDeadLocked(on)
+		lost[in{n, p.Proto == "gre"}] = used && pairKey(p) != pairKey(on) && m.pairDeadLocked(p)
 	}
 	m.publishLocked()
 	m.note = waits
@@ -1133,18 +1368,18 @@ func (m *touMgr) exitTick(ctx context.Context, cfg fileConfig, now time.Time) {
 		m.note = fmt.Sprintf(tr("Iran asks for GRE on %s, not allowed here (hs2 lb udp-listen --gre): it stays on TCP", "ایران برای %s حامل GRE می‌خواهد و اینجا مجاز نیست (hs2 lb udp-listen --gre): روی TCP می‌ماند"), noGRE)
 	}
 	m.mu.Unlock()
-	m.lb.MarkCarriers(func(path string) bool { return down[path] })
+	m.lb.MarkCarriers(func(path string) bool { return down[path] }, func(path string, gre bool) bool { return lost[in{path, gre}] })
 	m.save(cfg)
 	if spares > 0 {
 		if n := m.lb.SpareLinks(spares); n > 0 {
-			m.logf("lb via: %d TCP link(s) dialed beside the links of a dead carrier", n)
+			m.logf("lb via: %d link(s) dialed beside the links of a dead carrier", n)
 		}
 	}
 	for _, p := range probe {
 		go m.probe(ctx, cfg, p, name[pairKey(p)], paths)
 	}
 	if now.Unix()%2 == 0 {
-		if n := m.lb.TurnCarrier(func(p engine.LBPath) bool { _, ok := m.useUDP(p); return ok }, m.warmKept); n != "" {
+		if n := m.lb.TurnCarrier(func(p engine.LBPath) bool { _, ok := m.useUDP(p); return ok }, m.warmKept, m.exitLeft); n != "" {
 			m.mu.Lock()
 			m.turned++
 			m.mu.Unlock()
@@ -1159,7 +1394,19 @@ var viaScore = os.Getenv("HS2_VIA_SCORE") != "0"
 // auto path back to TCP for a minute, as before.
 var viaTwice = os.Getenv("HS2_VIA_DIAL2") != "0"
 
-func newSwitch() tou.Switch { return tou.Switch{Score: viaScore, Twice: viaTwice} }
+func newSwitch(p engine.TouPair) tou.Switch {
+	return tou.Switch{Score: viaScore, Twice: viaTwice, GRE: p.Proto == "gre"}
+}
+
+// exitLeft: the new links of the path ("local>remote") go over its other
+// carrier than this one.
+func (m *touMgr) exitLeft(path string, gre bool) bool {
+	k, i, _ := strings.Cut(path, ">")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	on, ok, ps := m.ofPathLocked(i, k)
+	return ok && len(ps) > 1 && (on.Proto == "gre") != gre
+}
 
 func pathCut(k string) (string, string) {
 	a, b, _ := strings.Cut(k, ">")
@@ -1255,6 +1502,7 @@ func (m *touMgr) warmKept(path string) bool {
 func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, path string, paths []engine.LBPath) {
 	var res engine.PathProbe
 	var err error
+	start := time.Now()
 	for _, x := range paths {
 		if x.Name() != path {
 			continue
@@ -1273,14 +1521,27 @@ func (m *touMgr) probe(ctx context.Context, cfg fileConfig, p engine.TouPair, pa
 		return
 	}
 	r.probing, r.probeErr = false, ""
+	alt := m.run[pairKey(p)+altKey]
+	udp, plain := m.lb.PathLinks(path)
 	if viaScore && r.direct {
+		if err != nil && plain == 0 { // no link of either direction, and none can be made
+			r.sw.Probed(start, false)
+		}
 		return // it measured the reverse direction
 	}
+	r.sw.Probed(start, err == nil)
 	if err != nil {
 		r.probeErr = err.Error()
+		if alt != nil && udp == 0 {
+			r.probeAt = now.Add(touProbeT / 5) // the users wait for a decision
+		}
 	}
-	r.sw.TCP(now, 0, res.Down, res.DownRe)
-	r.sw.TCP(now, 1, res.Up, res.UpRe)
+	for _, x := range []*touRun{r, alt} {
+		if x != nil {
+			x.sw.TCP(now, 0, res.Down, res.DownRe)
+			x.sw.TCP(now, 1, res.Up, res.UpRe)
+		}
+	}
 }
 
 // useUDP: new links of the path go into its carrier now.
@@ -1345,22 +1606,26 @@ func (m *touMgr) dialPath(ctx context.Context, next func(engine.LBPath, bool) (*
 
 // touPairStatus is a carrier in the status file.
 type touPairStatus struct {
-	Path   string  `json:"path"` // local > remote
-	Via    string  `json:"via"`  // configured
-	On     bool    `json:"on"`   // new links use it
-	Links  int     `json:"links,omitempty"`
-	UDP    string  `json:"udp"`             // Kharej's outer address
-	Proto  string  `json:"proto,omitempty"` // gre; empty: UDP
-	State  string  `json:"state"`           // no-service | connecting | up | down | mtu | clock
-	Clock  int64   `json:"clock_off_s,omitempty"`
-	Loss   float64 `json:"udp_loss_pct"`
-	Sides  string  `json:"sides,omitempty"` // Kharej, HS2_VIA_SCORE: both by side
-	RTT    float64 `json:"rtt_ms"`
-	TCP    string  `json:"tcp_loss_pct,omitempty"`
-	Why    string  `json:"why,omitempty"`
-	At     int64   `json:"at,omitempty"`
-	Listen string  `json:"listen_error,omitempty"`
-	Probe  string  `json:"probe_error,omitempty"`
+	Path    string  `json:"path"` // local > remote
+	Via     string  `json:"via"`  // configured
+	On      bool    `json:"on"`   // new links use it
+	Links   int     `json:"links,omitempty"`
+	UDP     string  `json:"udp"`             // Kharej's outer address
+	Proto   string  `json:"proto,omitempty"` // gre; empty: UDP
+	Now     string  `json:"now,omitempty"`   // of a path with two carriers: what new links use
+	State   string  `json:"state"`           // no-service | connecting | up | down | mtu | clock
+	Clock   int64   `json:"clock_off_s,omitempty"`
+	Loss    float64 `json:"udp_loss_pct"`
+	Sides   string  `json:"sides,omitempty"` // Kharej, HS2_VIA_SCORE: both by side
+	RTT     float64 `json:"rtt_ms"`
+	TCP     string  `json:"tcp_loss_pct,omitempty"`
+	Why     string  `json:"why,omitempty"`
+	At      int64   `json:"at,omitempty"`
+	Shut    int64   `json:"closed_since,omitempty"`   // the carrier, unix s; a short opening does not end it
+	Flaps   int     `json:"short_openings,omitempty"` // in the last half hour
+	TCPShut int64   `json:"tcp_closed_since,omitempty"`
+	Listen  string  `json:"listen_error,omitempty"`
+	Probe   string  `json:"probe_error,omitempty"`
 }
 
 // outerOf: Kharej's outer address to show; GRE has no port.
@@ -1381,7 +1646,11 @@ func touStatusNow() ([]touPairStatus, string) {
 	var out []touPairStatus
 	for _, p := range m.st.Pairs {
 		key := pairKey(p)
-		x := touPairStatus{Path: p.K + " > " + p.I, Via: m.st.Want[p.I], On: p.On, UDP: outerOf(p), Proto: p.Proto, State: "no-service", TCP: p.Loss, Why: p.Why, At: p.At}
+		x := touPairStatus{Path: p.K + " > " + p.I, Via: m.st.Want[p.I], On: p.On, UDP: outerOf(p), Proto: p.Proto, State: "no-service", TCP: p.Loss, Why: p.Why, At: p.At, Shut: p.Shut, Flaps: p.Flaps, TCPShut: p.TCPShut}
+		if _, _, ps := m.ofPathLocked(p.I, p.K); len(ps) > 1 {
+			l := lastPair(ps, p)
+			x.Now, x.Why, x.At = pathWord(ps, p), l.Why, l.At
+		}
 		if m.edge {
 			x.Path = p.I + " > " + p.K
 			x.Listen = m.lnErr[p.IIn]
@@ -1400,7 +1669,7 @@ func touStatusNow() ([]touPairStatus, string) {
 					}
 					return fmt.Sprintf("%.1f", x)
 				}
-				x.Sides = fmt.Sprintf("TCP download %s upload %s, UDP download %s upload %s", f(t[0]), f(t[1]), f(u[0]), f(u[1]))
+				x.Sides = fmt.Sprintf("TCP download %s upload %s, %s download %s upload %s", f(t[0]), f(t[1]), protoWord(p.Proto), f(u[0]), f(u[1]))
 				if r.sw.Spared > 0 {
 					x.Sides += fmt.Sprintf(", failed dials %d", r.sw.Spared)
 				}
@@ -1463,8 +1732,10 @@ func lbViaText(p engine.LBPathView) string {
 	live := "tcp"
 	if p.UDP > 0 {
 		live = "udp"
-		if via == "gre" {
-			live = via
+		if via == "gre" || p.GRE == p.UDP {
+			live = "gre"
+		} else if p.GRE > 0 { // some still end in the other one
+			live = "udp+gre"
 		}
 	}
 	switch {
@@ -1488,7 +1759,7 @@ func whyText(s string) string {
 		"next try after ", "آزمودن بعدی دست‌کم پس از ", " min at the earliest", " دقیقه", " min ago", " دقیقه پیش", "not clearly better", "برتری روشن ندارد",
 		"not known", "نامعلوم", "stays ", "می‌ماند ", "trying ", "آزمودن ", " with 2 links", " با ۲ لینک", "changes ", "تعویض ", "tries ", "آزمودن ",
 		"the path is cut", "مسیر بریده است", "failed dials", "شماره‌گیری ناکام", "kept over the restart", "از پردازهٔ پیشین", "a dial failed", "شماره‌گیری ناکام", "download", "دانلود", "upload", "آپلود", " loses ", " افت ",
-		"auto:", "خودکار:", "reverse", "ریورس", "direct", "دایرکت", "UDP does not get through", "UDP عبور نمی‌کند", "GRE does not get through", "GRE عبور نمی‌کند", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
+		"auto:", "خودکار:", "reverse", "ریورس", "direct", "دایرکت", "UDP does not get through", "UDP عبور نمی‌کند", "GRE does not get through", "GRE عبور نمی‌کند", "TCP does not get through", "TCP عبور نمی‌کند", "GRE loses", "افت GRE", "set to ", "تنظیم روی ", "TCP loses", "افت TCP", "UDP loses", "افت UDP",
 		"TCP healthy for", "TCP سالم به مدت", "loss", "افت").Replace(s)
 }
 
@@ -1500,13 +1771,22 @@ func touLines(s lbStatus) []string {
 			"up": tr("open", "باز"), "down": tr("closed", "بسته"), "mtu": tr("large packets do not pass", "بستهٔ بزرگ رد نمی‌شود"),
 			"clock": fmt.Sprintf(tr("refused, the two servers' clocks differ by %d s", "رد می‌شود، ساعت دو سرور %d ثانیه اختلاف دارد"), max(p.Clock, -p.Clock))}[p.State]
 		l := fmt.Sprintf(protoWord(p.Proto)+tr(" %s (Kharej %s): %s", " %s (خارج %s): %s"), p.Path, p.UDP, st)
+		if p.Shut > 0 && (p.State == "down" || p.State == "connecting" || p.State == "up" && p.Flaps > 0) {
+			l += fmt.Sprintf(tr(" · does not get through since %s", " · از %s رد نمی‌شود"), time.Unix(p.Shut, 0).Format("01-02 15:04:05"))
+		}
+		if p.Flaps > 0 {
+			l += fmt.Sprintf(tr(" · opened %d times for a short time only", " · %d بار فقط برای مدتی کوتاه باز شد"), p.Flaps)
+		}
 		if p.State == "up" || p.State == "mtu" {
 			l += fmt.Sprintf(tr(" · loss %.1f%% · ping %.0f ms", " · افت %.1f%% · پینگ %.0f ms"), p.Loss, p.RTT)
 		}
 		if p.TCP != "" {
 			l += fmt.Sprintf(tr(" · TCP loss %s%%", " · افت TCP %s%%"), p.TCP)
 		}
-		l += " · " + tr("new links: ", "لینک تازه: ") + viaWord(engine.TouPair{On: p.On, Proto: p.Proto})
+		if p.TCPShut > 0 {
+			l += fmt.Sprintf(tr(" · TCP does not get through since %s", " · TCP از %s رد نمی‌شود"), time.Unix(p.TCPShut, 0).Format("01-02 15:04:05"))
+		}
+		l += " · " + tr("new links: ", "لینک تازه: ") + cmp.Or(p.Now, viaWord(engine.TouPair{On: p.On, Proto: p.Proto}))
 		if p.At > 0 && p.Why != "" {
 			l += fmt.Sprintf(tr(" since %s (%s)", " از %s (%s)"), time.Unix(p.At, 0).Format("01-02 15:04:05"), whyText(p.Why))
 		}
@@ -1561,7 +1841,7 @@ func touFindings(st []namedStatus) []finding {
 			}
 			if p.Proto == "gre" {
 				f.Area = "GRE carrier"
-				switch f.Do = strings.ReplaceAll(f.Do, "hs2-tou@", "hs2-tougre@"); {
+				switch f.Do = strings.ReplaceAll(f.Do, "hs2-tou@", map[bool]string{false: "hs2-tougre@", true: "hs2-tougre6@"}[isV6(p.UDP)]); {
 				case p.State == "clock":
 					f.Do = tr("set the time on both servers (timedatectl set-ntp true)", "ساعت هر دو سرور را درست کنید (timedatectl set-ntp true)")
 				case p.State == "connecting" || p.State == "down":
@@ -1570,6 +1850,9 @@ func touFindings(st []namedStatus) []finding {
 			}
 			if f.Sev == "WARN" {
 				f.Why = tr("until then the path's links run over plain TCP", "تا آن وقت لینک‌های این مسیر روی TCP عادی می‌مانند")
+				if p.Now != "" {
+					f.Why = fmt.Sprintf(tr("auto cannot choose %s until then; the path's new links use %s", "تا آن وقت خودکار نمی‌تواند %s را برگزیند؛ لینک‌های تازهٔ مسیر روی %s هستند"), protoWord(p.Proto), p.Now)
+				}
 			}
 			out = append(out, f)
 		}
@@ -1603,7 +1886,7 @@ func touFlags(fs *flag.FlagSet) touFlagSet {
 		backS:  fs.Int("back-after", 0, "via auto: healthy TCP for this many seconds: back to TCP (600)"),
 		hold:   fs.Int("hold", 0, "via auto: least seconds between two changes (300)"),
 		mtu:    fs.Int("mtu", 0, "udp-listen: largest outer packet (1500)"),
-		gre:    fs.Bool("gre", false, "udp-listen: carriers over GRE (IP protocol 47) too, for paths Iran sets to gre; --gre=false: no more")}
+		gre:    fs.Bool("gre", false, "udp-listen: carriers over GRE (IP protocol 47) too, for paths Iran sets to gre or auto (auto: with TCP and UDP, the best of the three); --gre=false: no more")}
 }
 
 // setViaIP sets the carrier of an address of this side's list.
@@ -1767,10 +2050,10 @@ WantedBy=multi-user.target
 // touKind is a carrier's service: UDP's, and GRE's beside it.
 type touKind struct {
 	name, word string
-	gre        bool
+	gre, v6    bool
 }
 
-var touKinds = []touKind{{"hs2-tou", "UDP", false}, {"hs2-tougre", "GRE", true}}
+var touKinds = []touKind{{"hs2-tou", "UDP", false, false}, {"hs2-tougre", "GRE", true, false}, {"hs2-tougre6", "GRE (IPv6)", true, true}}
 
 func (k touKind) unit(cfg string) string {
 	return k.name + "@" + strings.TrimSuffix(filepath.Base(cfg), ".json") + ".service"
@@ -1778,8 +2061,10 @@ func (k touKind) unit(cfg string) string {
 
 func (k touKind) conf(cfg string) string {
 	c, _ := touFiles(cfg)
-	if k.gre {
-		c = touGREConf(c)
+	if k.v6 {
+		return touGRE6Conf(c)
+	} else if k.gre {
+		return touGREConf(c)
 	}
 	return c
 }
@@ -1787,7 +2072,7 @@ func (k touKind) conf(cfg string) string {
 func (k touKind) text(exe string) string {
 	s := touUnitText(exe)
 	if k.gre {
-		s = strings.NewReplacer("TCP-over-UDP", "TCP-over-GRE", "%i.json", "%i.gre.json", "CAP_NET_ADMIN ", "CAP_NET_ADMIN CAP_NET_RAW ").Replace(s)
+		s = strings.NewReplacer("TCP-over-UDP", "TCP-over-"+k.word, "%i.json", map[bool]string{false: "%i.gre.json", true: "%i.gre6.json"}[k.v6], "CAP_NET_ADMIN ", "CAP_NET_ADMIN CAP_NET_RAW ").Replace(s)
 	}
 	return s
 }
@@ -1797,7 +2082,12 @@ func (k touKind) wanted(b []byte) bool {
 	var fc fileConfig
 	return json.Unmarshal(b, &fc) == nil && lbOn(fc) && (fc.LB.UDPListen != nil && (!k.gre || fc.LB.UDPListen.GRE) ||
 		fc.Mode == "dial" && slices.ContainsFunc(fc.LB.Iran, func(e lbIP) bool {
-			return k.gre && e.Via == "gre" || !k.gre && (e.Via == "udp" || e.Via == "auto")
+			if !k.gre {
+				return e.Via == "udp" || e.Via == "auto"
+			}
+			a, err := netip.ParseAddr(e.IP)
+			v6 := err != nil || !a.Unmap().Is4() // auto6 is no address
+			return v6 == k.v6 && (e.Via == "gre" || e.Via == "auto" && viaAuto3 && (!v6 || viaGRE6))
 		}))
 }
 

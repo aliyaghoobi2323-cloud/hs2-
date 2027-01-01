@@ -47,6 +47,7 @@ func touLast(m *linkMeter) bool { return m != nil && m.touLast.Load() }
 type touLastLink struct {
 	mtr    *linkMeter
 	path   string
+	dead   bool // it runs in a dead carrier its path has left for its other one
 	usable bool // takes traffic: not on its way out, not silent
 }
 
@@ -68,7 +69,7 @@ func touLastMark(ls []touLastLink, prev *int64, inUDP, dead func(path string) bo
 			by[l.path] = p
 		}
 		if l.mtr.udp {
-			stands[i] = l.mtr.touStands(p.dead, now)
+			stands[i] = l.mtr.touStands(p.dead || l.dead, now)
 		}
 		if l.usable {
 			p.n++
@@ -91,7 +92,7 @@ func touLastMark(ls []touLastLink, prev *int64, inUDP, dead func(path string) bo
 		switch {
 		case !touLastOn:
 		case l.mtr.udp:
-			on = p.dead || stands[i]
+			on = p.dead || l.dead || stands[i]
 		case p.want && !p.dead && (p.udp > 0 || udp > 0):
 			// The first few links in the carrier do not get a whole pool's
 			// users. A path with a small share may have no link in its carrier
@@ -222,7 +223,8 @@ func (s *l3Set) touL3(links []*l3Link, zcut bool) ([]*l3Link, bool) {
 
 // MarkCarriers (Kharej, once a second) sets the marks of the tunnel's links;
 // dead: the path's carrier is down now.
-func (b *LB) MarkCarriers(dead func(path string) bool) {
+// in: the path has two carriers and left this one (gre: the GRE one), which is dead.
+func (b *LB) MarkCarriers(dead func(path string) bool, in ...func(path string, gre bool) bool) {
 	b.mu.Lock()
 	udp := map[string]bool{}
 	for k, v := range b.carrier {
@@ -231,7 +233,9 @@ func (b *LB) MarkCarriers(dead func(path string) bool) {
 	var ls []touLastLink
 	for k, h := range b.hooks {
 		if i, ok := b.held[k]; ok && h.mtr != nil {
-			ls = append(ls, touLastLink{h.mtr, b.paths[i].Name(), true})
+			n := b.paths[i].Name()
+			d := h.mtr.udp && len(in) > 0 && in[0](n, h.mtr.gre)
+			ls = append(ls, touLastLink{mtr: h.mtr, path: n, dead: d, usable: !d})
 		}
 	}
 	b.mu.Unlock()
@@ -246,7 +250,8 @@ func (m *LinkManager) touLastTick() {
 	for _, ml := range m.links {
 		if ml.mtr != nil && ml.mtr.path != "" && ml.link.Alive() {
 			any = any || ml.mtr.udp
-			ls = append(ls, touLastLink{ml.mtr, ml.mtr.path, !ml.retiring && !ml.draining && !ml.suspect && !ml.zduOld})
+			d := ml.mtr.udp && LBCarrierLeft != nil && LBCarrierLeft(ml.mtr.path, ml.mtr.gre) && deadCarrier(ml.mtr)
+			ls = append(ls, touLastLink{mtr: ml.mtr, path: ml.mtr.path, dead: d, usable: !d && !ml.retiring && !ml.draining && !ml.suspect && !ml.zduOld})
 		}
 	}
 	m.mu.RUnlock()

@@ -213,25 +213,28 @@ check "live: header (tunnel, side, mode, peer) in one line" 'echo "$out" | grep 
 check "live: health line (status word, users, down/up, loss)" 'echo "$out" | grep -q "● watching.*   15 users   ↓ 133.5  ↑ 6.6 Mbit/s   loss 0.9%"'
 plain(){ printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g'; }   # without the colours
 pscreen(){ screen | sed 's/\x1b\[[0-9;]*m//g'; }
-check "live: one row per Iran IP, by traffic, grouped columns (share | traffic | quality | cuts, state)" 'plain | grep -q "1.2.3.4 *│ .* 50%  *46/46 │  *123.5  *5.6  *12 │  *0.4  *42 │  *0 ok" && plain | grep -q "1.2.3.5 *│ .* 50%  *30/46 │  *10.0  *1.0  *3 │  *7.5  *50 │  *2 cooling 42s, replacing 2" && [ "$(echo "$out" | grep -n "1.2.3.[45] " | head -1 | grep -c 1.2.3.4)" = 1 ] && plain | grep -q "IRAN IP *│ SHARE % *LINKS │ ↓Mbit/s ↑Mbit/s STREAMS │ LOSS % RTT ms │ CUTS STATE"'
+check "live: the main view: links, traffic, loss, RTT, state only" 'plain | grep -q "IRAN IP *│ LINKS │ ↓Mbit/s ↑Mbit/s │ LOSS % RTT ms │ STATE" && plain | grep -q "1.2.3.4 *│ 46/46 │  *123.5  *5.6 │  *0.4  *42 │ ok" && plain | grep -q "9.9.9.1 *│ 76/92 │"'
+main1=$out; out=$(run '9\na\n\n0\n')
+check "live [a]: one row per Iran IP, by traffic, grouped columns (share | traffic | quality | cuts, state)" 'plain | grep -q "1.2.3.4 *│ .* 50%  *46/46 │  *123.5  *5.6  *12 │  *0.4  *42 │  *0 ok" && plain | grep -q "1.2.3.5 *│ .* 50%  *30/46 │  *10.0  *1.0  *3 │  *7.5  *50 │  *2 cooling 42s, replacing 2" && [ "$(echo "$out" | grep -n "1.2.3.[45] " | head -1 | grep -c 1.2.3.4)" = 1 ] && plain | grep -q "IRAN IP *│ SHARE % *LINKS │ ↓Mbit/s ↑Mbit/s STREAMS │ LOSS % RTT ms │ CUTS STATE"'
 R=$(printf '\033[1;31m'); Y=$(printf '\033[1;33m')
 check "live: colours only for status (red dot + state of the cooled IP)" 'echo "$out" | grep -qF "${R}●" && echo "$out" | grep -qF "${R}cooling 42s" && ! echo "$out" | grep -q "u003e"'
-check "live: Kharej IP line, key hints, no per-path table or legend by default" 'echo "$out" | grep -q "KHAREJ IP" && echo "$out" | grep -q "9.9.9.1 .* 100%" && echo "$out" | grep -q "\[p\] paths  \[m\] matrix  \[k\] Kharej IPs  \[h\] help  \[Enter\] back" && ! echo "$out" | grep -q "THIS SERVER" && ! echo "$out" | grep -q "green ok" && echo "$out" | grep -q RETURNED'
+out=$main1
+check "live: Kharej IP line, key hints, no per-path table or legend by default" 'echo "$out" | grep -q "KHAREJ IP" &&  plain | grep -q "9.9.9.1 .* 76/92" && echo "$out" | grep -q "\[p\] paths  \[m\] matrix  \[k\] Kharej IPs  \[h\] help  \[Enter\] back" && ! echo "$out" | grep -q "THIS SERVER" && ! echo "$out" | grep -q "green ok" && echo "$out" | grep -q RETURNED'
 out=$(run '9\n|p|\n|9\n|\n|0\n')
 check "live [p]: the full per-path table + totals" 'plain | grep -q "1.2.3.4  *9.9.9.1  *50  *46/46  *61  *12  *123.5  *5.6  *0.4/0.1  *42/80  *0  *2.3G/120M  .*ok, primary" && plain | grep -q "1.2.3.5  *9.9.9.1  *50.*30/46.*39.* 3  *10.0  *1.0.*7.5/-.*50/300  *2 .*cooled 42s, degraded 2" && plain | grep -q "total.*76/92 .* 15  *133.5  *6.6  *1.2/0.1" && echo "$out" | tr -s " " | grep -qF "$R 7.5/-" && echo "$out" | tr -s " " | grep -qF "${Y} 30/46" && plain | grep -q "CUTS = auto cuts in 24 h"'
 check "live: the view is kept for the session (paths again on the next visit)" '[ "$(echo "$out" | grep -c "THIS SERVER")" = 2 ]'
 out=$(run '9\n|p|p|\n|0\n')
-check "live: the same key again goes back to the main table; Enter returns to the menu" '[ "$(echo "$out" | grep -c "THIS SERVER")" = 1 ] && pscreen | grep -q "1.2.3.4 .* 50%  *46/46 │" && [ "$(echo "$out" | grep -c "9) Live view\|Choose")" -ge 2 ] && echo "$out" | grep -q RETURNED'
+check "live: the same key again goes back to the main table; Enter returns to the menu" '[ "$(echo "$out" | grep -c "THIS SERVER")" = 1 ] && pscreen | grep -q "1.2.3.4 .* 46/46 │" && [ "$(echo "$out" | grep -c "9) Live view\|Choose")" -ge 2 ] && echo "$out" | grep -q RETURNED'
 out=$(run '9\nm\n\n0\n')
 check "live [m]: the Iran x Kharej matrix" 'screen | grep -q "LOSS ↓ · AUTO" && screen | grep -q "1.2.3.5 .* 7.5" && ! screen | grep -q "USERS"'
 out=$(run '9\nk\n\n0\n')
 check "live [k]: the full Kharej-IP table" 'pscreen | grep -q "KHAREJ IP *│ SHARE % *LINKS" && pscreen | grep -q "9.9.9.1 *│ .*100%  *76/92 │  *133.4  *6.6  *15 │  *0.9  *45 │  *2 ok"'
 out=$(run '9\nh\n\n0\n')
-check "live [h]: legend + addresses / last load / direction" 'screen | grep -q "green ok" && screen | grep -q "Addresses: from this config (announced to the other server)" && screen | grep -q "(2m ago)" && screen | grep -q "tunnel reverse" && pscreen | grep -q "1.2.3.4 .* 50%  *46/46 │" && screen | grep -q "MTU = path MTU median"'
-out=$(LANG=C LC_ALL= LC_CTYPE= run '9\n\n0\n')
+check "live [h]: legend + addresses / last load / direction" 'screen | grep -q "green ok" && screen | grep -q "Addresses: from this config (announced to the other server)" && screen | grep -q "(2m ago)" && screen | grep -q "tunnel reverse" && pscreen | grep -q "1.2.3.4 .* 46/46 │" && screen | grep -q "MTU = path MTU median"'
+out=$(LANG=C LC_ALL= LC_CTYPE= run '9\na\n\n0\n')
 check "live: a non-UTF-8 locale gets ASCII (* dots, # bars)" 'screen | grep -q "\*.* 1.2.3.4 .*#" && ! screen | grep -q "●\|█\|·"'
-out=$(COLUMNS=80 run '9\n\n0\n')
-check "live: under 100 columns RTT, CUTS, UP and LINKS are left out" 'pscreen | grep -q "IRAN IP .*STREAMS .*LOSS" && ! pscreen | grep -q "RTT\|↑Mbit\|CUTS\|LINKS" && pscreen | grep -q "↓Mbit"'
+out=$(COLUMNS=80 run '9\na\n\n0\n')
+check "live [a]: under 100 columns RTT, CUTS, UP and LINKS are left out" 'pscreen | grep -q "IRAN IP .*STREAMS .*LOSS" && ! pscreen | grep -q "RTT\|↑Mbit\|CUTS\|LINKS" && pscreen | grep -q "↓Mbit"'
 
 # a production-like status on both servers: 6 IPv4 Iran IPs (3 cut at ~13%
 # loss with no links, 3 at ~3.5%), 1 IPv6 at ~2% carrying most users; Kharej
@@ -318,10 +321,14 @@ PY
 }
 for s in iran kharej; do
   prodst "$s"; out=$(COLUMNS=100 run '9\n\n0\n')
+  main1=$out; out=$(COLUMNS=100 run '9\na\n\n0\n'); all1=$out; out=$main1
   check "production ($s): the main view fits ~20 lines" '[ "$(lines)" -le 20 ]'
-  check "production ($s): the IPv6 IP first (most traffic), truncated" 'pscreen | grep -A1 "IRAN IP" | grep -q "●.* 2001:db8…:94d2 .* 27%  *65/65 │  *61.3  *329 │  *2.0 │ ok"'
+  check "production ($s): the IPv6 IP first, truncated (main view)" 'pscreen | grep -A1 "IRAN IP" | grep -q "●.* 2001:db8…:94d2 *│ 65/65 │  *61.3  *5.2 │  *2.0  *58 │ ok"'
+  out=$all1
+  check "production ($s) [a]: the IPv6 IP first (most traffic), truncated" 'pscreen | grep -A1 "IRAN IP" | grep -q "●.* 2001:db8…:94d2 .* 27%  *65/65 │  *61.3  *329 │  *2.0 │ ok"'
+  out=$main1
   check "production ($s): the 3 cut IPs on one dim line" 'screen | grep -q "3 cut (no traffic): 203.0.113.41 · 203.0.113.10 · 203.0.113.20 — loss 13–14%" && [ "$(screen | grep -c 203.0.113.41)" = 1 ]'
-  check "production ($s): 3 Kharej IPs, one verdict line, status watching" 'screen | grep -q "2001:db8:1::1" && screen | grep -q "198.51.100.113 .* 36%" && screen | grep -q "203.0.113.67 .* 36%" && [ "$(screen | grep -c "lossy on every")" = 1 ] && screen | grep -q "3 Iran IPs lossy on every Kharej IP (13–14%)" && screen | grep -q "● watching" && ! screen | grep -q "Verdict:"'
+  check "production ($s): 3 Kharej IPs, one verdict line, status watching" 'screen | grep -q "2001:db8:1::1" && screen | grep -q "198.51.100.113 " && screen | grep -q "203.0.113.67 " && [ "$(screen | grep -c "lossy on every")" = 1 ] && screen | grep -q "3 Iran IPs lossy on every Kharej IP (13–14%)" && screen | grep -q "● watching" && ! screen | grep -q "Verdict:"'
 done
 # lbauto3: a report older than 15 s (or the edge's "report stale") is shown as
 # stale and its figures are not used; a Kharej-IP verdict reads as one line.
@@ -378,7 +385,7 @@ json.dump(m, open(sys.argv[1], "w"))
 PY
 printf '[{"unit": "hs2-x", "ip": "203.0.113.72", "until": %s, "prior": []}]\n' $(( $(date +%s) + 7200 )) > "$T/lb-park-hs2-x.json"
 printf '%-40s cuts: %d\n' '198.51.100.113>203.0.113.73' 3 '203.0.113.67>203.0.113.73' 1 > "$T/cuts.txt"
-out=$(COLUMNS=200 HS2_PARK_DIR="$T" run '9\n\n0\n')
+out=$(COLUMNS=200 HS2_PARK_DIR="$T" run '9\na\n\n0\n')
 check "MTU: median, '(min N)' when a link is lower, low MTU flagged (main view)" 'pscreen | grep -q "IRAN IP .*│ LOSS % RTT ms MTU  *│ CUTS STATE" && pscreen | grep -q "2001:db8…:94d2 .* 1500 (min 1076) │  *0 ok" && pscreen | grep -q "203.0.113.71 .* 1200  *│  *0 lowered, low MTU 1200" && screen | grep -qF "${R}1200 "'
 check "cuts in 24 h per IP, either pair order (main view)" 'pscreen | grep -q "203.0.113.73 .*│  *4 ↑ loss 11%, lowered" && pscreen | grep -q "198.51.100.113 .*│  *3 .*lowered"'
 check "parked IPs on one line" 'pscreen | grep -q "parked: 203.0.113.72 until [0-9][0-9]:[0-9][0-9]"'
@@ -393,7 +400,7 @@ cli(){ sed -i "s/\"updated\": [0-9]*/\"updated\": $(date +%s)/" "$T/st.json"
   bash -c 'set -euo pipefail; TD=$1; source "$TD/core.sh" >/dev/null 2>&1; set +e; HS2_DIED=1; CFG_DIR=$TD; UNIT_DIR=$TD/units; BIN=$TD/bin/hs2
   status_path(){ echo "$TD/st.json"; }; shift; lb_live_cli "$@"' _ "$T" "$@" 2>&1; }
 out=$(LANG=C.UTF-8 COLUMNS=140 cli x --once); rc=$?
-check "hs2-menu lb x --once: one frame, no terminal needed" '[ $rc = 0 ] && pscreen | grep -q "hs2-x · Iran side, listens" && pscreen | grep -q "IRAN IP .*STREAMS" && ! echo "$out" | grep -qF "$CLR"'
+check "hs2-menu lb x --once: one frame, no terminal needed" '[ $rc = 0 ] && pscreen | grep -q "hs2-x · Iran side, listens" && pscreen | grep -q "IRAN IP .*LINKS" && ! echo "$out" | grep -qF "$CLR"'
 out=$(LANG=C.UTF-8 cli --once --view paths); rc=$?
 check "hs2-menu lb --once: the only lb tunnel is picked; --view paths" '[ $rc = 0 ] && echo "$out" | grep -q "THIS SERVER"'
 out=$(cli nosuch --once); rc=$?

@@ -13,6 +13,7 @@ import (
 
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/censor"
 	"github.com/hosseintaghipoursori-alt/hs2-tunnel/obfs"
+	"github.com/hosseintaghipoursori-alt/hs2-tunnel/touaddr"
 	"github.com/xtaci/smux"
 )
 
@@ -266,7 +267,7 @@ func newSession(conn net.Conn, server bool, sampler *obfs.LengthSampler, meter *
 	if meter != nil {
 		meter.path = connPathKey(conn) // before the link is shared: no race
 		meter.direct = isDirectConn(conn, !server)
-		meter.udp = insideTou(conn)
+		meter.udp, meter.gre = insideTou(conn), touaddr.InGRE(conn)
 		c = &meteredConn{Conn: c, m: meter}
 	}
 	w := &watchConn{Conn: c}

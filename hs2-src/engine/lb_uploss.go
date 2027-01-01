@@ -415,12 +415,43 @@ func (u *lbUpState) fold(set, share, factor, loss map[string]float64, cut map[st
 	}
 }
 
+// p62 (HS2_P62_THINLAST, on with HS2_LB_UPLOSS; =0 off): a path the upload
+// judge holds under half its weight, and this pick did not draw, ranks after
+// every other path even when their links are pressed.
+//
+// Stage 56: with the key on, downloads started while IPv6 lost 20 % both ways
+// stalled up to 40 s, none with it off. pickKey compares pressed before the
+// drawn path. upDivPick moves the second light subs off the thinned path onto
+// the others, so theirs were the links at the burst cap and the thinned
+// path's the only unpressed ones: new connections went there against the
+// draw, until the exit's own cut put it last (steerCutNewLocked). A download
+// left on one lossy sub stays under the stripe's growth rate and never leaves.
+//
+// The path keeps its drawn share, so it is still read. While the
+// concentration cap lifts the verdicts it is not held last (it has to carry
+// its part). Caller holds m.mu.
+var lbUpThinLast = envBoolDefault("HS2_P62_THINLAST", true)
+
+// lbUpThinHeld counts links ranked last by it (upthin in the l517 log line).
+var lbUpThinHeld atomic.Uint64
+
+func (m *LinkManager) upThinLastLocked(ml *managedLink, rank uint8) bool {
+	if rank != 2 || !lbUpThinLast || m.steer == nil || !m.steer.active || m.steer.up == nil || m.steer.up.lifted {
+		return false
+	}
+	if _, thin := m.steer.up.eff[mlPath(ml)]; !thin {
+		return false
+	}
+	lbUpThinHeld.Add(1)
+	return true
+}
+
 // upDivLogPart is lbUpDivKept for the l517 log line ("" with the key off).
 func upDivLogPart() string {
 	if !lbUpLoss {
 		return ""
 	}
-	return fmt.Sprintf(" updiv %d", lbUpDivKept.Load())
+	return fmt.Sprintf(" updiv %d upthin %d", lbUpDivKept.Load(), lbUpThinHeld.Load())
 }
 
 // lift is how far (0..1) every verdict's weight is raised toward 1 so that no

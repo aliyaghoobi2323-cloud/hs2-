@@ -2,6 +2,7 @@ package tou
 
 import (
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -50,6 +51,7 @@ const (
 	switchMinSegs = 200              // fewer TCP segments in the window say nothing
 	udpSettle     = 2 * time.Second  // usable this long before its first use
 	udpResettle   = 30 * time.Second // ... after it died once
+	steadyUp      = 5 * time.Minute  // an opening shorter than this is a flap (Switch.backoff)
 	dialBad       = time.Minute      // hs2 not reachable inside a usable carrier
 	dialDeadIn    = 15 * time.Second // a carrier found dead this soon after a failed dial explains it
 	rxFresh       = 1500 * time.Millisecond
@@ -129,6 +131,59 @@ type Switch struct {
 	bytes [2]float64 // of the users by side, halved every few windows
 	bytAt time.Time
 	win   time.Duration // the window of the last Tick
+
+	// Of a path with two carriers (Tick3, switch3.go).
+	GRE    bool // this one is GRE
+	deaths int  // while in use, forgotten after deathsFor
+	diedAt time.Time
+	left   int // for the other carrier, which had no bad side (oneSided)
+	leftAt time.Time
+	fails  int       // TCP probes in a row that did not get through (on the UDP one)
+	failAt time.Time // the first of them began
+
+	flaps  int       // openings that did not last steadyUp, in use or not
+	flapAt time.Time // the last of them ended
+	shut   time.Time // the carrier does not get through since; a short opening does not end it
+	opened time.Time // it gets through since
+}
+
+// viaFlap: HS2_VIA_FLAP=0: a carrier that opens for seconds again and again
+// waits no longer than after one death, and a restart forgets its deaths.
+var viaFlap = os.Getenv("HS2_VIA_FLAP") != "0"
+
+// backoff doubles a wait for the second short opening and each after it.
+func (s *Switch) backoff(d time.Duration) time.Duration {
+	if !viaFlap {
+		return d
+	}
+	return d << min(max(s.flaps-1, 0), 3)
+}
+
+// Shut is since when the carrier does not get through (zero: it does), and how
+// often it opened for a short time only.
+func (s *Switch) Shut() (since time.Time, flaps int) { return s.shut, s.flaps }
+
+// Settle is how long a fixed carrier must be open before its next use.
+func (s *Switch) Settle() time.Duration {
+	if s.died || viaFlap && s.flaps > 0 {
+		return s.backoff(udpResettle)
+	}
+	return udpSettle
+}
+
+// Restore takes over what Shut said in the process before.
+func (s *Switch) Restore(now, shut time.Time, flaps int) {
+	if viaFlap {
+		s.shut, s.flaps, s.flapAt, s.died = shut, flaps, now, !shut.IsZero() && !s.On
+	}
+}
+
+// TCPShut is since when plain TCP lets nothing through, zero: it does.
+func (s *Switch) TCPShut(now time.Time) time.Time {
+	if s.tcpDead(now) {
+		return s.failAt
+	}
+	return time.Time{}
 }
 
 // Moved notes the users' bytes on the path, whatever carried them.
@@ -260,35 +315,11 @@ func (s *Switch) UDPLoss(now time.Time, c AutoConf) float64 {
 // Tick decides. via: tcp, udp, gre (as udp) or auto; usable: the carrier's health now;
 // udpLoss its worse direction's loss in percent. It reports a change.
 func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLoss float64) bool {
-	s.win, s.via = time.Duration(c.WindowS)*time.Second, via
-	if !usable && now.Sub(s.badAt) < dialDeadIn {
-		s.badTill = time.Time{}
-	}
-	usable = usable && !now.Before(s.badTill)
-	if !usable {
-		s.upSince, s.udp, s.uw = time.Time{}, lossWin{}, [2]Win{}
-	} else {
-		if s.upSince.IsZero() {
-			s.upSince = now
-		}
-		s.udp.add(now, 1, udpLoss/100)
-	}
-	loss, full := s.TCPLoss(now, c)
-	if loss >= 0 && loss < c.BackLossPct {
-		if s.good.IsZero() {
-			s.good = now
-		}
-	} else {
-		s.good = time.Time{}
-	}
-	set := func(on bool, f string, a ...any) bool {
-		s.On, s.Since, s.Why = on, now, fmt.Sprintf(f, a...)
-		s.good, s.firstBad = time.Time{}, time.Time{}
-		return true
-	}
+	usable, loss, full := s.health(now, via, c, usable, udpLoss)
+	set := func(on bool, f string, a ...any) bool { return s.set(now, on, fmt.Sprintf(f, a...)) }
 	if s.On && !usable {
 		s.died = true
-		if via == protoGRE {
+		if via == protoGRE || s.GRE {
 			return set(false, "GRE does not get through")
 		}
 		return set(false, "UDP does not get through")
@@ -299,11 +330,7 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	}
 	switch via {
 	case "udp", protoGRE:
-		need := udpSettle
-		if s.died {
-			need = udpResettle
-		}
-		if !s.On && up >= need {
+		if !s.On && up >= s.Settle() {
 			return set(true, "set to %s", via)
 		}
 		return false
@@ -317,10 +344,10 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 	if !s.Since.IsZero() && now.Sub(s.Since) < time.Duration(c.HoldS)*time.Second {
 		return false
 	}
-	u := s.UDPLoss(now, c)
+	u, word := s.UDPLoss(now, c), s.word()
 	if !s.On {
-		if full && loss >= c.LossPct && up >= time.Duration(c.WindowS)*time.Second && u >= 0 && u <= loss*c.Better {
-			return set(true, "TCP loses %.1f%%, UDP %.1f%%", loss, u)
+		if full && loss >= c.LossPct && up >= s.backoff(time.Duration(c.WindowS)*time.Second) && u >= 0 && u <= loss*c.Better {
+			return set(true, "TCP loses %.1f%%, %s %.1f%%", loss, word, u)
 		}
 		return false
 	}
@@ -328,7 +355,63 @@ func (s *Switch) Tick(now time.Time, via string, c AutoConf, usable bool, udpLos
 		return set(false, "TCP healthy for %ds (loss %.1f%%)", c.BackS, loss)
 	}
 	if full && loss >= 0 && u >= c.LossPct && loss <= u*c.Better {
-		return set(false, "UDP loses %.1f%%, TCP %.1f%%", u, loss)
+		return set(false, "%s loses %.1f%%, TCP %.1f%%", word, u, loss)
 	}
 	return false
+}
+
+func (s *Switch) word() string {
+	if s.GRE {
+		return "GRE"
+	}
+	return "UDP"
+}
+
+func (s *Switch) set(now time.Time, on bool, why string) bool {
+	s.On, s.Since, s.Why = on, now, why
+	s.good, s.firstBad = time.Time{}, time.Time{}
+	return true
+}
+
+// health takes in what the last second said: whether the carrier can be used,
+// and TCP's loss.
+func (s *Switch) health(now time.Time, via string, c AutoConf, usable bool, udpLoss float64) (ok bool, loss float64, full bool) {
+	s.win, s.via = time.Duration(c.WindowS)*time.Second, via
+	if !usable && now.Sub(s.badAt) < dialDeadIn {
+		s.badTill = time.Time{}
+	}
+	switch { // the carrier by itself, whatever the dials inside it say
+	case usable && s.opened.IsZero():
+		s.opened = now
+	case usable && now.Sub(s.opened) >= udpResettle:
+		s.shut = time.Time{}
+	case !usable:
+		if !s.opened.IsZero() && now.Sub(s.opened) < steadyUp {
+			s.flaps, s.flapAt = s.flaps+1, now
+		}
+		if s.opened = (time.Time{}); s.shut.IsZero() {
+			s.shut = now
+		}
+	}
+	usable = usable && !now.Before(s.badTill)
+	if s.flaps > 0 && now.Sub(s.flapAt) > deathsFor {
+		s.flaps = 0
+	}
+	if !usable {
+		s.upSince, s.udp, s.uw = time.Time{}, lossWin{}, [2]Win{}
+	} else {
+		if s.upSince.IsZero() {
+			s.upSince = now
+		}
+		s.udp.add(now, 1, udpLoss/100)
+	}
+	loss, full = s.TCPLoss(now, c)
+	if loss >= 0 && loss < c.BackLossPct {
+		if s.good.IsZero() {
+			s.good = now
+		}
+	} else {
+		s.good = time.Time{}
+	}
+	return usable, loss, full
 }

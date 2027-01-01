@@ -40,7 +40,8 @@ func TestViaValidate(t *testing.T) {
 		try(ir, func(l *lbConfig) { l.Iran[1].Via = v }, true, "via "+v)
 	}
 	try(ir, func(l *lbConfig) { l.Iran[1].Via = "quic" }, false, "unknown via")
-	try(ir, func(l *lbConfig) { l.Iran[1] = lbIP{IP: "2001:db8::2", Weight: 50, Via: "gre"} }, false, "gre on IPv6")
+	try(ir, func(l *lbConfig) { l.Iran[1] = lbIP{IP: "2001:db8::2", Weight: 50, Via: "gre"} }, true, "gre on IPv6")
+	try(ir, func(l *lbConfig) { l.Iran[1] = lbIP{IP: "auto6", Weight: 50, Via: "gre"} }, true, "gre on auto6")
 	try(kh, func(l *lbConfig) { l.UDPListen = &lbUDPListen{Port: 7000, GRE: true} }, true, "gre listen")
 	try(ir, func(l *lbConfig) { l.UDPAuto = &tou.AutoConf{LossPct: 99} }, false, "limit")
 	try(ir, func(l *lbConfig) { l.UDPListen = &lbUDPListen{Port: 1} }, false, "listen on Iran")
@@ -153,7 +154,8 @@ func TestViaText(t *testing.T) {
 		p    engine.LBPathView
 		want string
 	}{{engine.LBPathView{Links: 4}, "-"}, {engine.LBPathView{Via: "tcp", Links: 4}, "TCP"}, {engine.LBPathView{Via: "udp", Links: 4, UDP: 4}, "UDP"},
-		{engine.LBPathView{Via: "udp", Links: 4}, "UDP (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 4}, "GRE"}, {engine.LBPathView{Via: "gre", Links: 4}, "GRE (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 3}, "GRE (GRE 3/4)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 1}, "auto (UDP 1/4)"}, {engine.LBPathView{Via: "auto", Links: 4}, "auto (TCP)"}} {
+		{engine.LBPathView{Via: "udp", Links: 4}, "UDP (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 4}, "GRE"}, {engine.LBPathView{Via: "gre", Links: 4}, "GRE (TCP)"}, {engine.LBPathView{Via: "gre", Links: 4, UDP: 3}, "GRE (GRE 3/4)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 1}, "auto (UDP 1/4)"}, {engine.LBPathView{Via: "auto", Links: 4}, "auto (TCP)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 4}, "auto (UDP)"}, {engine.LBPathView{Via: "auto", Links: 4, UDP: 4, GRE: 4}, "auto (GRE)"},
+		{engine.LBPathView{Via: "auto", Links: 4, UDP: 3, GRE: 2}, "auto (UDP+GRE 3/4)"}} {
 		if got := lbViaText(c.p); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.p, got, c.want)
 		}
@@ -254,7 +256,7 @@ func TestTouSaveOffLock(t *testing.T) {
 func TestTouNoteSentFirstCounts(t *testing.T) {
 	c, _ := tou.AutoConf{WindowS: 20}.Norm()
 	now := time.Unix(1e9, 0)
-	r := &touRun{sw: newSwitch()}
+	r := &touRun{sw: newSwitch(engine.TouPair{})}
 	step := func(n int, cur [2]uint64, pct float64) {
 		for range n {
 			now = now.Add(time.Second)
@@ -272,7 +274,7 @@ func TestTouNoteSentFirstCounts(t *testing.T) {
 	if _, u := r.sw.Sides(now, c); u[1] < 21 || u[1] > 23 {
 		t.Fatal(u)
 	}
-	r = &touRun{sw: newSwitch()}
+	r = &touRun{sw: newSwitch(engine.TouPair{})}
 	step(60, [2]uint64{}, 12)
 	if _, u := r.sw.Sides(now, c); u[0] < 11 || u[0] > 13 {
 		t.Fatalf("an older service: %v", u)
@@ -324,14 +326,20 @@ func TestGREBesideUDP(t *testing.T) {
 	if !strings.Contains(x, "/%i.gre.json") || !strings.Contains(x, "CAP_NET_RAW") || strings.Contains(touKinds[0].text("/x/hs2"), "CAP_NET_RAW") {
 		t.Fatal(x)
 	}
+	if x := touKinds[2].text("/x/hs2"); !strings.Contains(x, "/%i.gre6.json") || !strings.Contains(x, "CAP_NET_RAW") || touKinds[2].unit("/etc/hs2/a.json") != "hs2-tougre6@a.service" {
+		t.Fatal(x)
+	}
 	ir, kh := touTestIran(), touTestIran()
 	ir.LB.Iran[0].Via, kh.Mode, kh.LB.UDPListen = "gre", "listen", &lbUDPListen{Port: 7000, GRE: true}
+	a4, a6, g6 := touTestIran(), touTestIran(), touTestIran() // auto: GRE's service too
+	g6.LB.Iran[0] = lbIP{IP: "2001:db8::2", Weight: 50, Via: "gre"}
+	a4.LB.Iran[0].Via, a6.LB.Iran[0] = "auto", lbIP{IP: "auto6", Weight: 50, Via: "auto"}
 	for _, y := range []struct {
-		fc       fileConfig
-		udp, gre bool
-	}{{ir, false, true}, {kh, true, true}, {touTestIran(), false, false}} {
+		fc             fileConfig
+		udp, gre, gre6 bool
+	}{{ir, false, true, false}, {kh, true, true, true}, {touTestIran(), false, false, false}, {a4, true, true, false}, {a6, true, false, true}, {g6, false, false, true}} {
 		b, _ := json.Marshal(y.fc)
-		if touKinds[0].wanted(b) != y.udp || touKinds[1].wanted(b) != y.gre {
+		if touKinds[0].wanted(b) != y.udp || touKinds[1].wanted(b) != y.gre || touKinds[2].wanted(b) != y.gre6 {
 			t.Errorf("wanted %+v", y)
 		}
 	}

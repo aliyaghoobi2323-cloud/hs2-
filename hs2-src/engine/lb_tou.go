@@ -44,9 +44,12 @@ var touBlockLost atomic.Uint64
 // every link of a reverse tunnel, so it decides) what is.
 type TouBlock struct {
 	// Iran
-	Want map[string]string  `json:"want,omitempty"` // its address -> udp | auto | gre
-	Auto *tou.AutoConf      `json:"auto,omitempty"`
-	Loss map[string]float64 `json:"loss,omitempty"` // path -> UDP loss of what Iran sends, %
+	Want map[string]string `json:"want,omitempty"` // its address -> udp | auto | gre
+	Auto *tou.AutoConf     `json:"auto,omitempty"`
+	// Auto3: it can have two carriers on a path (TouPair.Alt)
+	Auto3 bool               `json:"auto3,omitempty"`
+	GRE6  bool               `json:"gre6,omitempty"` // ... on an IPv6 path too
+	Loss  map[string]float64 `json:"loss,omitempty"` // path -> UDP loss of what Iran sends, %
 	// Up: what Iran's plain links sent and resent (lb_dirauto.go), "iranIP>exitIP"
 	// -> reverse links' segments, resent, direct links' segments, resent since
 	// UpID, the start of its process (0: a side that does not count).
@@ -67,15 +70,22 @@ type TouPair struct {
 	UDP string `json:"udp"` // Kharej's outer ip:port
 	// Proto "gre": IP protocol 47 between UDP's address and I, the port unused
 	Proto string `json:"proto,omitempty"`
-	KIn   string `json:"k_in"`          // inner addresses
-	IIn   string `json:"i_in"`          //
-	MTU   int    `json:"mtu,omitempty"` // outer
-	On    bool   `json:"on,omitempty"`  // new links go through it now
-	Why   string `json:"why,omitempty"` // of the last change
-	At    int64  `json:"at,omitempty"`  // its time, unix s
-	Loss  string `json:"loss,omitempty"`
+	// Alt: the GRE carrier beside the UDP one of an "auto" path
+	Alt  bool   `json:"alt,omitempty"`
+	KIn  string `json:"k_in"`          // inner addresses
+	IIn  string `json:"i_in"`          //
+	MTU  int    `json:"mtu,omitempty"` // outer
+	On   bool   `json:"on,omitempty"`  // new links go through it now
+	Why  string `json:"why,omitempty"` // of the last change
+	At   int64  `json:"at,omitempty"`  // its time, unix s
+	Loss string `json:"loss,omitempty"`
 	// Kharej's carrier refuses Iran's hellos: Iran's clock is this many seconds behind
 	Clock int64 `json:"clock,omitempty"`
+	// Shut: the carrier does not get through since (unix s), Flaps: how often it
+	// opened for a short time only, TCPShut: plain TCP lets nothing through since
+	Shut    int64 `json:"shut,omitempty"`
+	Flaps   int   `json:"flaps,omitempty"`
+	TCPShut int64 `json:"tcp_shut,omitempty"`
 }
 
 // SetTou connects the carrier block (before the tunnel starts): mine builds
@@ -202,7 +212,15 @@ var (
 // that; they take no new connections at once, and again when it is back.
 var LBUDPDead func(path string) bool
 
+// LBCarrierDead and LBCarrierLeft (Iran, set as LBUDPDead) tell a path's two
+// carriers apart (via=auto with GRE): is the one of a link (gre: GRE, else
+// UDP) down now; do the path's new links go over the other one.
+var LBCarrierDead, LBCarrierLeft func(path string, gre bool) bool
+
 func deadCarrier(m *linkMeter) bool {
+	if LBCarrierDead != nil && LBUDPDead != nil && m != nil && m.udp {
+		return LBCarrierDead(m.path, m.gre)
+	}
 	return LBUDPDead != nil && m != nil && m.udp && LBUDPDead(m.path)
 }
 
@@ -223,22 +241,29 @@ func wrongCarrier(m *linkMeter) bool {
 		return false
 	}
 	udp, known := LBUDPWant(m.path)
-	return known && udp != m.udp
+	return known && (udp != m.udp || udp && LBCarrierLeft != nil && LBCarrierLeft(m.path, m.gre))
 }
 
 // SetCarrier tells the balancer what carries a path's new links. On a change
 // everything it measured there was about the other carrier: the path starts
 // afresh, and links still on the other one do not count for it any more.
-func (b *LB) SetCarrier(name string, udp bool) {
+func (b *LB) SetCarrier(name string, udp bool, gre ...bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.carrier[name] == udp {
+	g := udp && len(gre) > 0 && gre[0]
+	if b.carrier[name] == udp && b.carrierGRE[name] == g {
 		return
 	}
 	if b.carrier == nil {
 		b.carrier = map[string]bool{}
 	}
 	b.carrier[name] = udp
+	if g != b.carrierGRE[name] {
+		if b.carrierGRE == nil {
+			b.carrierGRE = map[string]bool{}
+		}
+		b.carrierGRE[name] = g
+	}
 	delete(b.acc2, name)
 	delete(b.judgeCool, name)
 	if b.judge != nil {
@@ -253,10 +278,18 @@ func (b *LB) SetCarrier(name string, udp bool) {
 	}
 }
 
+// onCarrierLocked: a link runs over what carries its path's new links.
+func (b *LB) onCarrierLocked(name string, m *linkMeter) bool {
+	return m.udp == b.carrier[name] && (!m.udp || m.gre == b.carrierGRE[name])
+}
+
 // TurnCarrier closes one idle link that runs over the other carrier than its
 // path uses now (see TurnLinks). warm: the path keeps its plain links.
-func (b *LB) TurnCarrier(udp func(p LBPath) bool, warm func(path string) bool) string {
-	return b.turnIdle(func(p LBPath) (bool, bool) { return udp(p), true }, func(m *linkMeter) (bool, bool) { return m.udp, m.udp || !warm(m.path) })
+// left (may be nil): a link in a carrier runs in the path's other one.
+func (b *LB) TurnCarrier(udp func(p LBPath) bool, warm func(path string) bool, left func(path string, gre bool) bool) string {
+	return b.turnIdle(func(p LBPath) (bool, bool) { return udp(p), true }, func(m *linkMeter) (bool, bool) {
+		return m.udp && (left == nil || !left(m.path, m.gre)), m.udp || !warm(m.path)
+	})
 }
 
 // LinkCount is one live link's TCP counters.
@@ -264,6 +297,7 @@ type LinkCount struct {
 	Link         any
 	Path         string
 	UDP          bool
+	GRE          bool // of UDP: inside GRE
 	Segs, Resent uint64
 
 	Key      string // "exitIP>iranIP" of its socket
@@ -281,7 +315,7 @@ func (b *LB) LinkCounts() []LinkCount {
 	var ls []one
 	for k, h := range b.hooks {
 		if i, ok := b.held[k]; ok && h.mtr != nil && h.stats != nil {
-			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp, Key: h.mtr.path, Direct: h.mtr.direct, Down: h.mtr.wrBytes.Load(), Up: h.mtr.rdBytes.Load()}, h.stats})
+			ls = append(ls, one{LinkCount{Link: k, Path: b.paths[i].Name(), UDP: h.mtr.udp, GRE: h.mtr.gre, Key: h.mtr.path, Direct: h.mtr.direct, Down: h.mtr.wrBytes.Load(), Up: h.mtr.rdBytes.Load()}, h.stats})
 		}
 	}
 	b.mu.Unlock()

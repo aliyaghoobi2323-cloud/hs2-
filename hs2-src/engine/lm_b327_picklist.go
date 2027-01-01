@@ -173,7 +173,7 @@ func (m *LinkManager) b327Key(ml *managedLink, drawn string) (pickKey, int32, bo
 	k.heavy = pickClass && (ml.heavy > 0 || stripeOn(ml))
 	k.pressed = k.pressed || stripeGuardPressed(ml)
 	k.path = m.steerRankLocked(ml, drawn)
-	k.cutNew = m.steerCutNewLocked(ml)
+	k.cutNew = m.steerCutNewLocked(ml) || m.upThinLastLocked(ml, k.path)
 	if stripeOn(ml) {
 		k.path = stripeSteerRank
 	}
@@ -252,6 +252,7 @@ func (m *LinkManager) pickListTry(drawn string) (*managedLink, int32, bool) {
 		}
 		tk := pickKey{cutNew: t.cutNew.Load(), pressed: t.pressed.Load(), heavy: t.heavy.Load(), load: int(t.load.Load())}
 		tk.path = m.steerRankLocked(tm, drawn)
+		tk.cutNew = tk.cutNew || m.upThinLastLocked(tm, tk.path)
 		if tk.classLess(best) {
 			return nil, 0, false
 		}

@@ -401,7 +401,7 @@ func (m *LinkManager) pickPlaneTiersFP0(p mPlane, avoid []any, pool *peerInfo, o
 			fp := ml.fpPicks.Load()
 			k := m.planeKeyFP(p, ml, fp)
 			k.pk.path = m.steerRankLocked(ml, drawn)
-			k.pk.cutNew = m.steerCutNewLocked(ml)
+			k.pk.cutNew = m.steerCutNewLocked(ml) || m.upThinLastLocked(ml, k.pk.path)
 			if stripeOn(ml) {
 				k.pk.path = stripeSteerRank // HS2_MCONN_STRIPE: after every path's other links
 			}

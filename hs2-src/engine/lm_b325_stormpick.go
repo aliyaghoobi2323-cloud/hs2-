@@ -140,7 +140,7 @@ func (m *LinkManager) pickStormFP(limit int) (*managedLink, int32) {
 			k.heavy = pickClass && (ml.heavy > 0 || stripeOn(ml))
 			k.pressed = k.pressed || stripeGuardPressed(ml)
 			k.path = m.steerRankLocked(ml, drawn)
-			k.cutNew = m.steerCutNewLocked(ml)
+			k.cutNew = m.steerCutNewLocked(ml) || m.upThinLastLocked(ml, k.path)
 			if stripeOn(ml) {
 				k.path = stripeSteerRank
 			}

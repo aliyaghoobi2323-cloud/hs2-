@@ -10,9 +10,15 @@ const (
 
 func greHead(b []byte) []byte { return binary.BigEndian.AppendUint32(b, greType) }
 
-// greStrip is the datagram inside a received IPv4 packet, nil when it is not
-// one of ours by form.
-func greStrip(b []byte) []byte {
+// greStrip is the datagram inside a received packet, nil when it is not one of
+// ours by form. A raw IPv4 socket gives the IP header too, an IPv6 one never.
+func greStrip(b []byte, v4 bool) []byte {
+	if !v4 {
+		if len(b) < greLen || binary.BigEndian.Uint32(b) != greType {
+			return nil
+		}
+		return b[greLen:]
+	}
 	if len(b) < 20 || b[0]>>4 != 4 {
 		return nil
 	}

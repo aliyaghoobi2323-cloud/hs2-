@@ -69,8 +69,10 @@ func TestGREConf(t *testing.T) {
 	if p := testConf(t, false, true, func(p *PathConfig) { p.Proto = "gre" }); p.innerMTU != 1500-24-overhead || p.local.Port() != 0 || p.remote.Port() != 0 {
 		t.Fatalf("%+v", p)
 	}
-	for _, f := range []func(*PathConfig){func(p *PathConfig) { p.Proto = "ipip" }, func(p *PathConfig) { p.Proto, p.Local = "gre", "0.0.0.0:1" },
-		func(p *PathConfig) { p.Proto, p.Local, p.Remote = "gre", "[2001:db8::1]:1", "[2001:db8::2]:1" }} {
+	if p := testConf(t, false, true, func(p *PathConfig) { p.Proto, p.Local, p.Remote = "gre", "[2001:db8::1]:1", "[2001:db8::2]:1" }); p.innerMTU != 1500-44-overhead || p.local.Port() != 0 {
+		t.Fatalf("IPv6 path: %+v", p)
+	}
+	for _, f := range []func(*PathConfig){func(p *PathConfig) { p.Proto = "ipip" }, func(p *PathConfig) { p.Proto, p.Local = "gre", "0.0.0.0:1" }, func(p *PathConfig) { p.Proto, p.Remote = "gre", "[2001:db8::2]:1" }} {
 		p := PathConfig{Name: "a", Tun: "tou1", Initiate: true, Local: "192.0.2.1:7000", Remote: "192.0.2.2:7001", InnerLocal: "10.77.0.1", InnerPeer: "10.77.0.2", Ports: []uint16{443}}
 		if f(&p); p.check() == nil {
 			t.Errorf("accepted %+v", p)
@@ -281,7 +283,7 @@ func FuzzGREHandle(f *testing.F) {
 	f.Add(append(append([]byte{0x45}, make([]byte, 19)...), append(greHead(nil), d...)...))
 	f.Add(greHead(nil))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		r.handle(greStrip(clone(b)), r.p.remote, now)
+		r.handle(greStrip(clone(b), len(b)%2 == 0), r.p.remote, now)
 		e := r.cur.Load()
 		if len(b) > 1400 {
 			b = b[:1400]

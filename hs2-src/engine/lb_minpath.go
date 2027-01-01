@@ -49,11 +49,11 @@ func (b *LB) setMinDial(f func(n int) int) {
 // ownLinksLocked: path j's links and dials without those that run over the
 // carrier it has left. Caller holds b.mu.
 func (b *LB) ownLinksLocked(j int) int {
-	n, udp := b.curLinksLocked()[j], b.carrier[b.paths[j].Name()]
+	n := b.curLinksLocked()[j]
 	cur := b.curInstLocked() // HS2_LB_ZDUGEN: an older process's link is already left out
 	for k, i := range b.held {
 		if i == j {
-			if h, ok := b.hooks[k]; ok && h.mtr != nil && h.mtr.udp != udp && !zduOlder(h.mtr, cur) {
+			if h, ok := b.hooks[k]; ok && h.mtr != nil && !b.onCarrierLocked(b.paths[j].Name(), h.mtr) && !zduOlder(h.mtr, cur) {
 				n--
 			}
 		}

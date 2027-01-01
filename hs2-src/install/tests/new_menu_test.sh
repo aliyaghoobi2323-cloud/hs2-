@@ -87,15 +87,18 @@ out=$(run 'x\n0\n')
 check "invalid choice survives (menu drawn again)" 'echo "$out" | grep -q "Invalid choice" && [ "$(echo "$out" | grep -c "1) Live dashboard")" -ge 2 ]'
 rm -f "$T/menu.conf"
 out=$(ENTRY=1 run '0\n')
-check "hs2-menu: the new menu is the default (M7)" '! grep -q CLASSIC "$T/calls" && grep -q "^dashboard --header" "$T/calls"'
+check "hs2-menu: the classic menu is the default (stage 68)" 'grep -q CLASSIC "$T/calls"'
 out=$(run '9\n4\n0\n0\n')
-check "settings: default menu → classic" 'grep -qx "default_menu=classic" "$T/menu.conf"'
+check "settings: default menu → new" 'grep -qx "default_menu=new" "$T/menu.conf"'
 out=$(ENTRY=1 run '0\n')
-check "hs2-menu: default_menu=classic opens the classic menu" 'grep -q CLASSIC "$T/calls"'
+check "hs2-menu: default_menu=new opens the new menu" '! grep -q CLASSIC "$T/calls"'
+printf "default_menu=classic\n" > "$T/menu.conf"
 out=$(ENTRY=1 HMENU=new run '0\n')
 check "HS2_MENU=new overrides menu.conf" '! grep -q CLASSIC "$T/calls" && grep -q "^dashboard --header" "$T/calls"'
+printf "default_menu=new\n" > "$T/menu.conf"
 out=$(run '9\n4\n0\n0\n')
-check "settings: default menu → new again" 'grep -qx "default_menu=new" "$T/menu.conf"'
+check "settings: default menu → classic again" 'grep -qx "default_menu=classic" "$T/menu.conf"'
+printf "default_menu=new\n" > "$T/menu.conf"
 out=$(ENTRY=1 HMENU=classic run '0\n')
 check "HS2_MENU=classic overrides menu.conf" 'grep -q CLASSIC "$T/calls"'
 out=$(TLANG=C run '0\n')

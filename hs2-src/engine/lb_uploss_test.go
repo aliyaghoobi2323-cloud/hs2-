@@ -609,3 +609,79 @@ func TestUpLossDefaultOff(t *testing.T) {
 		}
 	}
 }
+
+// p62: the thinned path's links are the only unpressed ones (upDivPick put
+// the second subs on the others): a new connection the draw gave to another
+// path must not land there; drawn, thinned but lifted, or not thinned, it may.
+func TestUpLossThinPathNotTakenForPressure(t *testing.T) {
+	withAuto2(t)
+	o, ol := lbUpThinLast, b327PickList.Load()
+	t.Cleanup(func() { lbUpThinLast = o; b327PickList.Store(ol) })
+	const v = "v>y"
+	for _, c := range []struct {
+		name                    string
+		fix, thin, lifted, drew bool
+		pressed                 bool
+		wantV                   bool
+	}{
+		{"off: the stage 56 fault", false, true, false, false, true, true},
+		{"on", true, true, false, false, true, false},
+		{"on, others free", true, true, false, false, false, false},
+		{"on, drawn", true, true, false, true, true, true},
+		{"on, lifted", true, true, true, false, true, true},
+		{"on, not thinned by the upload judge", true, false, false, false, true, true},
+	} {
+		for _, how := range []string{"scan", "list", "plane"} {
+			lbUpThinLast = c.fix
+			b327PickList.Store(how == "list")
+			m, _ := pathLinks("a>x", "a>x", "b>x", "b>x", v, v)
+			for _, ml := range m.links[:4] {
+				ml.pressed = c.pressed
+			}
+			st := newSteerState()
+			st.active, st.up = true, newUpState(func(string, ...any) {})
+			st.repShare = map[string]float64{"a>x": 50, "b>x": 50, v: 0}
+			if c.drew {
+				st.repShare = map[string]float64{"a>x": 0, "b>x": 0, v: 1e6}
+			}
+			st.repFactor = map[string]float64{"a>x": 1, "b>x": 1, v: 0.05}
+			st.repCut, st.repLoss = map[string]bool{}, map[string]float64{v: 0.08}
+			if c.thin {
+				st.up.eff = map[string]float64{v: 0.05}
+			}
+			st.up.lifted = c.lifted
+			m.steer = st
+			m.mu.Lock()
+			m.b327FacTickLocked()
+			m.steerGen.Add(1)
+			n := 0
+			for range 200 {
+				var ml *managedLink
+				switch how {
+				case "scan":
+					ml, _ = m.pickLockedFP(0)
+				case "list":
+					ml, _, _ = m.pickListFP()
+				case "plane":
+					if c.drew {
+						continue // a light sub is never drawn to a path this low
+					}
+					ml, _ = m.pickPlaneTiersFP(planeLight, nil, nil, nil)
+				}
+				if ml == nil {
+					t.Fatalf("%s/%s: no pick", c.name, how)
+				}
+				if mlPath(ml) == v {
+					n++
+				}
+			}
+			m.mu.Unlock()
+			if how == "plane" && c.drew {
+				continue
+			}
+			if got := n > 50; got != c.wantV || !c.wantV && n > 5 {
+				t.Errorf("%s/%s: %d of 200 on the thinned path, want it=%v", c.name, how, n, c.wantV)
+			}
+		}
+	}
+}

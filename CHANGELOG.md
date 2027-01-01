@@ -22,6 +22,33 @@ rel69r-rc15p6 the release publishes the exact production bytes, which are built
 with cgo and are dynamically linked against glibc (`libc.so.6`,
 `/lib64/ld-linux-x86-64.so.2`).
 
+## rel69r-rc15p35 — GitHub release 2027-01-01: auto chooses between TCP, UDP and GRE, also on IPv6; a new classic menu
+
+All changes since rel69r-rc15p33 (`108a9d60`); rc15p34 was not published. No wire change on the links. Build stamp `rel69r-rc15p35`.
+
+### auto sees a carrier that loses one way only (rc15p35)
+
+- `via: auto` with both carriers: UDP that loses 5 % or more of one direction gives way to GRE (and GRE to UDP) when the other carrier loses at most half of that, 2 points less at least, and is no worse in either direction. Until now only the loss weighed by bytes counted, which hides a bad upload: seen in production, UDP over IPv6 lost 9.4 % of the uploads, 1.8 % weighed, GRE beside it 0 %, and auto stayed on UDP. Against TCP the weighed loss decides as before. Going back to a carrier left for this waits twice as long each time (10 to 40 min, forgotten after 2 h), as an idle carrier does not show what only load loses. `HS2_VIA_SIDE=0` (Kharej): as before. No wire change.
+
+### GRE over IPv6; upgrade without a carrier restart (rc15p34)
+
+- `via: auto` on an IPv6 address (and `auto6`) chooses between TCP, UDP and GRE as on IPv4, once both sides run this version (Iran says so in its advert: `gre6`) and Kharej has `udp-listen --gre`. Else TCP and UDP only, as before. `HS2_VIA_GRE6=0` on either side: GRE in auto on IPv4 only.
+- GRE over IPv6 has its own file (`tou/NAME.gre6.json`) and service (`hs2-tougre6@NAME`): a running GRE or UDP carrier of an older hs2 is neither restarted nor given a path it refuses. After the upgrade run `hs2 lb udp-listen -u U --gre` on Kharej and `hs2 lb via -u U --ip IP6 auto` on Iran once: they install it, also when nothing in the config changes.
+- A carrier that opens for seconds again and again (a route that lets GRE or UDP through for 7 s every few minutes): an opening shorter than 5 minutes doubles the wait for the next use from the second on, 30 s to 4 min for `via: udp|gre` and 60 s to 8 min for auto; forgotten after half an hour. It is remembered over an upgrade. `HS2_VIA_FLAP=0` (Kharej): as before, 30 s or 60 s each time, and after a restart 2 s.
+- `hs2 lb show` and the status JSON say since when each carrier does not get through (`closed_since`), how often it opened for a short time only (`short_openings`) and, for auto, since when plain TCP lets nothing through (`tcp_closed_since`).
+- Iran says that it can have two carriers on a path also once no address is on auto: when the last one left auto for gre or udp, its GRE carrier in use ended at once (4 s without a carrier).
+- `HS2_P62_THINLAST` (Iran, on, `=0` off, only with `HS2_LB_UPLOSS`, which stays off): a path the upload judge holds below half of its weight comes after all others in a new connection's choice unless the draw fell on it, also when the links of the others are at their burst limit. Cause and fix of the stalled downloads of stage 56.
+
+### auto with three carriers
+
+- `via: auto` on an IPv4 address, with `udp-listen --gre` on Kharej, keeps a UDP and a GRE carrier ready and measures all three. TCP while it is well. While it loses packets, the healthier carrier (UDP unless GRE loses clearly less: GRE costs twice the CPU). A carrier counts only after it ran without a break with enough packets counted both ways: a filter that passes a flow's first packets does not fool it. The carrier in use dies: straight to the other one.
+- TCP that lets nothing through (two failed probes in a row over 10 s, nothing heard on its links) is acted on at once, not after the loss window. Back to TCP only after `--back-after` seconds of data that really crossed it.
+- Status: `auto (GRE)`, one line per carrier with its loss, why and since when.
+- Menu: the classic menu is the default again and has a new layout: tunnels with their live state first (`t1`, `t2`, …, `l` live view) and a
+  **Paths** page (tunnel page, key `e`) for the protocol and direction of each address, in eight checked steps with undo on failure or Ctrl-C.
+  The other menu: key `n` or `hs2-menu --new`.
+- IPv6 (until rc15p34), a Kharej without `--gre`, an older hs2 on either side, or `HS2_VIA_AUTO3=0`: TCP and UDP only, decided as before. `via: udp|gre|tcp` unchanged.
+
 ## rel69r-rc15p33 — GitHub release 2027-01-01: rel69r-rc15p32 + small messages no longer wait behind a slow link + carrier over GRE
 
 Source = branch p60-gre (code `003b4da3`, on p58-rc15p33r9 `a6b478a5`), since rel69r-rc15p32 `15cf4cf7`. Build stamp `rel69r-rc15p33gre`.

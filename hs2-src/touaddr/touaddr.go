@@ -34,6 +34,38 @@ func Set(inner, outer netip.Addr) {
 	cur.Store(&m)
 }
 
+var gres atomic.Pointer[map[netip.Addr]bool]
+
+// SetGRE notes whether the carrier of an inner address is GRE, not UDP. The
+// same inner address may change its carrier; links look at it when they start.
+func SetGRE(inner netip.Addr, gre bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	m := map[netip.Addr]bool{}
+	if p := gres.Load(); p != nil {
+		if (*p)[inner.Unmap()] == gre {
+			return
+		}
+		for k, v := range *p {
+			m[k] = v
+		}
+	} else if !gre {
+		return
+	}
+	m[inner.Unmap()] = gre
+	gres.Store(&m)
+}
+
+// InGRE reports whether c runs inside a GRE carrier.
+func InGRE(c net.Conn) bool {
+	p := gres.Load()
+	if p == nil || !Inside(c) {
+		return false
+	}
+	ip, _ := netip.AddrFromSlice(c.LocalAddr().(*net.TCPAddr).IP)
+	return (*p)[ip.Unmap()]
+}
+
 // Outer is the address a stands for (a itself when it is no inner one).
 func Outer(a netip.Addr) (netip.Addr, bool) {
 	p := cur.Load()

@@ -47,6 +47,7 @@ type LBPathView struct {
 	Direct   int      `json:"direct_links,omitempty"`  // ... of them dialed by the Iran side (l689)
 	Dir      string   `json:"dir,omitempty"`           // configured direction, when this side knows it (l689)
 	UDP      int      `json:"udp_links,omitempty"`     // ... of them inside a TCP-over-UDP carrier (lb_tou.go)
+	GRE      int      `json:"gre_links,omitempty"`     // ... of those: the carrier is GRE
 	Via      string   `json:"via,omitempty"`           // configured carrier, when this side knows it: tcp | udp | auto
 	Serving  int      `json:"serving"`                 // ... taking new connections
 	Users    int      `json:"users"`                   // user connections on it
@@ -102,6 +103,7 @@ type pathLink struct {
 	rx, tx        uint64 // payload bytes this side received / sent
 	users         int
 	direct        bool // l689: the Iran side dialed it
+	gre           bool // ... of GRE
 	udp           bool // inside a TCP-over-UDP carrier (lb_tou.go)
 	ts            tcpStat
 	tsOK          bool
@@ -258,6 +260,9 @@ func (v *pathView) build(defs []LBPathView, links []pathLink) ([]LBPathView, *LB
 		}
 		if l.udp {
 			r.UDP++
+		}
+		if l.gre {
+			r.GRE++
 		}
 		r.Users += l.users
 		if l.serving {
@@ -512,7 +517,7 @@ func meterLinks(ms []*linkMeter, keyOf func(*linkMeter) string) []pathLink {
 		}
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: m, path: k, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp}
+			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp, gre: m.gre}
 		if m.tcp != nil {
 			pl.ts, pl.tsOK = tcpStats(m.tcp)
 		}
@@ -588,7 +593,7 @@ func (b *LB) viewLinks() []pathLink {
 		m := x.h.mtr
 		lo, re := pathIPs(m.path)
 		pl := pathLink{key: x.key, path: x.path, local: lo, remote: re, rx: m.rdBytes.Load(), tx: m.wrBytes.Load(),
-			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp}
+			users: int(m.users.Load()), serving: true, direct: m.direct, udp: m.udp, gre: m.gre}
 		if x.h.stats != nil {
 			pl.ts, pl.tsOK = x.h.stats()
 		}
@@ -629,7 +634,7 @@ func (m *LinkManager) viewLinks(keyOf func(ml *managedLink) string) []pathLink {
 			pl.local, pl.remote = pathIPs(ml.mtr.path)
 			pl.path = ml.mtr.path
 			pl.direct = ml.mtr.direct
-			pl.udp = ml.mtr.udp
+			pl.udp, pl.gre = ml.mtr.udp, ml.mtr.gre
 			pl.rx, pl.tx = ml.mtr.rdBytes.Load(), ml.mtr.wrBytes.Load()
 			pl.peerOK = ml.mtr.peerSeen.Load()
 			pl.peerRt = ml.mtr.peerRetrans.Load()
